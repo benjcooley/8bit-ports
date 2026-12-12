@@ -1,5 +1,7 @@
 //! Continuous translated-game playback on assembled 6502 instructions.
 //! Clang and GCC independently serialize every canonical field and video byte.
+#[path = "support/profile6502.rs"]
+mod profile6502;
 #[path = "../../../../../../compiler/tests/support/mod.rs"]
 mod support;
 
@@ -59,16 +61,24 @@ fn playable_arcade_matches_clang_and_gcc_on_native_6502() {
     let source = fs::read_to_string(directory.join("playable.c")).unwrap();
     let roots = vec!["playable_action".to_string(), "playable_probe".to_string()];
     let program = c99::compile(&source, &[], &roots, true).unwrap();
-    let outline = std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1");
-    let assembly = c99::backend::emit_with_options(
+    let training = std::env::var("EIGHTBIT_PROFILE").as_deref() == Ok("1");
+    let profile = if training {
+        eightbit_c::profile::Profile::from_source(&source, "6502", &program).unwrap()
+    } else {
+        Default::default()
+    };
+    let outline = training || std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1");
+    let mut assembly = c99::backend::emit_with_profile(
         &program,
         c99::backend::EmitOptions {
             outline,
             ..Default::default()
         },
+        &profile,
     )
     .unwrap();
     let binary = directory.join("playable.bin");
+    profile6502::mark_entries(&mut assembly);
     c99::link::build(&assembly, &binary, &program.roots).unwrap();
     let manifest = fs::read_to_string(binary.with_extension("json")).unwrap();
     let origin = field(&manifest, "rom_origin");
@@ -89,9 +99,10 @@ fn playable_arcade_matches_clang_and_gcc_on_native_6502() {
     let mut peak_frame_cycles = 0u64;
     let mut frames = 0u64;
     let mut active_frames = 0u64;
+    let mut selected_steps = 0u64;
     let mut active_cycles = 0u64;
     let mut peak_active_cycles = 0u64;
-    let mut costs = String::from("record,action,state_before,cycles\n");
+    let mut costs = String::from("record,action,state_before,cycles,instructions\n");
     while cursor < expected.len() {
         let action = expected[cursor];
         let input = expected[cursor + 1];
@@ -100,7 +111,10 @@ fn playable_arcade_matches_clang_and_gcc_on_native_6502() {
         cursor += 4;
         cpu.memory[usize::from(labels["playable_action__arg0"])] = action;
         cpu.memory[usize::from(labels["playable_action__arg1"])] = input;
-        cpu.call_with_limit(labels["playable_action"], &[], 2_000_000)
+        let profile = action == 1 && state_before == 3;
+        cpu.enable_profile(profile);
+        let (_, steps) = cpu
+            .call_with_limit(labels["playable_action"], &[], 2_000_000)
             .unwrap_or_else(|error| {
                 panic!(
                     "record {records} action {action}: {error}; {}",
@@ -112,17 +126,19 @@ fn playable_arcade_matches_clang_and_gcc_on_native_6502() {
             frame_cycles += cycles;
             peak_frame_cycles = peak_frame_cycles.max(cycles);
             frames += 1;
-            if state_before == 3 {
+            if profile {
                 active_frames += 1;
+                selected_steps += steps as u64;
                 active_cycles += cycles;
                 peak_active_cycles = peak_active_cycles.max(cycles);
             }
         }
         costs.push_str(&format!(
-            "{records},{action},{state_before},{}\n",
+            "{records},{action},{state_before},{},{steps}\n",
             cpu.last_cycles()
         ));
         if snapshot != 0 {
+            cpu.enable_profile(false);
             cpu.call_with_limit(labels["playable_probe"], &[], 500_000)
                 .unwrap_or_else(|error| panic!("probe {records}: {error}"));
             let actual = &cpu.memory[output..output + snapshot_bytes];
@@ -147,6 +163,11 @@ fn playable_arcade_matches_clang_and_gcc_on_native_6502() {
     );
     println!("{frames} frames, {records} actions, {snapshots} canonical snapshots of {snapshot_bytes} bytes; mean {} / peak {peak_frame_cycles} cycles per frame including queued work", frame_cycles / frames);
     println!("{active_frames} frames entered in active state 3: mean {} / peak {peak_active_cycles} cycles, including eaten/death states and queued work", active_cycles / active_frames);
+    println!(
+        "{} selected frames: {} executed instructions, {} 6502 cycles",
+        active_frames, selected_steps, active_cycles
+    );
     fs::write(directory.join("cycles.csv"), costs).unwrap();
+    profile6502::write_profile(&cpu, &labels, &manifest, &directory, active_cycles);
     println!("Artifacts: {}", directory.display());
 }

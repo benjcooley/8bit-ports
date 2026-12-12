@@ -1,5 +1,7 @@
 //! Continuous level-clear and intermission playback on assembled 6502 instructions.
 //! Clang and GCC independently serialize every canonical field and video byte.
+#[path = "support/profile6502.rs"]
+mod profile6502;
 #[path = "../../../../../../compiler/tests/support/mod.rs"]
 mod support;
 
@@ -62,16 +64,24 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
         "playable_probe".to_string(),
     ];
     let program = c99::compile(&source, &[], &roots, true).unwrap();
-    let outline = std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1");
-    let assembly = c99::backend::emit_with_options(
+    let training = std::env::var("EIGHTBIT_PROFILE").as_deref() == Ok("1");
+    let profile = if training {
+        eightbit_c::profile::Profile::from_source(&source, "6502", &program).unwrap()
+    } else {
+        Default::default()
+    };
+    let outline = training || std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1");
+    let mut assembly = c99::backend::emit_with_profile(
         &program,
         c99::backend::EmitOptions {
             outline,
             ..Default::default()
         },
+        &profile,
     )
     .unwrap();
     let binary = directory.join("intermission.bin");
+    profile6502::mark_entries(&mut assembly);
     c99::link::build(&assembly, &binary, &program.roots).unwrap();
     let manifest = fs::read_to_string(binary.with_extension("json")).unwrap();
     let origin = field(&manifest, "rom_origin");
@@ -92,10 +102,11 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
     let mut peak_frame_cycles = 0u64;
     let mut frames = 0u64;
     let mut cinematic_frames = 0u64;
+    let mut selected_steps = 0u64;
     let mut cinematic_cycles = 0u64;
     let mut peak_cinematic_cycles = 0u64;
     let mut costs = String::from(
-        "record,action,level_before,state_before,scene1_before,scene2_before,scene3_before,cycles\n",
+        "record,action,level_before,state_before,scene1_before,scene2_before,scene3_before,cycles,instructions\n",
     );
     while cursor < expected.len() {
         let action = expected[cursor];
@@ -109,7 +120,10 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
         cursor += 8;
         cpu.memory[usize::from(labels["intermission_action__arg0"])] = action;
         cpu.memory[usize::from(labels["intermission_action__arg1"])] = input;
-        cpu.call_with_limit(labels["intermission_action"], &[], 2_000_000)
+        let profile = action == 1 && state_before == 32;
+        cpu.enable_profile(profile);
+        let (_, steps) = cpu
+            .call_with_limit(labels["intermission_action"], &[], 2_000_000)
             .unwrap_or_else(|error| {
                 panic!(
                     "record {records} action {action}: {error}; {}",
@@ -121,17 +135,19 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
             frame_cycles += cycles;
             peak_frame_cycles = peak_frame_cycles.max(cycles);
             frames += 1;
-            if state_before == 32 {
+            if profile {
                 cinematic_frames += 1;
+                selected_steps += steps as u64;
                 cinematic_cycles += cycles;
                 peak_cinematic_cycles = peak_cinematic_cycles.max(cycles);
             }
         }
         costs.push_str(&format!(
-            "{records},{action},{level_before},{state_before},{scene1_before},{scene2_before},{scene3_before},{}\n",
+            "{records},{action},{level_before},{state_before},{scene1_before},{scene2_before},{scene3_before},{},{steps}\n",
             cpu.last_cycles()
         ));
         if snapshot != 0 {
+            cpu.enable_profile(false);
             cpu.call_with_limit(labels["playable_probe"], &[], 500_000)
                 .unwrap_or_else(|error| panic!("probe {records}: {error}"));
             let actual = &cpu.memory[output..output + snapshot_bytes];
@@ -161,6 +177,11 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
     );
     assert!(cinematic_frames > 1000);
     println!("{cinematic_frames} frames entered at intermission dispatch: mean {} / peak {peak_cinematic_cycles} cycles", cinematic_cycles / cinematic_frames);
+    println!(
+        "{} selected frames: {} executed instructions, {} 6502 cycles",
+        cinematic_frames, selected_steps, cinematic_cycles
+    );
     fs::write(directory.join("cycles.csv"), costs).unwrap();
+    profile6502::write_profile(&cpu, &labels, &manifest, &directory, cinematic_cycles);
     println!("Artifacts: {}", directory.display());
 }

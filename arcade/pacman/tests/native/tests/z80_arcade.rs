@@ -230,7 +230,22 @@ fn replay(kind: &str) {
             "canonical target object layout changed: {name}"
         );
     }
-    let assembly = z80::backend::emit(&program).unwrap();
+    let training = std::env::var("EIGHTBIT_PROFILE").as_deref() == Ok("1");
+    let profile = if training {
+        eightbit_c::profile::Profile::from_source(&source, "z80", &program).unwrap()
+    } else {
+        Default::default()
+    };
+    let assembly = z80::backend::emit_with_profile(
+        &program,
+        z80::backend::EmitOptions {
+            outline: training || std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1"),
+            ..Default::default()
+        },
+        &profile,
+    )
+    .unwrap()
+    .assembly;
     let binary = directory.join(format!("{kind}.bin"));
     z80::link::build(&assembly, &binary, &program.roots).unwrap();
     let manifest = fs::read_to_string(binary.with_extension("json")).unwrap();
@@ -258,9 +273,10 @@ fn replay(kind: &str) {
     let mut peak_frame_cycles = 0u64;
     let mut frames = 0u64;
     let mut active_frames = 0u64;
+    let mut selected_steps = 0u64;
     let mut active_cycles = 0u64;
     let mut peak_active_cycles = 0u64;
-    let mut costs = String::from("record,action,mode_before,state_before,cycles\n");
+    let mut costs = String::from("record,action,mode_before,state_before,t_states,instructions\n");
     let mut captures = Vec::new();
     while cursor < expected.len() {
         let action = expected[cursor];
@@ -291,13 +307,14 @@ fn replay(kind: &str) {
             frames += 1;
             if profile {
                 active_frames += 1;
+                selected_steps += cpu.steps as u64;
                 active_cycles += cycles;
                 peak_active_cycles = peak_active_cycles.max(cycles);
             }
         }
         costs.push_str(&format!(
-            "{records},{action},{mode_before},{state_before},{}\n",
-            cpu.cycles
+            "{records},{action},{mode_before},{state_before},{},{}\n",
+            cpu.cycles, cpu.steps
         ));
         if has_snapshot != 0 {
             let actual = self::snapshot(&cpu, &labels);
@@ -349,8 +366,12 @@ fn replay(kind: &str) {
         );
         assert!(active_frames > 1000);
     }
-    println!("{frames} frames, {records} actions, {snapshots} canonical snapshots of {snapshot_bytes} bytes; mean {} / peak {peak_frame_cycles} cycles per frame including queued work", frame_cycles / frames);
-    println!("{kind}: {active_frames} profiled active/cinematic frames: mean {} / peak {peak_active_cycles} cycles, including queued work", active_cycles / active_frames);
+    println!("{frames} frames, {records} actions, {snapshots} canonical snapshots of {snapshot_bytes} bytes; mean {} / peak {peak_frame_cycles} T-states per frame including queued work", frame_cycles / frames);
+    println!("{kind}: {active_frames} profiled active/cinematic frames: mean {} / peak {peak_active_cycles} T-states, including queued work", active_cycles / active_frames);
+    println!(
+        "{} selected frames: {} executed instructions, {} Z80 T-states",
+        active_frames, selected_steps, active_cycles
+    );
     fs::write(directory.join("cycles.csv"), costs).unwrap();
     write_profile(&cpu, &labels, &manifest, &directory, active_cycles);
     if kind == "playable" {
@@ -382,6 +403,7 @@ fn write_profile(
             // their bytes to the final function distorts ROM size comparisons.
             (name.starts_with("__eb_fn_")
                 || name.starts_with("__eb_z80_switch_table_")
+                || name.starts_with("__eb_z80_outline_")
                 || helper
                 || name == "__eb_contract_fail")
                 .then_some((usize::from(address), name.clone()))
@@ -401,9 +423,28 @@ fn write_profile(
     }
     assert_eq!(rows.iter().map(|row| row.0).sum::<u64>(), expected_cycles);
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
-    let mut report = String::from("function,code_bytes,self_cycles\n");
+    let origin = field(manifest, "rom_origin");
+    // This is a candidate list. The offline trainer removes fixture-only
+    // symbols and redundant hints using the actual release entry points.
+    let weights = rows
+        .iter()
+        .filter(|(_, _, name)| !name.starts_with("__eb_"))
+        .map(|(cycles, _, name)| (name.as_str(), *cycles));
+    let yaml = eightbit_c::profile::Profile::train(weights).yaml("z80");
+    std::fs::write(directory.join("profile.yaml"), yaml).unwrap();
+    let branches = eightbit_c::profile::control::report(
+        "z80",
+        &cpu.memory,
+        cpu.profile_hits.as_ref().unwrap(),
+        cpu.profile_taken.as_ref().unwrap(),
+        profile,
+        origin,
+        end,
+    );
+    std::fs::write(directory.join("branches.yaml"), branches).unwrap();
+    let mut report = String::from("function,code_bytes,self_cycles,target\n");
     for (cycles, bytes, name) in rows {
-        report.push_str(&format!("{name},{bytes},{cycles}\n"));
+        report.push_str(&format!("{name},{bytes},{cycles},z80\n"));
     }
     fs::write(directory.join("hot-functions.csv"), report).unwrap();
 }

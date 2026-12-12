@@ -29,7 +29,7 @@ ARGS ?=
 X16_ADAPTER_RESERVE ?= 4096
 X16_CODE_TARGET ?= 32768
 
-.PHONY: all desktop run headless capture core check test sanitize 6502 6502-size 6502-test 6502-size-test z80 z80-test x16 x16-test x16-smoke x16-runtime-test x16-run x16-play x16-budget clean
+.PHONY: all desktop run headless capture core check test sanitize 6502 6502-size 6502-test 6502-size-test z80 z80-size z80-test z80-size-test 6502-profile z80-profile profile-test check-tables x16 x16-test x16-smoke x16-runtime-test x16-run x16-play x16-budget clean
 all: $(BUILD)/arcade
 $(BUILD):
 	mkdir -p $@
@@ -83,11 +83,11 @@ sanitize:
 6502:
 	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
 	mkdir -p $(BUILD6502)
-	$(COMPILER)/target/release/cc8b --whole-program --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILD6502)/arcade.bin
+	$(COMPILER)/target/release/cc8b --stats --whole-program --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILD6502)/arcade.bin
 6502-size:
 	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
 	mkdir -p $(BUILD6502)
-	$(COMPILER)/target/release/cc8b --whole-program --outline --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILD6502)/arcade-size.bin
+	$(COMPILER)/target/release/cc8b --stats --whole-program --outline --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILD6502)/arcade-size.bin
 6502-test:
 	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_contracts --test arcade_native -- --nocapture
 	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_playable -- --ignored --nocapture
@@ -95,10 +95,18 @@ sanitize:
 	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_intermission -- --ignored --nocapture
 6502-size-test:
 	EIGHTBIT_OUTLINE=1 $(MAKE) 6502-test
-z80:
+z80 z80-size:
 	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
 	mkdir -p $(BUILDZ80)
-	$(COMPILER)/target/release/cc8b --target z80 --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILDZ80)/arcade.bin
+	$(COMPILER)/target/release/cc8b --stats --target z80 $(if $(filter z80-size,$@),--outline) --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILDZ80)/arcade$(if $(filter z80-size,$@),-size).bin
+6502-profile z80-profile:
+	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
+	mkdir -p $(if $(filter z80-profile,$@),$(BUILDZ80),$(BUILD6502))
+	$(COMPILER)/target/release/cc8b --stats --target $(subst -profile,,$@) --whole-program --outline --profile-use --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(if $(filter z80-profile,$@),$(BUILDZ80),$(BUILD6502))/arcade-profile.bin
+profile-test:
+	EIGHTBIT_PROFILE=1 $(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_playable --test arcade_frontend --test arcade_intermission --test z80_arcade -- --include-ignored --nocapture
+check-tables: 6502 6502-size z80 z80-size 6502-profile z80-profile
+	$(PYTHON) -B tests/check_linked_tables.py $(BUILD6502)/arcade.bin $(BUILD6502)/arcade-size.bin $(BUILDZ80)/arcade.bin $(BUILDZ80)/arcade-size.bin $(BUILD6502)/arcade-profile.bin $(BUILDZ80)/arcade-profile.bin
 z80-test:
 	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_call_preservation -- --nocapture
 	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_native -- --nocapture
@@ -111,6 +119,8 @@ z80-test:
 	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_indexed_trials --test z80_switches --test z80_switch_review --test z80_flags -- --nocapture
 	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_product_ranges --test z80_product_bounds_review -- --nocapture
 	$(CARGO) test $(NATIVE_TEST_FLAGS) --test z80_arcade -- --include-ignored --nocapture
+z80-size-test:
+	EIGHTBIT_OUTLINE=1 $(CARGO) test $(NATIVE_TEST_FLAGS) --test z80_arcade -- --include-ignored --nocapture
 x16-budget: 6502-size
 	$(PYTHON) -B ../../../tools/check_x16_budget.py $(BUILD6502)/arcade-size.json --adapter-reserve $(X16_ADAPTER_RESERVE) --code-target $(X16_CODE_TARGET) --output $(BUILD6502)/x16-budget.json
 x16:

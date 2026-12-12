@@ -79,12 +79,71 @@ make -C ports/arcade/pacman z80
 make -C ports/arcade/pacman z80-test
 ```
 
-Pasmo is required for assembly. The flat core is `build/arcade-z80/arcade.bin`,
-with assembly, symbols, a JSON memory/ABI manifest and a RAM initializer alongside.
-It uses **21,191 CODE bytes**, 4,725 constant bytes and 2,801 BSS bytes. Three
-native replays match GCC/Clang across 50,414 frames. This target still needs a
-hardware adapter and further optimization: active frames average 41,263 Z80
-T-states in the direct-play fixture. See the [Z80 target guide](https://github.com/benjcooley/cc8b/blob/main/docs/tools/Z80.md).
+The native Z80 core needs Pasmo and a hardware adapter to run on a board.
+The flat image lives in `build/arcade-z80/arcade.bin` beside its assembly,
+symbols, memory/ABI manifest and RAM initializer. See the
+[Z80 target guide](https://github.com/benjcooley/cc8b/blob/main/docs/tools/Z80.md).
+
+## Size and timing
+
+```sh
+make -C ports/arcade/pacman z80-size 6502-size
+make -C ports/arcade/pacman z80-profile 6502-profile
+make -C ports/arcade/pacman profile-test
+make -C ports/arcade/pacman check-tables
+```
+
+Each CPU runs the same three replays against agreeing Clang and GCC snapshots
+over 50,414 frames. The timing sample below covers the 4,360 direct-play frames
+that enter the active state, including queued work. Instruction and clock means
+are rounded down. Static instructions count the whole linked core including
+helpers. Timings include the replay entry wrapper and exclude hardware adapters.
+
+| CPU and build | CODE bytes | Static instructions | Mean instructions/frame | Mean clocks/frame | Peak clocks/frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Z80 default | 20,768 | 9,775 | 3,925 | 35,485 | 53,308 |
+| Z80 size | 19,170 | 8,602 | 4,478 | 42,863 | 63,314 |
+| Z80 profile | 19,603 | 8,943 | 3,965 | 36,026 | 54,867 |
+| 6502 default | 27,576 | 11,887 | 5,218 | 17,214 | 27,401 |
+| 6502 size | 24,551 | 10,323 | 5,740 | 20,257 | 32,201 |
+| 6502 profile | 25,383 | 10,812 | 5,254 | 17,359 | 28,162 |
+
+Clocks are Z80 T-states or 6502 cycles. The original board allows 50,688
+T-states per frame. The Z80 default, size and profile builds respectively
+exceed that budget on **7, 709 and 14** sampled frames. Initialization and
+full redraws take longer. The X16 uses the size build.
+
+All six images contain the same 4,725 bytes of [verified table data](tests/REFERENCE_PROVENANCE.md#check-constants-in-the-linked-images).
+Z80 CODE includes 218 bytes of switch addresses. The 6502 puts 320 dispatch
+bytes in RODATA. The smallest Z80 image totals 23,895 bytes including tables,
+7,511 above the original 16 KiB. Of that gap, 2,048 bytes hold direction
+choices the board read directly from its program. BSS uses 2,801 bytes on
+Z80 and 2,800 on 6502.
+
+### Reproduce or refresh the profile
+
+The profile builds add `--outline --profile-use` to the same entry points.
+The C comment stores only the functions to protect from shared leaf calls.
+Each replay prints an artifacts directory with per-frame `cycles.csv`,
+exclusive `hot-functions.csv`, measured `branches.yaml` and an initial
+`profile.yaml`. Branch counts are exact for the trace. Backward address
+spans can overlap or include other paths, so their costs cannot be summed.
+
+For a refresh, take the direct-play `hot-functions.csv` from a default
+`z80-test` or `6502-test` run. From the tools checkout run the following
+command with the matching CPU and file path.
+
+```sh
+cargo run --release --manifest-path compiler/Cargo.toml --example train_profile -- \
+    z80 ports/arcade/pacman/pacman_arcade.c path/to/hot-functions.csv \
+    arcade_boot arcade_start_one_player arcade_frame
+```
+
+The trainer excludes the test harness, selects functions covering 80% of
+exclusive time including ties, and removes each unnecessary name by
+recompiling. It prints a candidate comment. Keep a target's section only
+after checking the new image, the active-frame budget and independent
+front-end and intermission replays. Ordinary builds never read the reports.
 
 ## Arcade quirks
 
@@ -109,15 +168,15 @@ Ordinary GCC/Clang ignore the comments. The dedicated `arcade_contracts` compile
 test instruments a host-only copy, checks both host compilers against native
 execution, and verifies proof rejection and debug traps on deliberate faults.
 Debug trap/stack analysis currently declines outlining: the opt-in debug core
-uses 28,826 CODE bytes and 2,802 BSS bytes, compared with release
-26,472 CODE / 2,800 BSS. The release proof annotations have no binary cost.
+uses 27,460 CODE bytes and 2,802 BSS bytes, compared with release
+24,551 CODE / 2,800 BSS. The release proof annotations have no binary cost.
 
 ## Commander X16
 
 The Commander X16 port has a dedicated loader, banked state,
 VERA tiles/sprites, PCM audio, keyboard/controller input and hardware timing.
 Build and run it with `make -C ports/arcade/pacman x16-run`. The resulting
-`build/arcade-x16/single/PACMAN.PRG` (32,805 bytes) includes all required
+`build/arcade-x16/single/PACMAN.PRG` (32,203 bytes) includes all required
 graphics and audio. See the [X16 guide](X16.md) for controls, memory use
 and current hardware limits.
 

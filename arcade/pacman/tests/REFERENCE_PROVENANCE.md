@@ -122,3 +122,36 @@ and all 65,536 coordinate words. There are 655,104 principal original calls,
 or 5,371,648 including original coordinate/address adapters. Tests check the
 entire canonical object, including untouched fields, and each video read's
 address and order. Clang, GNU GCC16, and Clang ASan/UBSan pass. These comparisons cover the host C implementation and original instructions.
+
+## Check constants in the linked images
+
+Run `make -C ports/arcade/pacman check-tables` from the tools checkout to
+build the default, size and profile-guided images for both CPUs. To check an existing image
+without rebuilding, keep its adjacent `.json` and `.lbl` files and run
+
+```sh
+python3 -B ports/arcade/pacman/tests/check_linked_tables.py build/arcade-z80/arcade-size.bin
+```
+
+The check compares the actual linked bytes at each named symbol with values
+derived independently from all four verified program banks. It covers the
+20 read-only C objects reachable from the three public core entry points.
+
+| Representation | Tables | Linked bytes |
+| --- | ---: | ---: |
+| Unchanged ranges, including awards, maze, fruit and sound effects | 14 | 1,133 |
+| Seven speed records, with the mask word order converted | 1 | 294 |
+| Two-bit direction choices from the low two bits of 8,192 program bytes | 1 | 2,048 |
+| Original text and palette spans plus relocated offsets and three sentinels | 2 | 970 |
+| Music streams and six start offsets, with two loop pointers rebased | 2 | 280 |
+| Total | 20 | 4,725 |
+
+The arcade CPU read its own code for frightened movement. The translated
+program needs a separate packed table to preserve those choices when code
+moves. This accounts for 2,048 bytes of the gap to the 16 KiB original.
+
+Compiler-generated switch addresses are outside this comparison. Z80 puts
+those words in CODE. The current 6502 build places 320 bytes after the named
+objects in RODATA. The checker verifies the length of that tail and the
+replays exercise dispatch behavior. The comparison excludes instruction
+immediates, separate graphics and waveform PROMs, and adapter assets.

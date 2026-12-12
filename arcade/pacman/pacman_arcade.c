@@ -20,6 +20,48 @@
  * C compilers ignore the contract comments; the contract tests instrument a
  * host-only copy when checking the same predicates with GCC and Clang.
  */
+/* The direct-play replay identifies these hot routines. With --outline
+ * --profile-use, keep their bodies free of extracted leaf calls. */
+/* cc8b-profile
+"6502":
+  - "arcade_clock_tick"
+  - "arcade_move_pinky"
+  - "arcade_movement_substep"
+  - "arcade_pixel_color"
+  - "arcade_platform_color_read"
+  - "arcade_platform_video_read"
+  - "arcade_platform_video_write"
+  - "arcade_player_move"
+  - "arcade_player_turn_address"
+  - "arcade_sound_effect"
+  - "arcade_sound_frequency"
+  - "arcade_sound_song"
+  - "arcade_sound_tick"
+  - "arcade_sprite_stage"
+  - "arcade_sprite_update"
+  - "arcade_timed_next"
+"z80":
+  - "arcade_clock_tick"
+  - "arcade_collide_tiles"
+  - "arcade_frame"
+  - "arcade_house_step"
+  - "arcade_move_blinky"
+  - "arcade_movement_substep"
+  - "arcade_platform_color_read"
+  - "arcade_platform_video_write"
+  - "arcade_player_label_tick"
+  - "arcade_player_move"
+  - "arcade_player_turn_address"
+  - "arcade_sound_effect"
+  - "arcade_sound_song"
+  - "arcade_sound_tick"
+  - "arcade_sprite_stage"
+  - "arcade_sprite_update"
+  - "arcade_step_blinky"
+  - "arcade_tile_address"
+  - "arcade_timed_next"
+*/
+
 #include <stdint.h>
 #include <stddef.h>
 #include <cc8b.h>
@@ -775,9 +817,10 @@ arcade_coord_t arcade_pixel_to_tile(arcade_coord_t pixel)
 uint16_t arcade_tile_address(arcade_coord_t tile)
 {
     uint8_t row = (uint8_t)(tile.row - 0x20u);
-    uint8_t column = (uint8_t)(tile.column - 0x20u);
-    return (uint16_t)(0x4040u + (uint16_t)row +
-                      ((uint16_t)(column & 0x1fu) << 5));
+    /* The original three byte shifts discard the column bias and leave
+     * five bits. Finish the 32-byte stride with two word shifts. */
+    uint8_t stride = (uint8_t)(tile.column << 3);
+    return (uint16_t)(0x4040u + ((uint16_t)stride << 2) + row);
 }
 
 /* $2A12..$2A22: unsigned 8-by-8 multiplication, full 16-bit result.
