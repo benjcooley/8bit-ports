@@ -20,8 +20,8 @@
  * C compilers ignore the contract comments; the contract tests instrument a
  * host-only copy when checking the same predicates with GCC and Clang.
  */
-/* The direct-play replay identifies these hot routines. With --outline
- * --profile-use, keep their bodies free of extracted leaf calls. */
+/* Optimized whole-program builds use these direct-play measurements to
+ * keep hot routines free of extracted leaf calls. Use --no-profile to compare. */
 /* cc8b-profile
 "6502":
   - "arcade_clock_tick"

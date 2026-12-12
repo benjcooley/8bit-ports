@@ -1,5 +1,7 @@
 //! Continuous translated-game playback on assembled 6502 instructions.
 //! Clang and GCC independently serialize every canonical field and video byte.
+#[path = "support/build_profile.rs"]
+mod build_profile;
 #[path = "support/profile6502.rs"]
 mod profile6502;
 #[path = "../../../../../../compiler/tests/support/mod.rs"]
@@ -61,13 +63,7 @@ fn playable_arcade_matches_clang_and_gcc_on_native_6502() {
     let source = fs::read_to_string(directory.join("playable.c")).unwrap();
     let roots = vec!["playable_action".to_string(), "playable_probe".to_string()];
     let program = c99::compile(&source, &[], &roots, true).unwrap();
-    let training = std::env::var("EIGHTBIT_PROFILE").as_deref() == Ok("1");
-    let profile = if training {
-        eightbit_c::profile::Profile::from_source(&source, "6502", &program).unwrap()
-    } else {
-        Default::default()
-    };
-    let outline = training || std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1");
+    let (outline, profile) = build_profile::select(&source, "6502", &program, true);
     let mut assembly = c99::backend::emit_with_profile(
         &program,
         c99::backend::EmitOptions {

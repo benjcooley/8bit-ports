@@ -87,11 +87,18 @@ symbols, memory/ABI manifest and RAM initializer. See the
 ## Size and timing
 
 ```sh
+make -C ports/arcade/pacman z80 6502
+make -C ports/arcade/pacman z80-baseline 6502-baseline
 make -C ports/arcade/pacman z80-size 6502-size
-make -C ports/arcade/pacman z80-profile 6502-profile
 make -C ports/arcade/pacman profile-test
 make -C ports/arcade/pacman check-tables
 ```
+
+The default balances code size and execution time. It protects the hottest
+routines from extra calls and shares repeated code elsewhere. The baseline
+disables the profile and outlining. The size build shares code without using
+the profile. Use `z80-profile` or `6502-profile` to require a matching profile
+and fail if the source lacks one.
 
 Each CPU runs the same three replays against agreeing Clang and GCC snapshots
 over 50,414 frames. The timing sample below covers the 4,360 direct-play frames
@@ -101,17 +108,17 @@ helpers. Timings include the replay entry wrapper and exclude hardware adapters.
 
 | CPU and build | CODE bytes | Static instructions | Mean instructions/frame | Mean clocks/frame | Peak clocks/frame |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 default | 20,768 | 9,775 | 3,925 | 35,485 | 53,308 |
+| Z80 baseline | 20,768 | 9,775 | 3,925 | 35,485 | 53,308 |
 | Z80 size | 19,170 | 8,602 | 4,478 | 42,863 | 63,314 |
-| Z80 profile | 19,603 | 8,943 | 3,965 | 36,026 | 54,867 |
-| 6502 default | 27,576 | 11,887 | 5,218 | 17,214 | 27,401 |
+| Z80 balanced (default) | 19,603 | 8,943 | 3,965 | 36,026 | 54,867 |
+| 6502 baseline | 27,576 | 11,887 | 5,218 | 17,214 | 27,401 |
 | 6502 size | 24,551 | 10,323 | 5,740 | 20,257 | 32,201 |
-| 6502 profile | 25,383 | 10,812 | 5,254 | 17,359 | 28,162 |
+| 6502 balanced (default) | 25,383 | 10,812 | 5,254 | 17,359 | 28,162 |
 
 Clocks are Z80 T-states or 6502 cycles. The original board allows 50,688
-T-states per frame. The Z80 default, size and profile builds respectively
+T-states per frame. The Z80 baseline, size and balanced builds respectively
 exceed that budget on **7, 709 and 14** sampled frames. Initialization and
-full redraws take longer. The X16 uses the size build.
+full redraws take longer. The X16 also uses the balanced build by default.
 
 All six images contain the same 4,725 bytes of [verified table data](tests/REFERENCE_PROVENANCE.md#check-constants-in-the-linked-images).
 Z80 CODE includes 218 bytes of switch addresses. The 6502 puts 320 dispatch
@@ -122,16 +129,18 @@ Z80 and 2,800 on 6502.
 
 ### Reproduce or refresh the profile
 
-The profile builds add `--outline --profile-use` to the same entry points.
+Optimized builds read the embedded profile automatically. Use
+`--no-profile` for the baseline or `--no-profile --outline` for size alone.
 The C comment stores only the functions to protect from shared leaf calls.
 Each replay prints an artifacts directory with per-frame `cycles.csv`,
 exclusive `hot-functions.csv`, measured `branches.yaml` and an initial
 `profile.yaml`. Branch counts are exact for the trace. Backward address
 spans can overlap or include other paths, so their costs cannot be summed.
 
-For a refresh, take the direct-play `hot-functions.csv` from a default
-`z80-test` or `6502-test` run. From the tools checkout run the following
-command with the matching CPU and file path.
+For a refresh, run `make -C ports/arcade/pacman EIGHTBIT_PROFILE=0 z80-test`
+or substitute `6502-test`. This keeps previous guidance out of the training
+data. From the tools checkout run the following command with the matching
+CPU and direct-play `hot-functions.csv` path.
 
 ```sh
 cargo run --release --manifest-path compiler/Cargo.toml --example train_profile -- \
@@ -169,14 +178,14 @@ test instruments a host-only copy, checks both host compilers against native
 execution, and verifies proof rejection and debug traps on deliberate faults.
 Debug trap/stack analysis currently declines outlining: the opt-in debug core
 uses 27,460 CODE bytes and 2,802 BSS bytes, compared with release
-24,551 CODE / 2,800 BSS. The release proof annotations have no binary cost.
+25,383 CODE / 2,800 BSS. The release proof annotations have no binary cost.
 
 ## Commander X16
 
 The Commander X16 port has a dedicated loader, banked state,
 VERA tiles/sprites, PCM audio, keyboard/controller input and hardware timing.
 Build and run it with `make -C ports/arcade/pacman x16-run`. The resulting
-`build/arcade-x16/single/PACMAN.PRG` (32,203 bytes) includes all required
+`build/arcade-x16/single/PACMAN.PRG` (31,977 bytes) includes all required
 graphics and audio. See the [X16 guide](X16.md) for controls, memory use
 and current hardware limits.
 
@@ -187,7 +196,7 @@ Run these commands from the enclosing `cc8b/` directory.
 | `make -C ports/arcade/pacman x16-play` | Launch an existing PRG |
 | `make -C ports/arcade/pacman x16-test` | Test the adapter and replay the native core in the X16 emulator |
 | `make -C ports/arcade/pacman x16-smoke` | Record a boot and play session |
-| `make -C ports/arcade/pacman 6502-size-test` | Replay the outlined 6502 core independently |
+| `make -C ports/arcade/pacman 6502-size-test` | Replay the 6502 size build without profile guidance |
 
 ## Source organization
 

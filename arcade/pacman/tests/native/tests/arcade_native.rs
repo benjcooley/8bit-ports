@@ -1,6 +1,8 @@
 //! The ROM-derived C batch on actual assembled 6502 instructions. Expected
 //! records come from the test-only Z80 executing verified program bytes.
 //! The generated fixtures and source/link artifacts remain under target/.
+#[path = "support/build_profile.rs"]
+mod build_profile;
 #[path = "../../../../../../compiler/tests/support/mod.rs"]
 mod support;
 
@@ -2610,13 +2612,14 @@ fn run_native(
             .functions
             .retain(|function| reachable.contains(&function.name));
     }
-    let outline = std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1");
-    let assembly = c99::backend::emit_with_options(
+    let (outline, profile) = build_profile::select(source, "6502", &program, optimized);
+    let assembly = c99::backend::emit_with_profile(
         &program,
         c99::backend::EmitOptions {
             outline,
             ..Default::default()
         },
+        &profile,
     )
     .unwrap();
     let variant = if optimized {

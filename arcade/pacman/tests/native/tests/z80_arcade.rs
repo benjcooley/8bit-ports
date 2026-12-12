@@ -1,5 +1,7 @@
 //! Continuous translated-game playback on independently executed Z80 instructions.
 //! Clang and GCC independently serialize every canonical field and video byte.
+#[path = "support/build_profile.rs"]
+mod build_profile;
 #[path = "../../../../../../compiler/tests/z80_support/mod.rs"]
 mod z80_support;
 
@@ -230,16 +232,11 @@ fn replay(kind: &str) {
             "canonical target object layout changed: {name}"
         );
     }
-    let training = std::env::var("EIGHTBIT_PROFILE").as_deref() == Ok("1");
-    let profile = if training {
-        eightbit_c::profile::Profile::from_source(&source, "z80", &program).unwrap()
-    } else {
-        Default::default()
-    };
+    let (outline, profile) = build_profile::select(&source, "z80", &program, true);
     let assembly = z80::backend::emit_with_profile(
         &program,
         z80::backend::EmitOptions {
-            outline: training || std::env::var("EIGHTBIT_OUTLINE").as_deref() == Ok("1"),
+            outline,
             ..Default::default()
         },
         &profile,

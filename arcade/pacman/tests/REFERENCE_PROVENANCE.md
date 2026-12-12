@@ -126,7 +126,7 @@ address and order. Clang, GNU GCC16, and Clang ASan/UBSan pass. These comparison
 ## Check constants in the linked images
 
 Run `make -C ports/arcade/pacman check-tables` from the tools checkout to
-build the default, size and profile-guided images for both CPUs. To check an existing image
+build the baseline, size and balanced images for both CPUs. To check an existing image
 without rebuilding, keep its adjacent `.json` and `.lbl` files and run
 
 ```sh

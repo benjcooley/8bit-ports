@@ -72,7 +72,11 @@ fn build() -> Result<(), String> {
     // Resolve the adapter and core relative to this crate, independent of cwd.
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut args = std::env::args().skip(1);
-    let first = args.next();
+    let mut first = args.next();
+    let no_profile = first.as_deref() == Some("--no-profile");
+    if no_profile {
+        first = args.next();
+    }
     let package_only = first.as_deref() == Some("--package-only");
     let directory = if package_only {
         Some(
@@ -83,7 +87,7 @@ fn build() -> Result<(), String> {
         first
     };
     if args.next().is_some() {
-        return Err("usage: arcade_x16 [--package-only] [build-directory]".into());
+        return Err("usage: arcade_x16 [--no-profile] [--package-only] [build-directory]".into());
     }
     let output = directory.map_or_else(|| target.join("../../../../build/arcade-x16"), Into::into);
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
@@ -105,12 +109,22 @@ fn build() -> Result<(), String> {
         fs::read_to_string(target.join("../pacman_arcade.c")).map_err(|e| e.to_string())?;
     let roots = ["arcade_boot", "arcade_start_one_player", "arcade_frame"].map(String::from);
     let program = c99::compile(&source, &[], &roots, true)?;
-    let assembly = c99::backend::emit_with_options(
+    // Keep the size build when the core has no guidance for this CPU.
+    let profile = if no_profile {
+        None
+    } else {
+        eightbit_c::profile::Profile::discover(&source, "6502", &program)?
+    };
+    if let Some(profile) = &profile {
+        println!("6502 profile: {}", profile.summary());
+    }
+    let assembly = c99::backend::emit_with_profile(
         &program,
         c99::backend::EmitOptions {
             outline: true,
             ..Default::default()
         },
+        &profile.unwrap_or_default(),
     )?;
     fs::write(output.join("core.s"), assembly).map_err(|e| e.to_string())?;
     fs::write(output.join("x16_layout.inc"), layout(&source)?).map_err(|e| e.to_string())?;
