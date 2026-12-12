@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check frightened C against original instructions and ordered tile reads."""
+"""Check both direction tables against original instructions and ordered tile reads."""
 import argparse
 import hashlib
 import json
@@ -28,7 +28,6 @@ def run(directory, sanitize):
         + ",\n".join(f"{{0x{a:x},0x{b:x}}}" for a, b in CODE) + "\n};\n")
     metadata = {
         "source_sha256": hashlib.sha256((ARCADE / "pacman_arcade.c").read_bytes()).hexdigest(),
-        "packed_sha256": hashlib.sha256(packed_directions()).hexdigest(),
         "reference_sha256": hashlib.sha256(image).hexdigest(),
         "runs": [],
     }
@@ -38,17 +37,24 @@ def run(directory, sanitize):
     if sanitize:
         variants.append((selected[0], "sanitized", ["-O1", "-g",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]))
-    for compiler, name, extra_flags in variants:
-        output = directory / ("frightened-" + name)
-        flags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic",
-                 *extra_flags, "-I", str(ROOT / "compiler/include"),
-                 "-I", str(directory)]
-        command = [compiler, *flags, str(HERE / "test_frightened.c"), "-o", str(output)]
-        print("BUILD", " ".join(command), flush=True)
-        subprocess.run(command, check=True)
-        result = subprocess.run([str(output)], check=True, text=True, capture_output=True)
-        print(result.stdout, end="", flush=True)
-        metadata["runs"].append({"compiler": compiler, "flags": flags, "output": result.stdout})
+    for mode in ("compact", "full"):
+        full = mode == "full"
+        defines = ["-DARCADE_FULL_DIRECTIONS=1"] if full else []
+        packed = packed_directions(full_directions=full)
+        digest = hashlib.sha256(packed).hexdigest()
+        for compiler, name, extra_flags in variants:
+            output = directory / f"frightened-{mode}-{name}"
+            flags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                     *defines, *extra_flags, "-I", str(ROOT / "compiler/include"),
+                     "-I", str(directory)]
+            command = [compiler, *flags, str(HERE / "test_frightened.c"), "-o", str(output)]
+            print("BUILD", " ".join(command), flush=True)
+            subprocess.run(command, check=True)
+            result = subprocess.run([str(output)], check=True, text=True, stdout=subprocess.PIPE)
+            print(result.stdout, end="", flush=True)
+            metadata["runs"].append({"mode": mode, "packed_bytes": len(packed),
+                                     "packed_sha256": digest, "compiler": compiler,
+                                     "flags": flags, "output": result.stdout})
     (directory / "frightened-results.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
 

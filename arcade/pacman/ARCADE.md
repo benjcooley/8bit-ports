@@ -114,14 +114,57 @@ open nonreverse exit, as in reachable maze decisions. The original advancing
 IX pointer can leave its repeated-vector table for artificial all-blocked
 states; these are outside the contract and receive no invented fallback.
 
-The standalone test command is
-`python3 ports/arcade/pacman/tests/run_frightened.py --sanitize`.
-Strict Clang, GNU GCC16, and Clang ASan/UBSan each pass 2,882,048 comparisons
-across 655,104 principal original-instruction calls, including all RNG words,
-all playable wall masks, all nonzero inactive flags, all coordinate words,
-ordered tile reads, and untouched canonical fields. Original address adapters
-bring the total to 5,371,648 calls per compiler. This is host verification;
-it does not claim a new assembled 6502 replay.
+### Frightened direction budget
+
+The original takes two bits from a program byte at the **new** address
+`(5 * seed + 1) & 0x1fff`. We keep that entire word in game state. After a
+zero reset the first 1,024 addresses cover all low-ten-bit values exactly
+once. The [reference generator](tests/verified_reference.py) checks the
+permutation and places each original two-bit choice in its corresponding
+slot. A byte index selects four adjacent slots. The compact build stores
+**256 bytes** and uses no additional RAM.
+
+During ordinary play the first READY, restored maze and new level paths
+clear the gameplay area, including the seed, through task 17. A life can
+consume at most four energizers. Each starts a new window or replaces the
+remaining time. The movement masks for frightened and tunnel motion rotate
+independently. For `t` active substeps the two masks together pass through
+at most `ceil(t / 32) + 1` blocks, counting each partial block in full.
+
+| Speed profile | Longest window in substeps | Maximum steps per 32-bit mask | Pixel bound |
+| --- | ---: | ---: | ---: |
+| 3 | 720 | 10 | 240 |
+| 4–6 | 600 | 12 | 240 |
+
+A ghost requests a choice at most once per eight pixels, including a
+possible request at the first pixel. Stopped ghosts do not step. Returning
+eyes take the home path without drawing, and becoming active again clears
+the frightened flag. A pause for an eaten ghost also stops normal movement.
+This gives at most **4 energizers × 4 ghosts × 30 choices = 480 draws**.
+The bound uses the original 21 difficulty records and the normal maze.
+
+The scripted intro and intermissions have their own movement schedules.
+The intro resets the seed at substate 28, the demo restores the maze, and
+round state 30 clears gameplay before the intermission. The [scripted
+regression](tests/test_direction_budget.c) checks all 256 DIP bytes and
+level selectors separately. The intro consumes 24 choices, the automatic
+games use 210 or 245, and only the first intermission consumes any (26).
+The test also interrupts the intro for both paid starts and checks that
+READY clears the seed.
+
+For synthetic state injection, altered rules or a longer sequence use
+`-DARCADE_FULL_DIRECTIONS=1`. That selects the full 2,048-byte lookup in
+the same C file. Draw 1,025 is the first difference after a zero reset.
+The [reference checks](tests/REFERENCE_PROVENANCE.md#frightened-direction-data)
+compare both modes with the original instructions, including every 16-bit
+input to the recurrence, playable wall masks and ordered tile reads.
+
+```sh
+python3 -B ports/arcade/pacman/tests/run_direction_budget.py
+python3 -B ports/arcade/pacman/tests/run_frightened.py --sanitize
+```
+
+### Ghost movement
 
 The four separate `arcade_move_blinky/pinky/inky/clyde` functions translate
 the original fixed movement entries. Blinky accepts

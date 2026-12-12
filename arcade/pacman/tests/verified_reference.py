@@ -71,13 +71,27 @@ def verified_rng_bytes():
     return verified_program_bytes()[:0x2000]
 
 
-def packed_directions():
+def packed_directions(full_directions=False):
+    """Pack the verified bytes consumed by $2929, low pair first."""
     source = verified_rng_bytes()
+    if not full_directions:
+        # Store each of the first 1,024 draws by the new word's low ten
+        # bits. Reading the first 1,024 program bytes instead is incorrect.
+        slots = [None] * 1024
+        state = 0
+        for _ in range(len(slots)):
+            state = (5 * state + 1) & 0x1FFF
+            slot = state & 0x3FF
+            if slots[slot] is not None:
+                raise ValueError(f"direction slot {slot} was visited twice")
+            slots[slot] = source[state]
+        source = slots
     return bytes(sum((source[start + bit] & 3) << (bit * 2) for bit in range(4))
                  for start in range(0, len(source), 4))
 
 
 if __name__ == "__main__":
-    packed = packed_directions()
+    for mode in ("compact", "full"):
+        packed = packed_directions(full_directions=mode == "full")
+        print(mode, "direction data:", len(packed), "bytes, SHA256", hashlib.sha256(packed).hexdigest())
     print("Four complete 4 KiB program banks match independent MAME CRC32 and SHA1.")
-    print("Packed direction data:", len(packed), "bytes, SHA256", hashlib.sha256(packed).hexdigest())

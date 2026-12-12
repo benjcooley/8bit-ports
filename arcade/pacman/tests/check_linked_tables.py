@@ -10,7 +10,7 @@ from generate_texts import extract
 from verified_reference import packed_directions, verified_program_bytes
 
 
-def reference_tables():
+def reference_tables(full_directions=False):
     """Derive the expected bytes without reading any translated C initializers."""
     rom = verified_program_bytes()
 
@@ -55,7 +55,7 @@ def reference_tables():
         "arcade_starvation_profiles": rom[0x0873:0x0879],
         "arcade_maze_stream": rom[0x3435:0x35B2],
         "arcade_pellet_deltas": rom[0x35B5:0x36A5],
-        "arcade_frightened_directions": packed_directions(),
+        "arcade_frightened_directions": packed_directions(full_directions),
         "arcade_fruit_profiles": rom[0x0EFD:0x0F3C],
         "arcade_message_offsets": struct.pack("<55H", *offsets),
         "arcade_message_data": bytes(messages),
@@ -126,11 +126,13 @@ def check_image(path, tables):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full-directions", action="store_true",
+                        help="expect images compiled with -DARCADE_FULL_DIRECTIONS=1")
     parser.add_argument("images", metavar="IMAGE.bin", type=Path, nargs="+",
                         help="linked image with adjacent .json and .lbl files")
     args = parser.parse_args()
     try:
-        tables = reference_tables()
+        tables = reference_tables(args.full_directions)
     except (OSError, ValueError, BadZipFile) as exc:
         parser.error(str(exc))
     for path in args.images:

@@ -100,11 +100,29 @@ The original `$2A23` routine advances the word at `$4DC9` by
 `(5 * value + 1) & $1FFF`, then reads a byte at the resulting program address.
 The chooser at `$2929` keeps only the low two bits.
 
-The game stores four two-bit directions per byte, low pair first, producing
-2,048 bytes of ordinary lookup data. The discarded six bits are absent, so
-this is not a recoverable executable ROM image. Its SHA256 is
-`4cc46119e1409e617fd5015a1be08a69c8554cf95cd70a2fffe6578a2240fb96`.
-The full source bytes and the Z80 instruction oracle remain test-only.
+The default build stores the first **1,024 draws from a zero seed** in
+256 bytes. Each draw uses the low ten bits of the **new** word as its
+slot. Those slots visit every value from 0 to 1,023 exactly once before
+repeating. Each byte holds four directions, lowest pair first. The game
+retains the complete 13-bit word at every step. The [round analysis](../ARCADE.md#frightened-direction-budget)
+bounds normal play at 480 draws between resets. The [scripted checks](run_direction_budget.py)
+cover the intro, demo and intermissions separately.
+
+The direction sequence can diverge outside that range. On draw 1,025 the
+word is 3,073. Its low ten bits select slot 1 again, producing direction 2
+where the original reads 1. For arbitrary injected seeds or changed rules,
+compile with `-DARCADE_FULL_DIRECTIONS=1` to select the 2,048-byte table
+covering all 8,192 program addresses. Both tables contain only the two bits
+consumed by the chooser. The original program bytes stay in the test harness.
+
+[The reader](verified_reference.py) reconstructs each table from the verified
+banks and rejects a duplicate slot in the compact sequence. These SHA-256
+digests identify the packed bytes.
+
+| Mode | SHA-256 |
+| --- | --- |
+| Compact | `3825603a466fc2962b8eb1d606245b8be587e88042c16d775ed053a7245e4e05` |
+| Full | `4cc46119e1409e617fd5015a1be08a69c8554cf95cd70a2fffe6578a2240fb96` |
 
 The four no-argument fixed entries translate `$283B–$28E2`. A nonzero inactive
 flag follows the original home-target chooser without advancing the random
@@ -115,13 +133,25 @@ through the repeated vectors at `$32FF–$330E`; that table is sufficient for
 these states. An artificial all-blocked state can advance beyond both copies
 in the original code and is not assigned a fabricated fallback here.
 
-Run `python3 -B ports/arcade/pacman/tests/run_frightened.py --sanitize` for the
-independent host tests. Per compiler, 2,882,048 comparisons cover all 65,536
-raw RNG words, 458,752 live selection cases, 65,280 inactive selection cases,
-and all 65,536 coordinate words. There are 655,104 principal original calls,
-or 5,371,648 including original coordinate/address adapters. Tests check the
-entire canonical object, including untouched fields, and each video read's
-address and order. Clang, GNU GCC16, and Clang ASan/UBSan pass. These comparisons cover the host C implementation and original instructions.
+Run `python3 -B ports/arcade/pacman/tests/run_frightened.py --sanitize`
+to check both modes with Clang, GCC and a sanitizer build. Each run executes
+unchanged Z80 instructions and compares the next word for every 16-bit seed.
+
+- The compact test collects the original choices from 1,024 consecutive
+  calls starting at zero. It checks every reduced slot for uniqueness and
+  compares both the direction and word on each draw. It then verifies the
+  compact lookup for all raw seeds against these observed slots. It reports
+  the differences from the unreduced choices separately. On the verified
+  program, 5,280 of 8,192 possible states produce a different direction.
+- The full test compares the original direction directly for every one
+  of the 65,536 input words.
+
+Both runs test all playable wall masks for every starting direction and
+seed in their respective domains. The compact run uses the actual seeds
+from the reset sequence for both wall and coordinate tests. Each run
+covers all 65,536 coordinate words and 65,280 inactive selections. It checks
+ordered video reads and the entire canonical object, including untouched
+fields. The harness counts comparisons and original calls as they execute.
 
 ## Check constants in the linked images
 
@@ -137,18 +167,20 @@ The check compares the actual linked bytes at each named symbol with values
 derived independently from all four verified program banks. It covers the
 20 read-only C objects reachable from the three public core entry points.
 
-| Representation | Tables | Linked bytes |
-| --- | ---: | ---: |
-| Unchanged ranges, including awards, maze, fruit and sound effects | 14 | 1,133 |
-| Seven speed records, with the mask word order converted | 1 | 294 |
-| Two-bit direction choices from the low two bits of 8,192 program bytes | 1 | 2,048 |
-| Original text and palette spans plus relocated offsets and three sentinels | 2 | 970 |
-| Music streams and six start offsets, with two loop pointers rebased | 2 | 280 |
-| Total | 20 | 4,725 |
+| Representation | Tables | Compact bytes | Full bytes |
+| --- | ---: | ---: | ---: |
+| Unchanged ranges, including awards, maze, fruit and sound effects | 14 | 1,133 | 1,133 |
+| Seven speed records, with the mask word order converted | 1 | 294 | 294 |
+| Two-bit direction choices | 1 | 256 | 2,048 |
+| Original text and palette spans plus relocated offsets and three sentinels | 2 | 970 | 970 |
+| Music streams and six start offsets, with two loop pointers rebased | 2 | 280 | 280 |
+| Total | 20 | 2,933 | 4,725 |
 
-The arcade CPU read its own code for frightened movement. The translated
-program needs a separate packed table to preserve those choices when code
-moves. This accounts for 2,048 bytes of the gap to the 16 KiB original.
+The checker expects compact images by default. For images compiled with
+`-DARCADE_FULL_DIRECTIONS=1`, pass `--full-directions` to
+`check_linked_tables.py`. The same symbol holds the selected table in both
+builds. Checking each named range and its boundaries catches an accidental
+second copy or selection of the wrong table.
 
 Compiler-generated switch addresses are outside this comparison. Z80 puts
 those words in CODE. The current 6502 build places 320 bytes after the named

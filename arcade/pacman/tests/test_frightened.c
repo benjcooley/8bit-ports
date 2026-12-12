@@ -13,7 +13,16 @@ static uint8_t draft_video_read(uint16_t address);
 static z80_t cpu;
 static uint16_t actual_reads[4], expected_reads[4];
 static uint8_t actual_count, expected_count;
-static uint32_t calls, checks;
+static uint32_t calls, checks, address_calls;
+static uint32_t rng_words, live_cases, inactive_cases, coordinate_cases;
+
+#ifdef ARCADE_FULL_DIRECTIONS
+enum { SELECTION_SEEDS = 8192 };
+#else
+enum { SELECTION_SEEDS = 1024 };
+static uint16_t prefix_seed[SELECTION_SEEDS];
+static uint8_t prefix_direction[SELECTION_SEEDS];
+#endif
 
 static void check(uint8_t ok, const char *name, uint32_t a, uint32_t b)
 {
@@ -57,21 +66,83 @@ static arcade_coord_t unpack(uint16_t value)
     arcade_coord_t p = { (uint8_t)value, (uint8_t)(value >> 8) };
     return p;
 }
+/* Run the original read at $2A30 unchanged, including when it samples
+ * executable bytes. Only the input word in working RAM is initialized. */
+static uint16_t original_draw(uint16_t seed)
+{
+    z80_store_word(&cpu, 0x4dc9u, seed);
+    z80_call(&cpu, 0x2a23u);
+    ++calls;
+    return z80_word(&cpu, 0x4dc9u);
+}
+
+#ifndef ARCADE_FULL_DIRECTIONS
+/* Collect the actual sequence from reset. Store the input seed separately
+ * from the output slot so selection tests can replay the original call. */
+static void test_prefix(void)
+{
+    uint16_t draw, state = 0u;
+    memset(prefix_direction, 0xff, sizeof prefix_direction);
+    arcade_game.frightened_random = 0u;
+    for (draw = 0u; draw < SELECTION_SEEDS; ++draw) {
+        uint16_t slot;
+        prefix_seed[draw] = state;
+        state = original_draw(state);
+        slot = (uint16_t)(state & 0x03ffu);
+        check((uint8_t)(prefix_direction[slot] == 0xffu), "unique reduced slot", draw, slot);
+        prefix_direction[slot] = (uint8_t)(cpu.a & 3u);
+        check((uint8_t)(arcade_frightened_random_direction() == prefix_direction[slot]),
+              "original direction from reset", draw, state);
+        check((uint8_t)(arcade_game.frightened_random == state),
+              "original word from reset", draw, arcade_game.frightened_random);
+    }
+}
+#endif
+
 static void rng_tests(void)
 {
     uint32_t seed;
+    check((uint8_t)(sizeof arcade_frightened_directions * 4u == SELECTION_SEEDS),
+          "direction table size", sizeof arcade_frightened_directions, SELECTION_SEEDS);
+#ifndef ARCADE_FULL_DIRECTIONS
+    uint32_t aliases = 0u;
+    test_prefix();
+#endif
     for (seed = 0u; seed < 65536u; ++seed) {
+        uint16_t next = original_draw((uint16_t)seed);
         uint8_t direction;
-        z80_store_word(&cpu, 0x4dc9u, (uint16_t)seed);
-        z80_call(&cpu, 0x2a23u);
-        ++calls;
         arcade_game.frightened_random = (uint16_t)seed;
         direction = arcade_frightened_random_direction();
-        check((uint8_t)(direction == (cpu.a & 3u)), "all raw RNG words", seed, direction);
-        check((uint8_t)(arcade_game.frightened_random == z80_word(&cpu, 0x4dc9u)),
+        check((uint8_t)(arcade_game.frightened_random == next),
               "RNG original pointer", seed, arcade_game.frightened_random);
+#ifdef ARCADE_FULL_DIRECTIONS
+        check((uint8_t)(direction == (cpu.a & 3u)), "all raw RNG words", seed, direction);
+#else
+        /* Outside the prefix the compact lookup reuses a prior choice.
+         * Count disagreements with the original over one complete period. */
+        check((uint8_t)(direction == prefix_direction[next & 0x03ffu]),
+              "repeated compact slot", seed, direction);
+        if (seed < 8192u && direction != (cpu.a & 3u)) ++aliases;
+#endif
+        ++rng_words;
     }
+#ifndef ARCADE_FULL_DIRECTIONS
+    printf("compact: %u exact draws from reset, %lu differing choices over 8192 states\n",
+           (unsigned)SELECTION_SEEDS, (unsigned long)aliases);
+#endif
 }
+
+/* The full run keeps the exhaustive original raw inputs. The compact
+ * selection and coordinate runs stay on genuine seeds from the prefix. */
+static uint16_t selection_seed(uint32_t ordinal)
+{
+#ifdef ARCADE_FULL_DIRECTIONS
+    return (uint16_t)ordinal;
+#else
+    return prefix_seed[ordinal % SELECTION_SEEDS];
+#endif
+}
+
 static void selection_case(uint16_t seed, uint8_t ghost, uint8_t inactive,
                            uint8_t direction, uint8_t walls, arcade_coord_t position)
 {
@@ -107,6 +178,7 @@ static void selection_case(uint16_t seed, uint8_t ghost, uint8_t inactive,
         cpu.iy = (uint16_t)(0x4d0au + ghost * 2u);
         z80_call(&cpu, 0x2000u);
         z80_call(&cpu, 0x202du);
+        address_calls += 2u;
         cpu.memory[z80_hl(&cpu)] = (walls & (uint8_t)(1u << i)) != 0u
             ? (uint8_t)(0xc0u | ((seed + i) & 0x3fu))
             : (uint8_t)((seed + i) % 0xc0u);
@@ -143,13 +215,15 @@ int main(void)
         memset(cpu.executable + frightened_code_ranges[range][0], 1,
                (size_t)(frightened_code_ranges[range][1] - frightened_code_ranges[range][0]));
     rng_tests();
-    for (seed = 0u; seed < 8192u; ++seed) {
+    for (seed = 0u; seed < SELECTION_SEEDS; ++seed) {
         arcade_coord_t tile = { 0x30u, 0x2eu };
         for (direction = 0u; direction < 4u; ++direction)
             for (walls = 0u; walls < 16u; ++walls) {
                 uint8_t reverse = (uint8_t)(1u << (direction ^ 2u));
-                if ((uint8_t)(walls | reverse) != 15u)
-                    selection_case((uint16_t)seed, (uint8_t)(seed & 3u), 0u, direction, walls, tile);
+                if ((uint8_t)(walls | reverse) != 15u) {
+                    selection_case(selection_seed(seed), (uint8_t)(seed & 3u), 0u, direction, walls, tile);
+                    ++live_cases;
+                }
             }
     }
     for (inactive = 1u; inactive < 256u; ++inactive)
@@ -158,14 +232,20 @@ int main(void)
                 for (walls = 0u; walls < 16u; ++walls) {
                     arcade_coord_t tile = { (uint8_t)(inactive ^ 0x35u), (uint8_t)(inactive + 0x2eu) };
                     selection_case((uint16_t)(inactive * 251u), ghost, (uint8_t)inactive, direction, walls, tile);
+                    ++inactive_cases;
                 }
-    for (position = 0u; position < 65536u; ++position)
-        selection_case((uint16_t)(position * 997u), (uint8_t)(position & 3u), 0u,
+    for (position = 0u; position < 65536u; ++position) {
+        selection_case(selection_seed(position * 997u), (uint8_t)(position & 3u), 0u,
                        (uint8_t)((position >> 2) & 3u), 0u, unpack((uint16_t)position));
-    printf("frightened: %lu comparisons, %lu principal original calls; "
-           "65536 RNG words, 458752 live selections, 65280 inactive selections, "
-           "65536 coordinate words; 5371648 total original calls including address adapters; "
+        ++coordinate_cases;
+    }
+    printf("frightened (%lu packed bytes): %lu comparisons, %lu principal original calls; "
+           "%lu RNG words, %lu live selections, %lu inactive selections, "
+           "%lu coordinate words; %lu total original calls including address adapters; "
            "exact ordered tile reads and untouched canonical state\n",
-           (unsigned long)checks, (unsigned long)calls);
+           (unsigned long)sizeof arcade_frightened_directions, (unsigned long)checks,
+           (unsigned long)calls, (unsigned long)rng_words, (unsigned long)live_cases,
+           (unsigned long)inactive_cases, (unsigned long)coordinate_cases,
+           (unsigned long)(calls + address_calls));
     return 0;
 }

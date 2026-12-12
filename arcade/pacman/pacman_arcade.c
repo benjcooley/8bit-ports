@@ -447,6 +447,31 @@ static const uint8_t arcade_pellet_deltas[240] = {
     0x03u,0x03u,0x04u,0x01u,0x02u,0x01u,0x01u,0x01u,0x01u,0x0cu,0x01u,0x01u,0x04u,0x01u,0x01u,0x01u,
 };
 
+/* A round starts with $4DC9 = 0. For the first 1,024 draws the low ten
+ * bits of the address visit every slot exactly once. Store the original
+ * two-bit results in those slots, four per byte. No extra cursor or RAM.
+ * See ARCADE.md for the round bound. Use ARCADE_FULL_DIRECTIONS when
+ * injecting arbitrary seeds or running modified rules outside this domain. */
+#ifndef ARCADE_FULL_DIRECTIONS
+static const uint8_t arcade_frightened_directions[256] = {
+    0x89u, 0xf3u, 0x83u, 0xeau, 0xa6u, 0x8fu, 0xf0u, 0x52u, 0x1au, 0xe5u, 0x09u, 0x80u, 0x79u, 0x64u, 0xa6u, 0x2eu,
+    0x6bu, 0x4du, 0x90u, 0x18u, 0x18u, 0x69u, 0x55u, 0x80u, 0x06u, 0x24u, 0x2du, 0x42u, 0xe8u, 0x42u, 0x31u, 0x49u,
+    0x46u, 0x78u, 0x82u, 0x0fu, 0xa6u, 0x12u, 0x72u, 0x95u, 0x4du, 0x13u, 0x9fu, 0x68u, 0xc6u, 0x75u, 0x51u, 0x87u,
+    0x7du, 0x8du, 0x6eu, 0xb8u, 0x15u, 0x57u, 0x07u, 0xacu, 0xd6u, 0x26u, 0x51u, 0xa1u, 0x34u, 0x97u, 0x95u, 0xe7u,
+    0x25u, 0xc9u, 0x87u, 0xa4u, 0xd0u, 0x28u, 0x5au, 0x99u, 0xb0u, 0x10u, 0x5du, 0x59u, 0x12u, 0x22u, 0x55u, 0x80u,
+    0xc4u, 0x76u, 0x4du, 0xe2u, 0x95u, 0x46u, 0x52u, 0xa4u, 0x61u, 0x90u, 0x59u, 0xd6u, 0x56u, 0x10u, 0x65u, 0x61u,
+    0x62u, 0x52u, 0x90u, 0x55u, 0xbau, 0x9bu, 0x9fu, 0xa4u, 0x74u, 0x69u, 0x98u, 0xbfu, 0x11u, 0x36u, 0x54u, 0xb7u,
+    0xd5u, 0x25u, 0xaeu, 0x35u, 0xcau, 0x9au, 0x1eu, 0x49u, 0x69u, 0x65u, 0x97u, 0x93u, 0x03u, 0x10u, 0x59u, 0x4fu,
+    0xbbu, 0x5au, 0xc8u, 0x63u, 0xeeu, 0x83u, 0x4bu, 0xaeu, 0xf6u, 0x52u, 0x6au, 0x69u, 0x03u, 0x8au, 0x22u, 0xc6u,
+    0xbau, 0x5au, 0x44u, 0xd9u, 0xa9u, 0xdeu, 0xb5u, 0x46u, 0xc6u, 0x28u, 0x59u, 0x61u, 0x20u, 0x64u, 0xbau, 0x8au,
+    0xa0u, 0x05u, 0xdeu, 0xf2u, 0x4bu, 0xa7u, 0x96u, 0x2bu, 0x66u, 0x27u, 0xa4u, 0x5au, 0xafu, 0x2du, 0x54u, 0xadu,
+    0x8eu, 0x90u, 0x3au, 0x5cu, 0xa3u, 0x92u, 0x64u, 0xc9u, 0x2au, 0x67u, 0x9au, 0x69u, 0xa6u, 0x90u, 0x7au, 0x6bu,
+    0xa9u, 0x01u, 0x4bu, 0xcau, 0xe4u, 0x1eu, 0xd3u, 0x43u, 0xa5u, 0xe9u, 0xb7u, 0xabu, 0x5au, 0x2bu, 0x69u, 0x35u,
+    0x03u, 0xd6u, 0x76u, 0x14u, 0xa4u, 0x1fu, 0xc4u, 0x21u, 0xcfu, 0xc3u, 0x34u, 0x44u, 0x95u, 0x80u, 0x16u, 0xa2u,
+    0x68u, 0xcdu, 0xcbu, 0xa8u, 0x95u, 0x81u, 0x87u, 0x20u, 0xc2u, 0x40u, 0xb8u, 0x55u, 0x0du, 0x48u, 0x53u, 0x2cu,
+    0x05u, 0x42u, 0xf0u, 0x9bu, 0xacu, 0x80u, 0x89u, 0xc3u, 0x8au, 0x49u, 0xb1u, 0x54u, 0xa2u, 0xbau, 0x61u, 0x2du,
+};
+#else
 /* $2A23 source data after $2929 AND 3: four addresses per byte,
  * least-significant pair first. All 8,192 source positions are preserved.
  * This is direction data, not executable ROM. Both source banks were
@@ -583,6 +608,7 @@ static const uint8_t arcade_frightened_directions[2048] = {
     0xa7u, 0xdeu, 0x4bu, 0xaau, 0xa2u, 0xe1u, 0x05u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x50u
 };
+#endif
 
 /* $0EFD..$0F3B: sprite, palette, score-table index for levels0..20. */
 static const uint8_t arcade_fruit_profiles[21][3] = {
@@ -984,21 +1010,29 @@ void arcade_timed_begin(void)
  */
 uint8_t arcade_timed_next(void)
 {
-    while (arcade_game.scan.next_slot < 16u) {
-        uint8_t index = arcade_game.scan.next_slot;
-        /*@ prove(index < 16u); @*/
-        uint8_t countdown = arcade_game.timers[index].countdown;
-        ++arcade_game.scan.next_slot;
-        if (countdown == 0u || (countdown >> 6) >= arcade_game.scan.cadence) continue;
-        countdown = (uint8_t)(countdown - 1u);
-        arcade_game.timers[index].countdown = countdown;
-        if ((countdown & 63u) != 0u) continue;
-        arcade_game.timers[index].countdown = 0u;
-        arcade_game.event.kind = ARCADE_TIMED_TASK;
-        arcade_game.event.command = arcade_game.timers[index].command;
-        arcade_game.event.parameter = arcade_game.timers[index].parameter;
-        return 1u;
-    }
+    uint8_t index = arcade_game.scan.next_slot;
+    if (index >= 16u) return 0u;
+    /*@ prove(index < 16u); @*/
+    /* Walk the three-byte records as the original HL scan does. Publish the
+     * next slot before returning to the dispatcher, which may change the queue. */
+    arcade_timed_task_t *slot = &arcade_game.timers[index];
+    do {
+        if (slot->countdown != 0u && (slot->countdown >> 6) < arcade_game.scan.cadence) {
+            uint8_t countdown = (uint8_t)(slot->countdown - 1u);
+            if ((countdown & 63u) == 0u) {
+                slot->countdown = 0u;
+                arcade_game.event.kind = ARCADE_TIMED_TASK;
+                arcade_game.event.command = slot->command;
+                arcade_game.event.parameter = slot->parameter;
+                arcade_game.scan.next_slot = (uint8_t)(index + 1u);
+                return 1u;
+            }
+            slot->countdown = countdown;
+        }
+        ++slot;
+        ++index;
+    } while (index != 16u);
+    arcade_game.scan.next_slot = 16u;
     return 0u;
 }
 
@@ -1523,7 +1557,11 @@ static uint8_t arcade_frightened_random_direction(void)
     /* Four packed directions per table byte; preserve the word recurrence. */
     /*@ prove(index < 8192u && shift <= 6u); @*/
     arcade_game.frightened_random = index;
+#ifndef ARCADE_FULL_DIRECTIONS
+    return (uint8_t)((arcade_frightened_directions[(uint8_t)(index >> 2)] >> shift) & 3u);
+#else
     return (uint8_t)((arcade_frightened_directions[index >> 2] >> shift) & 3u);
+#endif
 }
 
 /* $291E..$2965. The original repeats the four steps at $3307 so advancing
@@ -3403,27 +3441,38 @@ void arcade_sprite_stage(void)
     uint8_t i;
     arcade_sprite_t sprite;
     arcade_coord_t pixel;
-    for (i = 0u; i < 6u; ++i) {
-        uint8_t image = arcade_game.sprites[i].image;
-        arcade_sprite_output[i].image = (uint8_t)((image << 2) | (image >> 6));
-        arcade_sprite_output[i].color = arcade_game.sprites[i].color;
-        arcade_sprite_output_pixel[i] = arcade_game.sprite_pixel[i];
-    }
+    /* The board rotates six fixed image registers at $00E4..$0113.
+     * Keep the slot numbers constant so each pair uses direct addressing. */
+#define ARCADE_STAGE(n) do { \
+        uint8_t image = arcade_game.sprites[n].image; \
+        arcade_sprite_output[n].image = (uint8_t)((image << 2) | (image >> 6)); \
+        arcade_sprite_output[n].color = arcade_game.sprites[n].color; \
+        arcade_sprite_output_pixel[n] = arcade_game.sprite_pixel[n]; \
+    } while (0)
+    ARCADE_STAGE(0);
+    ARCADE_STAGE(1);
+    ARCADE_STAGE(2);
+    ARCADE_STAGE(3);
+    ARCADE_STAGE(4);
+    ARCADE_STAGE(5);
+#undef ARCADE_STAGE
     if (arcade_game.eaten_phase == 1u) {
         i = (uint8_t)(arcade_game.selected - 1u);
+        arcade_sprite_t *picked = &arcade_sprite_output[i];
+        arcade_coord_t *location = &arcade_sprite_output_pixel[i];
         sprite = arcade_sprite_output[1];
+        arcade_sprite_output[1] = *picked;
+        *picked = sprite;
         pixel = arcade_sprite_output_pixel[1];
-        arcade_sprite_output[1] = arcade_sprite_output[i];
-        arcade_sprite_output_pixel[1] = arcade_sprite_output_pixel[i];
-        arcade_sprite_output[i] = sprite;
-        arcade_sprite_output_pixel[i] = pixel;
+        arcade_sprite_output_pixel[1] = *location;
+        *location = pixel;
     }
     if (arcade_game.frightened != 0u) {
         sprite = arcade_sprite_output[0];
-        pixel = arcade_sprite_output_pixel[0];
         arcade_sprite_output[0] = arcade_sprite_output[4];
-        arcade_sprite_output_pixel[0] = arcade_sprite_output_pixel[4];
         arcade_sprite_output[4] = sprite;
+        pixel = arcade_sprite_output_pixel[0];
+        arcade_sprite_output_pixel[0] = arcade_sprite_output_pixel[4];
         arcade_sprite_output_pixel[4] = pixel;
     }
 }

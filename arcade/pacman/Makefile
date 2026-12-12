@@ -59,6 +59,7 @@ check test: $(BUILD)/test-render $(BUILD)/test-score-points $(BUILD)/test-pcm
 	$(BUILD)/test-pcm
 	$(PYTHON) -B tests/run.py
 	$(PYTHON) -B tests/run_frightened.py
+	$(PYTHON) -B tests/run_direction_budget.py
 	$(PYTHON) -B tests/run_gameplay.py
 	$(PYTHON) -B tests/run_runtime.py
 	$(PYTHON) -B tests/run_frontend.py

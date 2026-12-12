@@ -100,32 +100,54 @@ disables the profile and outlining. The size build shares code without using
 the profile. Use `z80-profile` or `6502-profile` to require a matching profile
 and fail if the source lacks one.
 
-Each CPU runs the same three replays against agreeing Clang and GCC snapshots
-over 50,414 frames. The timing sample below covers the 4,360 direct-play frames
-that enter the active state, including queued work. Instruction and clock means
-are rounded down. Static instructions count the whole linked core including
-helpers. Timings include the replay entry wrapper and exclude hardware adapters.
+Each build runs three replays against matching Clang and GCC snapshots over
+50,414 frames. The table measures 4,360 direct-play frames that begin in the
+active state. This includes eaten and death sequences, queued work and the
+replay wrapper. Hardware adapters are excluded. Means round down.
+
+CODE and static instruction counts cover the entire linked core, including
+shared helpers. The last three columns measure the executed path. Compare
+performance using clock counts on the same CPU. An instruction can take
+different numbers of clocks depending on its addressing mode or branch
+outcome.
 
 | CPU and build | CODE bytes | Static instructions | Mean instructions/frame | Mean clocks/frame | Peak clocks/frame |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 baseline | 20,768 | 9,775 | 3,925 | 35,485 | 53,308 |
-| Z80 size | 19,170 | 8,602 | 4,478 | 42,863 | 63,314 |
-| Z80 balanced (default) | 19,603 | 8,943 | 3,965 | 36,026 | 54,867 |
-| 6502 baseline | 27,576 | 11,887 | 5,218 | 17,214 | 27,401 |
-| 6502 size | 24,551 | 10,323 | 5,740 | 20,257 | 32,201 |
-| 6502 balanced (default) | 25,383 | 10,812 | 5,254 | 17,359 | 28,162 |
+| Z80 baseline | 19,855 | 9,126 | 3,119 | 28,376 | 45,565 |
+| Z80 size | 18,415 | 8,167 | 3,456 | 32,837 | 52,115 |
+| Z80 balanced (default) | 18,793 | 8,456 | 3,159 | 28,911 | 47,097 |
+| 6502 baseline | 26,824 | 11,476 | 4,505 | 14,998 | 24,395 |
+| 6502 size | 24,223 | 10,176 | 4,898 | 17,268 | 28,255 |
+| 6502 balanced (default) | 24,862 | 10,560 | 4,545 | 15,161 | 25,157 |
 
 Clocks are Z80 T-states or 6502 cycles. The original board allows 50,688
-T-states per frame. The Z80 baseline, size and balanced builds respectively
-exceed that budget on **7, 709 and 14** sampled frames. Initialization and
-full redraws take longer. The X16 also uses the balanced build by default.
+T-states per frame. Both the baseline and balanced Z80 builds stayed within
+budget for all 4,360 direct-play samples. The balanced peak left **3,591
+T-states**. In the separate front-end replay, the balanced Z80 peaked at
+46,172 T-states over 8,796 active frames. The size build exceeded the budget
+once in each sample. Initialization and full redraws can take several frame
+periods.
 
-All six images contain the same 4,725 bytes of [verified table data](tests/REFERENCE_PROVENANCE.md#check-constants-in-the-linked-images).
-Z80 CODE includes 218 bytes of switch addresses. The 6502 puts 320 dispatch
-bytes in RODATA. The smallest Z80 image totals 23,895 bytes including tables,
-7,511 above the original 16 KiB. Of that gap, 2,048 bytes hold direction
-choices the board read directly from its program. BSS uses 2,801 bytes on
-Z80 and 2,800 on 6502.
+For direct play, the balanced Z80 build uses 378 more code bytes than the
+size build and **12.0% fewer T-states**. The balanced 6502 build uses 639
+more bytes and **12.2% fewer cycles**. The X16 uses this balanced build by
+default.
+
+Compare the original 16 KiB program with the **whole linked image**.
+The balanced Z80 image is **21,726 bytes**. The size build is **21,348 bytes**,
+4,964 above the original. All six images contain the same 20
+[verified tables](tests/REFERENCE_PROVENANCE.md#check-constants-in-the-linked-images)
+totaling 2,933 bytes. Z80 CODE includes 218 bytes of switch addresses.
+The 6502 puts 320 dispatch bytes in RODATA, bringing the balanced 6502 image
+to **28,115 bytes**. Zero-initialized BSS occupies 2,801 bytes of RAM on
+Z80 and 2,800 on 6502, with no image payload.
+
+The arcade board read its own program to choose frightened ghost directions.
+The [compact lookup](tests/REFERENCE_PROVENANCE.md#frightened-direction-data)
+stores the first **1,024 draws from reset** in 256 bytes. All three replay
+streams match the full table byte for byte. For arbitrary starting seeds or
+modified rules that need more draws, compile with `-DARCADE_FULL_DIRECTIONS=1`.
+That restores all 8,192 choices at a cost of 1,792 extra data bytes.
 
 ### Reproduce or refresh the profile
 
@@ -168,24 +190,22 @@ behavior. See `tests/test_arcade.c` for projection/collision oracle comparisons.
 
 The game contains nine `/*@ prove(...); @*/` annotations, with eleven clauses
 covering guarded table indices, loop bounds and masked shift amounts. cc8b
-proves them even at O0; no unchecked assumptions are added. Release ROM/data
-remain byte-for-byte identical with these annotations enabled. Defining
+proves them even at `-O0`, with no unchecked assumptions. Defining
 `ARCADE_DEBUG_CONTRACTS` additionally enables two queue-index `assert` annotations
 that trap before an invalid slot access. Use `-DARCADE_DEBUG_CONTRACTS=1` with
 cc8b; `--debug-contracts` controls assumption checks and does not set this define.
 Ordinary GCC/Clang ignore the comments. The dedicated `arcade_contracts` compiler
 test instruments a host-only copy, checks both host compilers against native
 execution, and verifies proof rejection and debug traps on deliberate faults.
-Debug trap/stack analysis currently declines outlining: the opt-in debug core
-uses 27,460 CODE bytes and 2,802 BSS bytes, compared with release
-25,383 CODE / 2,800 BSS. The release proof annotations have no binary cost.
+It checks that the release build emits no runtime guards and that the debug
+build emits exactly two, both at the queue accesses.
 
 ## Commander X16
 
 The Commander X16 port has a dedicated loader, banked state,
 VERA tiles/sprites, PCM audio, keyboard/controller input and hardware timing.
 Build and run it with `make -C ports/arcade/pacman x16-run`. The resulting
-`build/arcade-x16/single/PACMAN.PRG` (31,977 bytes) includes all required
+`build/arcade-x16/single/PACMAN.PRG` (30,209 bytes) includes all required
 graphics and audio. See the [X16 guide](X16.md) for controls, memory use
 and current hardware limits.
 
