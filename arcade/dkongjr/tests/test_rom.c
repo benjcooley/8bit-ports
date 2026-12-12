@@ -1,0 +1,416 @@
+/* Execute the verified main CPU program. Optional snapshots are input to
+ * the independent 6502 and Z80 runners, never part of the translated code. */
+#include <assert.h>
+#include "../dkongjr_arcade.c"
+#include "../../../tests/support/z80_subset.h"
+
+static z80_t cpu;
+static int snapshots;
+static uint32_t cases;
+static uint16_t request;
+
+/* Instructions missing in the shared test CPU. Reject every other unknown
+ * opcode and keep its normal stack for nested calls and restart vectors. */
+static void step(void)
+{
+    uint8_t op = cpu.memory[cpu.pc];
+    uint8_t next = cpu.memory[cpu.pc + 1u];
+    assert(cpu.executable[cpu.pc]);
+    if (op == 0x33u) { /* INC SP */
+        ++cpu.sp;
+        ++cpu.pc;
+    } else if (op == 0xb0u || op == 0xb1u) { /* OR B / OR C */
+        cpu.a |= op == 0xb0u ? cpu.b : cpu.c;
+        z80_flags(&cpu, cpu.a, 0u);
+        ++cpu.pc;
+    } else if (op == 0xcbu && (next == 0x7eu || next == 0x60u)) {
+        /* BIT 7,(HL) or BIT 4,B */
+        uint8_t bit = next == 0x7eu ? cpu.memory[z80_hl(&cpu)] & 0x80u : cpu.b & 0x10u;
+        cpu.f = (uint8_t)((cpu.f & Z80_C) | Z80_H | (bit ? bit & Z80_S : Z80_Z));
+        cpu.pc += 2u;
+    } else if (op == 0xddu && next == 0x77u) { /* LD (IX+0),A */
+        assert(cpu.memory[cpu.pc + 2u] == 0u);
+        cpu.memory[cpu.ix] = cpu.a;
+        cpu.pc += 3u;
+    } else if (op == 0xddu && (next == 0x70u || next == 0x71u)) {
+        uint8_t d = cpu.memory[cpu.pc + 2u]; /* LD (IX+d),B or C */
+        assert(d == 3u || d == 5u);
+        cpu.memory[cpu.ix + d] = next == 0x70u ? cpu.b : cpu.c;
+        cpu.pc += 3u;
+    } else z80_step(&cpu);
+}
+
+static void run(uint16_t entry)
+{
+    unsigned steps = 0;
+    request = 0u;
+    cpu.sp = 0x6c00u;
+    z80_push(&cpu, 0xffffu);
+    cpu.pc = entry;
+    while (cpu.pc != 0xffffu) {
+        assert(++steps < 256u);
+        if (cpu.pc == 0x1278u) request = z80_de(&cpu);
+        step();
+    }
+    assert(cpu.sp == 0x6c00u);
+}
+
+/* Run until the ROM returns to the poll loop. For tasks 3..5 stop at
+ * the handler entry with its actual dispatch ID. */
+static uint16_t poll(void)
+{
+    unsigned steps = 0u;
+    uint16_t task = 0xffffu;
+    cpu.sp = 0x6c00u;
+    cpu.pc = 0x02bdu;
+    do {
+        assert(++steps < 1024u);
+        if (cpu.pc == 0x0306u) {
+            unsigned i;
+            for (i = 0; i < 7u; ++i)
+                if (z80_word(&cpu, (uint16_t)(0x0307u + i * 2u)) == z80_hl(&cpu)) break;
+            assert(i < 7u && cpu.a == cpu.c);
+            task = (uint16_t)((i << 8) | cpu.a);
+            if (i >= 3u && i <= 5u) {
+                assert(z80_pop(&cpu) == 0x02bdu);
+                break;
+            }
+        }
+        step();
+    } while (cpu.pc != 0x02bdu);
+    assert(cpu.sp == 0x6c00u);
+    return task;
+}
+
+/* Copy byte fields explicitly. Host and native layouts consist entirely
+ * of bytes. The original uses sparse RAM and a strided video surface. */
+static void begin(void)
+{
+    memset(&dkjr_game, 0xa5, sizeof(dkjr_game));
+    dkjr_game.write_offset = dkjr_game.read_offset = 0u;
+    memset(dkjr_game.tasks, 0xff, sizeof(dkjr_game.tasks));
+    dkjr_game.no_credit = 0u;
+    dkjr_game.lives = 3u;
+    dkjr_game.level = 1u;
+    dkjr_game.score_player = 0u;
+    dkjr_game.awarded = 1u;
+}
+
+#define STATE_BYTES(X) \
+    X(wait, 0x6009) X(phase, 0x600a) X(stage, 0x6227) \
+    X(player.active, 0x6200) X(player.x, 0x6203) X(player.y, 0x6205) \
+    X(player.pose, 0x6207) X(player.palette, 0x6208) X(player.timer, 0x620f) \
+    X(no_credit, 0x6007) X(lives, 0x6228) X(level, 0x6229) \
+    X(score_player, 0x600d) X(bonus, 0x6021) X(awarded, 0x622d) \
+    X(two_player, 0x600f) X(idle_counter, 0x6019) X(frame, 0x601a) \
+    X(last_frame, 0x6383) X(divider, 0x6384) X(period, 0x6381) X(speed, 0x6380) \
+    X(paused, 0x6350) X(delay, 0x62b8) X(mode, 0x62b9) X(remaining, 0x62ba) \
+    X(signal, 0x63a0) X(step_x, 0x66a9) X(step_y, 0x66aa) X(code, 0x6a29)
+
+static const uint16_t score_start[3] = { 0x7781u, 0x7521u, 0x7641u };
+static dkjr_game_t before;
+static void load_state(void)
+{
+    uint8_t *m = cpu.memory;
+    unsigned i;
+    before = dkjr_game;
+#define LOAD(field, address) m[address] = before.field;
+    STATE_BYTES(LOAD)
+#undef LOAD
+    memcpy(m + 0x694c, &before.first, 4u);
+    memcpy(m + 0x6954, &before.second, 4u);
+    m[0x60b0] = (uint8_t)(0xc0u + before.write_offset);
+    m[0x60b1] = (uint8_t)(0xc0u + before.read_offset);
+    memcpy(m + 0x60c0, before.tasks, 64u);
+    memcpy(m + 0x60b2, before.scores, 9u);
+    for (i = 0; i < 18u; ++i) m[score_start[i/6u] - 32u*(i%6u)] = before.score_tiles[i];
+    for (i = 0; i < 7u; ++i) m[0x74e2 - 32u*i] = before.life_tiles[i];
+    for (i = 0; i < 3u; ++i) {
+        m[0x7740 - 32u*i] = before.labels[i];
+        m[0x74e0 - 32u*i] = before.labels[3+i];
+    }
+}
+
+static void check(uint16_t entry, uint16_t input, uint16_t result)
+{
+    const uint8_t *m = cpu.memory;
+    unsigned i;
+#define CHECK(field, address) assert(dkjr_game.field == m[address]);
+    STATE_BYTES(CHECK)
+#undef CHECK
+    assert(memcmp(&dkjr_game.first, m + 0x694c, 4u) == 0);
+    assert(memcmp(&dkjr_game.second, m + 0x6954, 4u) == 0);
+    assert(dkjr_game.write_offset + 0xc0u == m[0x60b0]);
+    assert(dkjr_game.read_offset + 0xc0u == m[0x60b1]);
+    assert(memcmp(dkjr_game.tasks, m + 0x60c0, 64u) == 0);
+    assert(memcmp(dkjr_game.scores, m + 0x60b2, 9u) == 0);
+    for (i = 0; i < 18u; ++i) assert(dkjr_game.score_tiles[i] == m[score_start[i/6u] - 32u*(i%6u)]);
+    for (i = 0; i < 7u; ++i) assert(dkjr_game.life_tiles[i] == m[0x74e2 - 32u*i]);
+    for (i = 0; i < 3u; ++i) {
+        assert(dkjr_game.labels[i] == m[0x7740 - 32u*i]);
+        assert(dkjr_game.labels[3+i] == m[0x74e0 - 32u*i]);
+    }
+    if (snapshots) {
+        uint8_t header[6] = { (uint8_t)entry, (uint8_t)(entry >> 8),
+            (uint8_t)input, (uint8_t)(input >> 8), (uint8_t)result, (uint8_t)(result >> 8) };
+        assert(fwrite(header, sizeof(header), 1, stdout) == 1);
+        assert(fwrite(&before, sizeof(before), 1, stdout) == 1);
+        assert(fwrite(&dkjr_game, sizeof(dkjr_game), 1, stdout) == 1);
+    }
+    ++cases;
+}
+
+static void check_task(void)
+{
+    uint16_t expected;
+    load_state();
+    expected = poll();
+    assert(dkjr_run_task() == expected);
+    check(0x02bdu, 0u, expected);
+}
+
+static void check_setup(void)
+{
+    load_state();
+    run(0x1247u);
+    assert(dkjr_setup_player() == request);
+    check(0x1247u, 0u, request);
+}
+
+static void check_bonus(void)
+{
+    load_state();
+    run(0x0350u);
+    dkjr_check_bonus();
+    check(0x0350u, 0u, 0u);
+}
+
+static void queue_cases(void)
+{
+    unsigned offset, kind;
+    uint32_t n;
+    begin();
+    memset(dkjr_game.tasks, 0, 64u);
+    dkjr_game.write_offset = 60u;
+    dkjr_game.read_offset = 32u;
+    load_state();
+    cpu.pc = 0x0291u;
+    for (n = 0; cpu.pc != 0x02a4u; ++n) {
+        assert(n < 256u);
+        step();
+    }
+    dkjr_reset_queue();
+    check(0x0291u, 0u, 0u);
+    /* Every DE pair, including values the real scheduler never dispatches. */
+    for (n = 0; n < 65536u; ++n) {
+        begin();
+        dkjr_game.write_offset = 62u;
+        load_state();
+        z80_set_de(&cpu, (uint16_t)n);
+        run(0x309fu);
+        dkjr_enqueue((uint8_t)(n >> 8), (uint8_t)n);
+        check(0x309fu, (uint16_t)n, 0u);
+    }
+    for (offset = 0; offset < 64u; offset += 2u) {
+        for (kind = 0; kind < 256u; ++kind) {
+            begin();
+            dkjr_game.write_offset = dkjr_game.read_offset = (uint8_t)offset;
+            dkjr_game.tasks[offset] = (uint8_t)kind;
+            dkjr_game.tasks[offset + 1] = 0u;
+            load_state();
+            cpu.d = 6u;
+            cpu.e = 1u;
+            run(0x309fu);
+            dkjr_enqueue(6u, 1u);
+            check(0x309fu, 0x0601u, 0u);
+            if ((kind & 0x80u) || (kind & 15u) < 7u) {
+                check_task();
+                /* Poll the original marker too, including all empty encodings. */
+                dkjr_game.read_offset = (uint8_t)offset;
+                dkjr_game.tasks[offset] = (uint8_t)kind;
+                dkjr_game.tasks[offset + 1u] = 0u;
+                check_task();
+            }
+        }
+    }
+}
+
+static void score_cases(void)
+{
+    static const uint8_t seeds[][3] = {
+        {0, 0, 0}, {0x99, 0x99, 0x99}, {0x56, 0x34, 0x12},
+        {0x57, 0x34, 0x12}, {0x55, 0x34, 0x12}
+    };
+    unsigned n, player, gate, i;
+    for (n = 0; n < 256u; ++n) {
+        for (player = 0; player < 2u; ++player) {
+            for (gate = 0; gate < 2u; ++gate) {
+                for (i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i) {
+                    begin();
+                    dkjr_game.score_player = (uint8_t)player;
+                    dkjr_game.no_credit = (uint8_t)(0x80u | gate);
+                    memcpy(dkjr_game.scores + 3u*player, seeds[i], 3u);
+                    memcpy(dkjr_game.scores + 6u, seeds[2], 3u);
+                    dkjr_game.tasks[0] = 0u;
+                    dkjr_game.tasks[1] = (uint8_t)n;
+                    check_task();
+                }
+            }
+            /* Every byte at each position including malformed BCD. Exercise
+             * the incoming carry from a lower pair of nines as well. */
+            for (i = 0; i < 3u; ++i) {
+                for (gate = 0; gate < 2u; ++gate) {
+                    begin();
+                    dkjr_game.score_player = (uint8_t)player;
+                    memset(dkjr_game.scores + 3u*player, gate ? 0x99 : 0, 3u);
+                    dkjr_game.scores[3u*player + i] = (uint8_t)n;
+                    dkjr_game.tasks[0] = 0u;
+                    dkjr_game.tasks[1] = 20u;
+                    check_task();
+                }
+            }
+        }
+        begin();
+        dkjr_game.tasks[0] = 2u;
+        dkjr_game.tasks[1] = (uint8_t)n;
+        check_task();
+        if (n < 4u) {
+            begin();
+            dkjr_game.tasks[0] = 1u;
+            dkjr_game.tasks[1] = (uint8_t)n;
+            check_task();
+        }
+    }
+
+    /* Cross the threshold during the last queue slot. Only the next idle
+     * poll awards the life, and subsequent polls cannot pay it again. */
+    begin();
+    dkjr_game.read_offset = 62u;
+    dkjr_game.tasks[62] = 0u;
+    dkjr_game.tasks[63] = 1u;
+    memset(dkjr_game.scores, 0, sizeof(dkjr_game.scores));
+    dkjr_game.scores[1] = 0x99u;
+    dkjr_game.awarded = 0u;
+    dkjr_game.bonus = 0x10u;
+    check_task();
+    assert(dkjr_game.lives == 3u && dkjr_game.scores[8] == 1u);
+    check_task();
+    check_task();
+    assert(dkjr_game.lives == 4u && dkjr_game.awarded == 1u);
+}
+
+static void idle_cases(void)
+{
+    unsigned i, j;
+    for (i = 0; i < 256u; ++i) {
+        for (j = 0; j < 8u; ++j) {
+            begin();
+            dkjr_game.frame = (uint8_t)i;
+            dkjr_game.no_credit = (uint8_t)(j & 1u);
+            dkjr_game.score_player = (uint8_t)((j >> 1) & 1u);
+            dkjr_game.two_player = (uint8_t)(j >> 2);
+            dkjr_game.idle_counter = 255u;
+            check_task();
+            check_task(); /* Same frame, fresh idle pass. */
+        }
+        for (j = 0; j < 256u; ++j) {
+            begin();
+            dkjr_game.frame = 1u;
+            dkjr_game.divider = 0u;
+            dkjr_game.level = (uint8_t)i;
+            dkjr_game.period = (uint8_t)j;
+            check_task();
+            begin();
+            dkjr_game.frame = 1u;
+            dkjr_game.stage = 1u;
+            dkjr_game.paused = 0u;
+            dkjr_game.delay = 1u;
+            dkjr_game.mode = (uint8_t)i;
+            dkjr_game.remaining = (uint8_t)j;
+            dkjr_game.idle_counter = (uint8_t)j;
+            check_task();
+        }
+        /* Exercise the restart vectors, including a zero stage (256 rotates). */
+        for (j = 0; j < 4u; ++j) {
+            begin();
+            dkjr_game.stage = (uint8_t)i;
+            dkjr_game.player.active = (uint8_t)(j & 1u);
+            dkjr_game.paused = (uint8_t)(j >> 1);
+            dkjr_game.delay = 1u;
+            dkjr_game.mode = 3u;
+            dkjr_game.remaining = 1u;
+            dkjr_game.frame = 32u;
+            dkjr_game.awarded = 0u;
+            dkjr_game.bonus = 0x10u;
+            dkjr_game.scores[1] = 0u;
+            dkjr_game.scores[2] = 1u;
+            check_task();
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    unsigned i, j, k;
+    snapshots = argc == 2 && strcmp(argv[1], "--snapshots") == 0;
+    assert(fread(cpu.memory, 1u, 0x6000u, stdin) == 0x6000u);
+    memset(cpu.executable, 1, 0x6000u);
+    assert(sizeof(dkjr_game_t) == 144u);
+    idle_cases();
+    queue_cases();
+    score_cases();
+    for (i = 0; i < 256u; ++i) {
+        begin();
+        dkjr_game.stage = (uint8_t)i;
+        load_state();
+        z80_call(&cpu, 0x4f24u);
+        assert(dkjr_start_coordinates((uint8_t)i) == z80_bc(&cpu));
+        check(0x4f24u, (uint16_t)i, z80_bc(&cpu));
+        for (j = 0; j < 256u; ++j) {
+            begin();
+            dkjr_game.stage = (uint8_t)i;
+            dkjr_game.wait = (uint8_t)j;
+            dkjr_game.phase = (uint8_t)i;
+            check_setup();
+            dkjr_game.player.pose = (uint8_t)i;
+            dkjr_game.player.x = (uint8_t)j;
+            dkjr_game.player.y = (uint8_t)(i + j);
+            load_state();
+            run(0x40aau);
+            dkjr_player_sprites();
+            check(0x40aau, 0u, 0u);
+            for (k = 0; k < 2u; ++k) {
+                begin();
+                dkjr_game.score_player = (uint8_t)k;
+                dkjr_game.awarded = 0u;
+                dkjr_game.bonus = (uint8_t)j;
+                dkjr_game.scores[1 + 3*k] = (uint8_t)((i << 4) | 5u);
+                dkjr_game.scores[2 + 3*k] = (uint8_t)((i >> 4) | 0xa0u);
+                check_bonus();
+                if (dkjr_game.awarded) check_bonus();
+            }
+        }
+        for (j = 1u; j <= 7u; ++j) {
+            for (k = 0; k < 4u; ++k) {
+                begin();
+                dkjr_game.level = (uint8_t)i;
+                dkjr_game.lives = (uint8_t)j;
+                dkjr_game.no_credit = (uint8_t)(0x80u | (k >> 1));
+                dkjr_game.tasks[0] = 6u;
+                dkjr_game.tasks[1] = (uint8_t)(k & 1u);
+                check_task();
+            }
+        }
+    }
+    /* Fill the queue, drop an additional request, drain and poll once empty. */
+    begin();
+    for (i = 0; i < 33u; ++i) {
+        dkjr_game.wait = 1u;
+        dkjr_game.stage = (uint8_t)(1u + (i & 3u));
+        check_setup();
+    }
+    for (i = 0; i < 33u; ++i) check_task();
+    assert(cases == 565578u);
+    fprintf(stderr, "ROM agreement for %u state and result comparisons\n", cases);
+    return 0;
+}

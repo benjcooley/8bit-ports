@@ -1,0 +1,27 @@
+# Galaga
+
+**Both start sequences reach the stage setup call at `$060F`. The stage itself is still missing.**
+
+Follow [the C source](galaga_arcade.c) from `galaga_credit_task` through
+`galaga_start_prompt`, `galaga_begin_game` and `galaga_finish_start`.
+The code updates tile and color memory, score fields, reserve counts,
+start-screen sprites, credit state and the packed play clock. The test
+driver supplies the timer updates.
+
+## Next checkpoint
+
+Trace the main CPU's stage setup at `$060F` and compare its first writes
+to shared state. The scheduler, secondary CPUs, service routines, active
+gameplay, input, rendering and sound still need work.
+
+## Verification
+
+From the enclosing tools checkout, run the [reference checks](README.md#reproduce-the-checks).
+
+```sh
+python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --native
+```
+
+Clang, GCC and the native Z80 and 6502 builds passed 402,136 cases per
+build. Host checks also followed both start sequences through 6,000 clock
+ticks each. These tests cover selected main CPU routines and their outputs.

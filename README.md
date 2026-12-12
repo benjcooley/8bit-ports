@@ -4,6 +4,15 @@ Classic software ported to run natively on other 8-bit machines. Each port
 puts the original program’s behavior in readable C and gives each target
 its own graphics, sound, input and timing code.
 
+## Port progress
+
+| Title | Current checkpoint | Inspect |
+| --- | --- | --- |
+| [Pac-Man](arcade/pacman/README.md) | Playable on desktop and Commander X16 | [Source](arcade/pacman/pacman_arcade.c) |
+| [Donkey Kong](arcade/dkong/UNFINISHED.md) | Unfinished. Opening through player spawn on the barrel board. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
+| [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Spawn, sprites, queue, scoring and idle work. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
+| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. Credits and both start sequences through the stage setup call. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
+
 ## Pac-Man · Arcade to Commander X16
 
 <p align="center">
@@ -89,7 +98,9 @@ The directory names identify the original machine. Arcade titles live in
 `arcade/<title>/` and Commodore 64 originals go in `c64/<title>/`. Target
 adapters live under the title, such as `arcade/pacman/x16/`.
 
-This collection tracks finished ports. New titles stay local by default.
-Once a port builds and plays, document its controls and tested targets,
-add its path to [.gitignore](.gitignore) as an exception, and review the
-staged files. Leave ROM archives, generated listings and build output local.
+Unfinished ports may be checked in with **UNFINISHED.md** in the title
+folder. Keep the file current at each [tested checkpoint](AGENTS.md).
+Add the title directory to [.gitignore](.gitignore) as an exception and
+review the staged files. Leave ROM archives, generated listings and build
+outputs local. Once the port is playable and verified, document the controls
+and supported targets and remove the marker.

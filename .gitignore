@@ -1,10 +1,13 @@
-# Track finished ports only. Add a source/title exception once a port works.
+# Opt in one title directory at a time. Unfinished ports require UNFINISHED.md.
 /*/*
 !/arcade/pacman/
+!/arcade/dkong/
+!/arcade/dkongjr/
+!/arcade/galaga/
 !/tests/support/
 !/images/pacman-x16.png
 
-# Keep ROMs and generated disassemblies local, even for a finished port.
+# Keep ROMs and generated disassemblies local, for all ports.
 *.zip
 *.rom
 *.bin
@@ -19,4 +22,5 @@ __pycache__/
 *.o
 .DS_Store
 /arcade/*/*_arcade*.asm
+/c64/*/*_c64*.asm
 /*/*/*.functions.tsv

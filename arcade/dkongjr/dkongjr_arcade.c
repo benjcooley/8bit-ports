@@ -1,0 +1,329 @@
+/* Donkey Kong Jr. (Nintendo, 1982), main CPU player setup and foreground loop.
+ * Addresses mark the original operations for comparison with local listings.
+ */
+#include <stdint.h>
+#include <cc8b.h>
+
+typedef struct {
+    uint8_t x, code, palette, y;
+} dkjr_sprite_t;
+
+typedef struct {
+    uint8_t active, x, y, pose, palette, timer;  /* $6200,03,05,07,08,0F */
+} dkjr_player_t;
+
+typedef struct {
+    uint8_t wait, phase, stage;                 /* $6009, $600A, $6227 */
+    dkjr_player_t player;
+    dkjr_sprite_t first, second;                /* $694C, $6954 */
+    uint8_t write_offset, read_offset;          /* $60B0..B1 minus $C0 */
+    uint8_t tasks[64];                          /* $60C0..FF, kind then parameter */
+    uint8_t no_credit, lives, level;            /* $6007, $6228..29 */
+    uint8_t life_tiles[7];                      /* $74E2, $74C2, ... $7422 */
+    uint8_t score_player, bonus, awarded;       /* $600D, $6021, $622D */
+    uint8_t scores[9];                         /* $60B2..BA, P1/P2/high BCD */
+    uint8_t score_tiles[18];                   /* $7781/$7521/$7641 down by $20 */
+    uint8_t two_player, labels[6];             /* $600F, $7740/$74E0 down by $20 */
+    uint8_t idle_counter, frame, last_frame;   /* $6019..1A, $6383 */
+    uint8_t divider, period, speed;            /* $6384, $6381, $6380 */
+    uint8_t paused, delay, mode, remaining;    /* $6350, $62B8..BA */
+    uint8_t signal, step_x, step_y, code;      /* $63A0, $66A9..AA, $6A29 */
+} dkjr_game_t;
+
+static dkjr_game_t dkjr_game;
+
+/* $0291..02A3. An empty slot has bit 7 set in its first byte. Keep the
+ * offsets relative to the queue so that $FE wraps back to $C0 as 62 -> 0. */
+void dkjr_reset_queue(void)
+{
+    uint8_t i;
+    for (i = 0u; i < 64u; ++i) dkjr_game.tasks[i] = 0xffu;
+    dkjr_game.write_offset = 0u;
+    dkjr_game.read_offset = 0u;
+}
+
+/* $309F..30BC. A busy slot drops the new request without moving the writer. */
+void dkjr_enqueue(uint8_t kind, uint8_t parameter)
+{
+    uint8_t i = dkjr_game.write_offset;
+    if ((dkjr_game.tasks[i] & 0x80u) == 0u) return;
+    dkjr_game.tasks[i] = kind;
+    dkjr_game.tasks[(uint8_t)(i + 1u)] = parameter;
+    dkjr_game.write_offset = (uint8_t)((i + 2u) & 63u);
+}
+
+/* $056B..059A. Each score occupies three packed bytes and six tiles.
+ * Draw the high digit first, starting with the most significant byte. */
+static void dkjr_draw_score(uint8_t base)
+{
+    uint8_t tile = (uint8_t)(base + base);
+    uint8_t i = (uint8_t)(base + 3u);
+    do {
+        uint8_t digits = dkjr_game.scores[--i];
+        dkjr_game.score_tiles[tile++] = digits >> 4;
+        dkjr_game.score_tiles[tile++] = digits & 15u;
+    } while (i != base);
+}
+
+/* $059B..05E8. A request for all scores visits high, P2, then P1.
+ * The original nests calls for this. Iterate over the same three slots. */
+static void dkjr_refresh_scores(uint8_t slot, uint8_t clear)
+{
+    uint8_t base = 0u;
+    if (slot > 3u) slot = clear ? 3u : 1u;
+    if (slot >= 2u) base = 6u;
+    else if (slot == 1u) base = 3u;
+    for (;;) {
+        if (clear) {
+            dkjr_game.scores[base] = 0u;
+            dkjr_game.scores[(uint8_t)(base + 1u)] = 0u;
+            dkjr_game.scores[(uint8_t)(base + 2u)] = 0u;
+        }
+        dkjr_draw_score(base);
+        if (slot != 3u || base == 0u) return;
+        base -= 3u;
+    }
+}
+
+/* $3529 and $5989. Only the hundreds byte varies for normal awards.
+ * Index $14 reads across the end of the regular table into $94,$77,$01.
+ * Preserve this unusual value even though it is not a normal award. */
+static const uint8_t dkjr_hundreds[23] = {
+    0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 0u,
+    0x10u, 0x20u, 0x30u, 0x40u, 0x50u, 0x60u, 0x70u, 0x80u, 0x90u,
+    0x77u, 0x12u, 0x16u
+};
+
+/* $051C..056A and $11B9..11D0. The active score always gets redrawn.
+ * Compare most significant bytes first and redraw a record only on a win. */
+static void dkjr_add_points(uint8_t award)
+{
+    uint8_t base = 0u;
+    uint8_t low, middle, high;
+    uint32_t score, points;
+    if ((dkjr_game.no_credit & 1u) != 0u) return;
+    if (dkjr_game.score_player != 0u) base = 3u;
+    if (award > 22u) award = 22u;
+    points = (uint32_t)dkjr_hundreds[award] << 8;
+    if (award == 20u) points = 0x017794u;
+    score = (uint32_t)dkjr_game.scores[base] |
+            ((uint32_t)dkjr_game.scores[(uint8_t)(base + 1u)] << 8) |
+            ((uint32_t)dkjr_game.scores[(uint8_t)(base + 2u)] << 16);
+    score = eb_bcd_add24(score, points);
+    low = (uint8_t)score;
+    middle = (uint8_t)(score >> 8);
+    high = (uint8_t)(score >> 16);
+    dkjr_game.scores[base] = low;
+    dkjr_game.scores[(uint8_t)(base + 1u)] = middle;
+    dkjr_game.scores[(uint8_t)(base + 2u)] = high;
+    dkjr_draw_score(base);
+    if (high < dkjr_game.scores[8]) return;
+    if (high == dkjr_game.scores[8]) {
+        if (middle < dkjr_game.scores[7]) return;
+        if (middle == dkjr_game.scores[7] && low <= dkjr_game.scores[6]) return;
+    }
+    dkjr_game.scores[6] = low;
+    dkjr_game.scores[7] = middle;
+    dkjr_game.scores[8] = high;
+    dkjr_draw_score(6u);
+}
+
+/* $06B8..06FD. Clear six tiles, then draw all lives except the one in use.
+ * A seventh icon is possible after a bonus. The level arithmetic after the
+ * cap affects only CPU registers and never writes the computed digits. */
+static void dkjr_show_lives(uint8_t in_use)
+{
+    uint8_t i, count;
+    if ((dkjr_game.no_credit & 1u) != 0u) return;
+    /* Fixed tile addresses avoid a second indexed loop on both CPUs. */
+    dkjr_game.life_tiles[0] = 0x10u;
+    dkjr_game.life_tiles[1] = 0x10u;
+    dkjr_game.life_tiles[2] = 0x10u;
+    dkjr_game.life_tiles[3] = 0x10u;
+    dkjr_game.life_tiles[4] = 0x10u;
+    dkjr_game.life_tiles[5] = 0x10u;
+    count = (uint8_t)(dkjr_game.lives - in_use);
+    /* A real turn has at most six starting lives and one award. Keep an
+     * invalid driver input from indexing beyond the modeled display. */
+    if (count <= 7u) {
+        /*@ prove(count < 8u); @*/
+        for (i = 0u; i < count; ++i) dkjr_game.life_tiles[i] = 0xffu;
+    }
+    if (dkjr_game.level >= 44u) dkjr_game.level = 43u;
+}
+
+/* $0350..037E. The comparison uses only the thousands and ten-thousands
+ * digits. The foreground awards at most one extra life to the active turn. */
+void dkjr_check_bonus(void)
+{
+    uint8_t middle, high, thousands;
+    if (dkjr_game.awarded != 0u) return;
+    if (dkjr_game.score_player == 0u) {
+        middle = dkjr_game.scores[1];
+        high = dkjr_game.scores[2];
+    } else {
+        middle = dkjr_game.scores[4];
+        high = dkjr_game.scores[5];
+    }
+    thousands = (uint8_t)((middle >> 4) | (high << 4));
+    if (thousands < dkjr_game.bonus) return;
+    dkjr_game.awarded = 1u;
+    ++dkjr_game.lives;
+    dkjr_show_lives(1u);
+}
+
+/* $0315..034F. The active label blinks every sixteen frames. When it
+ * is blank the opposite label is restored only for a two-player turn. */
+static void dkjr_labels(void)
+{
+    uint8_t player = dkjr_game.score_player;
+    if ((dkjr_game.frame & 15u) != 0u || (dkjr_game.no_credit & 1u) != 0u) return;
+    if ((dkjr_game.frame & 16u) != 0u) {
+        if (player == 0u) {
+            dkjr_game.labels[0] = 0x10u;
+            dkjr_game.labels[1] = 0x10u;
+            dkjr_game.labels[2] = 0x10u;
+        } else {
+            dkjr_game.labels[3] = 0x10u;
+            dkjr_game.labels[4] = 0x10u;
+            dkjr_game.labels[5] = 0x10u;
+        }
+        if (dkjr_game.two_player == 0u) return;
+        player ^= 1u;
+    }
+    if (player == 0u) {
+        dkjr_game.labels[0] = 1u;
+        dkjr_game.labels[1] = 0x25u;
+        dkjr_game.labels[2] = 0x20u;
+    } else {
+        dkjr_game.labels[3] = (uint8_t)(player + 1u);
+        dkjr_game.labels[4] = 0x25u;
+        dkjr_game.labels[5] = 0x20u;
+    }
+}
+
+/* $037F..03A1, $563C. Both dividers use their value before increment.
+ * Wrap the byte sum before the comparison, just like ADD A,B. */
+static void dkjr_update_speed(void)
+{
+    uint8_t old = dkjr_game.divider;
+    uint8_t speed;
+    ++dkjr_game.divider;
+    if (old != 0u) return;
+    old = dkjr_game.period;
+    ++dkjr_game.period;
+    if ((old & 7u) != 0u) return;
+    speed = (uint8_t)(dkjr_game.level + 1u + (old >> 3));
+    if (speed >= 3u) speed = 5u;
+    dkjr_game.speed = speed;
+}
+
+/* $03A2..03FA. RST $30 rotates $03 once per stage. Only stages one
+ * and two (modulo eight) animate this sprite. RST $10 requires bit 0. */
+static void dkjr_idle_sprite(void)
+{
+    uint8_t stage = (uint8_t)((dkjr_game.stage - 1u) & 7u);
+    uint8_t code;
+    /*@ prove(stage < 8u); @*/
+    if (stage >= 2u || (dkjr_game.player.active & 1u) == 0u ||
+        (dkjr_game.paused & 1u) != 0u) return;
+    --dkjr_game.delay;
+    if (dkjr_game.delay != 0u) return;
+    dkjr_game.delay = 4u;
+    if ((dkjr_game.mode & 1u) == 0u) return;
+    dkjr_game.step_x = 2u;
+    dkjr_game.step_y = dkjr_game.mode & 2u;
+    code = (uint8_t)(0x40u + dkjr_game.step_y);
+    if ((dkjr_game.idle_counter & 1u) == 0u) ++code;
+    dkjr_game.code = code;
+    if (dkjr_game.step_y != 0u) {
+        --dkjr_game.remaining;
+        if (dkjr_game.remaining != 0u) return;
+        dkjr_game.mode = 1u;
+        dkjr_game.signal = 1u;
+    }
+    dkjr_game.remaining = 16u;
+}
+
+/* $02C7..02E2. Foreground work can run more than once per frame.
+ * The label and award checks precede the once-per-frame gate. */
+static void dkjr_idle(void)
+{
+    dkjr_labels();
+    dkjr_check_bonus();
+    ++dkjr_game.idle_counter;
+    if (dkjr_game.frame == dkjr_game.last_frame) return;
+    dkjr_game.last_frame = dkjr_game.frame;
+    dkjr_update_speed();
+    dkjr_idle_sprite();
+}
+
+/* $02BD..0314. Release the slot before calling its handler.
+ * Return the decoded kind/parameter for the driver, or $FFFF after idle.
+ * Tasks 3 through 5 still belong to the caller. */
+uint16_t dkjr_run_task(void)
+{
+    uint8_t i = dkjr_game.read_offset;
+    uint8_t kind = dkjr_game.tasks[i];
+    uint8_t parameter;
+    if ((kind & 0x80u) != 0u) {
+        dkjr_idle();
+        return 0xffffu;
+    }
+    kind &= 15u;
+    dkjr_game.tasks[i] = 0xffu;
+    parameter = dkjr_game.tasks[(uint8_t)(i + 1u)];
+    dkjr_game.tasks[(uint8_t)(i + 1u)] = 0xffu;
+    dkjr_game.read_offset = (uint8_t)((i + 2u) & 63u);
+    if (kind == 0u) dkjr_add_points(parameter);
+    else if (kind == 1u || kind == 2u) dkjr_refresh_scores(parameter, (uint8_t)(kind == 1u));
+    else if (kind == 6u) dkjr_show_lives(parameter);
+    return (uint16_t)(((uint16_t)kind << 8) | parameter);
+}
+
+/* $4F24..4F39. The return word uses BC order, with X in C and Y in B. */
+uint16_t dkjr_start_coordinates(uint8_t stage)
+{
+    if (stage == 1u) return 0xe018u;
+    if (stage == 2u) return 0xe818u;
+    if (stage == 3u) return 0xf030u;
+    return 0xf018u;
+}
+
+/* $40AA..40F3. Each half is eight pixels from the center. The program
+ * tests bit 7 of the derived code after adding $64, including byte wrap. */
+void dkjr_player_sprites(void)
+{
+    uint8_t pose = dkjr_game.player.pose;
+    uint8_t code = (uint8_t)(((pose & 0x7fu) + 0x64u) | (pose & 0x80u));
+    uint8_t offset = 8u;
+    if ((code & 0x80u) != 0u) offset = 0xf8u;
+    dkjr_game.first.x = (uint8_t)(dkjr_game.player.x + offset);
+    dkjr_game.second.x = (uint8_t)(dkjr_game.player.x - offset);
+    dkjr_game.first.code = pose;
+    dkjr_game.second.code = code;
+    dkjr_game.first.palette = 7u;
+    dkjr_game.second.palette = 7u;
+    dkjr_game.first.y = dkjr_game.player.y;
+    dkjr_game.second.y = dkjr_game.player.y;
+}
+
+/* $1247..127B. Return the requested task in DE order on expiry, even
+ * if the full queue drops it. Waiting frames return zero. */
+uint16_t dkjr_setup_player(void)
+{
+    uint16_t coordinates;
+    --dkjr_game.wait;
+    if (dkjr_game.wait != 0u) return 0u;
+    coordinates = dkjr_start_coordinates(dkjr_game.stage);
+    dkjr_game.player.active = 1u;
+    dkjr_game.player.x = (uint8_t)coordinates;
+    dkjr_game.player.y = (uint8_t)(coordinates >> 8);
+    dkjr_game.player.pose = 5u;
+    dkjr_game.player.palette = 7u;
+    dkjr_game.player.timer = 1u;
+    dkjr_player_sprites();
+    ++dkjr_game.phase;
+    dkjr_enqueue(6u, 1u);
+    return 0x0601u;
+}
