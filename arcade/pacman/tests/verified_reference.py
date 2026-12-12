@@ -2,13 +2,10 @@
 from pathlib import Path
 import hashlib
 import os
-import sys
 import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "tools"))
-from analyze_arcade_roms import PROGRAMS, cpu_image
 
 PROGRAM_BANKS = (
     (0x0000, "c1e6ab10", "e87e059c5be45753f7e9f33dff851f16d6751181"),
@@ -21,7 +18,17 @@ PROGRAM_BANKS = (
 def _read_program(path):
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive:
-            return cpu_image(archive, PROGRAMS["pacman"]["maincpu"])
+            # ZIP order and file names vary. Only read the four expected
+            # banks, then use the same full-bank checks as a flat image.
+            members = {(item.CRC, item.file_size): item for item in archive.infolist()
+                       if not item.is_dir()}
+            image = bytearray(0x4000)
+            for address, crc, _ in PROGRAM_BANKS:
+                member = members.get((int(crc, 16), 0x1000))
+                if member is None:
+                    raise ValueError(f"{path}: missing 4096-byte bank {crc} at ${address:04x}")
+                image[address:address + 0x1000] = archive.read(member)
+            return bytes(image)
     return path.read_bytes()
 
 

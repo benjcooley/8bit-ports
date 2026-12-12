@@ -21,8 +21,7 @@ tests construct synthetic banks in a temporary directory.
    discovery. Relative paths start at the `cc8b/` directory, including when a
    Rust test or a game-local Make target launches the reader.
 2. With no override, the reader looks for `~/Downloads/pacman.zip`.
-3. It then checks `build/rom-analysis/pacman_arcade.bin`, the image written by
-   [the ROM analyzer](https://github.com/benjcooley/cc8b/blob/main/tools/analyze_arcade_roms.py).
+3. It then checks for a local flat image at `build/rom-analysis/pacman_arcade.bin`.
 
 A missing override, invalid archive, truncated image or failed checksum stops
 the test. The reader never silently switches sources after a validation error.
@@ -35,7 +34,7 @@ python3 -B ports/arcade/pacman/tests/run_gameplay.py
 
 ## Program identity
 
-The [board map](https://github.com/benjcooley/cc8b/blob/main/tools/analyze_arcade_roms.py) selects program
+The bank table in [the test reader](verified_reference.py) selects program
 chips by CRC32 and size, independent of filenames and ZIP member order.
 Graphics and sound assets are outside this test. The expected identities
 come from `ROM_START( pacman )` in [MAME's Pac-Man driver](https://github.com/mamedev/mame/blob/master/src/mame/pacman/pacman.cpp).

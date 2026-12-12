@@ -1,5 +1,4 @@
 """Exercise the oracle reader with synthetic banks and no game files or Git history."""
-from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
@@ -23,11 +22,8 @@ class ProgramTests(unittest.TestCase):
         self.image = b"".join(self.banks)
         identities = [(i * 4096, f"{zlib.crc32(bank):08x}", hashlib.sha1(bank).hexdigest())
                       for i, bank in enumerate(self.banks)]
-        program = replace(reader.PROGRAMS["pacman"]["maincpu"], chips=tuple(
-            (int(crc, 16), 4096, (address,)) for address, crc, _ in identities))
         for change in (patch.object(reader, "ROOT", self.root),
                        patch.object(reader, "PROGRAM_BANKS", identities),
-                       patch.object(reader, "PROGRAMS", {"pacman": {"maincpu": program}}),
                        patch.dict(os.environ, {"HOME": str(self.root)})):
             change.start()
             self.addCleanup(change.stop)
@@ -50,6 +46,22 @@ class ProgramTests(unittest.TestCase):
             reader.verified_program_bytes()
         os.environ["PACMAN_ROM"] = str(self.root / "absent.bin")
         with self.assertRaises(FileNotFoundError):
+            reader.verified_program_bytes()
+
+    def test_archive_ignores_extra_members_and_checks_every_bank(self):
+        self.archive.parent.mkdir()
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            archive.writestr("extra.bin", b"other data")
+            for i, bank in enumerate(self.banks[:3]):
+                archive.writestr(f"bank-{i}", bank)
+        with self.assertRaisesRegex(ValueError, "missing 4096-byte bank .*3000"):
+            reader.reference_image([(0, 1)])
+        with zipfile.ZipFile(self.archive, "a") as archive:
+            archive.writestr("last", self.banks[3])
+        self.assertEqual(reader.verified_program_bytes(), self.image)
+        address, crc, _ = reader.PROGRAM_BANKS[-1]
+        reader.PROGRAM_BANKS[-1] = (address, crc, "0" * 40)
+        with self.assertRaisesRegex(ValueError, "3000"):
             reader.verified_program_bytes()
 
     def test_every_bank_checked_even_outside_selected_range(self):

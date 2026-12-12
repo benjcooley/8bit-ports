@@ -7,8 +7,6 @@ Movement, ghosts, pellets, fruit, packed-BCD scoring, death, saved-maze restarts
 level progression and sound use translated arcade routines. The C file includes the artwork.
 `host.c` provides SDL or headless video and PCM audio.
 
-Generate the numeric listing, annotated listing and routine index alongside
-the C file using [the local ROM workflow](https://github.com/benjcooley/cc8b/blob/main/docs/tools/ROM_MAPS.md).
 On the X16, press **Esc** or hold **START + SELECT** for about a second on
 the port 1 gamepad to quit to BASIC.
 
@@ -86,8 +84,7 @@ with assembly, symbols, a JSON memory/ABI manifest and a RAM initializer alongsi
 It uses **21,191 CODE bytes**, 4,725 constant bytes and 2,801 BSS bytes. Three
 native replays match GCC/Clang across 50,414 frames. This target still needs a
 hardware adapter and further optimization: active frames average 41,263 Z80
-T-states in the direct-play fixture. See the [Z80 target guide](https://github.com/benjcooley/cc8b/blob/main/docs/tools/Z80.md)
-and [optimization measurements](https://github.com/benjcooley/cc8b/blob/main/docs/internals/Z80_PRODUCT_BOUNDS.md).
+T-states in the direct-play fixture. See the [Z80 target guide](https://github.com/benjcooley/cc8b/blob/main/docs/tools/Z80.md).
 
 ## Arcade quirks
 
@@ -157,8 +154,8 @@ For a fresh checkout, supply a local archive or the mapped 16 KiB program.
 PACMAN_ROM="$HOME/Downloads/pacman.zip" make -C ports/arcade/pacman test
 ```
 
-Use the [ROM tools](https://github.com/benjcooley/cc8b/blob/main/docs/tools/ROM_MAPS.md) to generate
-`pacman_arcade.raw.asm` and `pacman_arcade.asm` for navigation. Neither
-listing is needed to play. The earlier transcription supplied no disassembler
+For a local listing, run [da8b](https://github.com/benjcooley/cc8b/blob/main/docs/tools/DA8B.md)
+on a verified flat image with `--target z80 --origin 0`. The listing is
+optional. The earlier transcription supplied no disassembler
 attribution or license. The license of the separate desktop implementation
 does not establish rights to the original game or its assets.
