@@ -1,0 +1,2 @@
+# Verification only; the native PRG contains no interpreter or Python runtime.
+py65==1.2.0

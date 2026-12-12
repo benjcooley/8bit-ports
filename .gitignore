@@ -1,0 +1,22 @@
+# Track finished ports only. Add a source/title exception once a port works.
+/*/*
+!/arcade/pacman/
+!/tests/support/
+!/images/pacman-x16.png
+
+# Keep ROMs and generated disassemblies local, even for a finished port.
+*.zip
+*.rom
+*.bin
+*.prg
+*.lst
+*.log
+build/
+target/
+.vscode/
+__pycache__/
+*.py[cod]
+*.o
+.DS_Store
+/arcade/*/*_arcade*.asm
+/*/*/*.functions.tsv

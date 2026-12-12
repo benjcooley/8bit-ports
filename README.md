@@ -1,0 +1,95 @@
+# 8bit-ports
+
+Classic software ported to run natively on other 8-bit machines. Each port
+puts the original program’s behavior in readable C and gives each target
+its own graphics, sound, input and timing code.
+
+## Pac-Man · Arcade to Commander X16
+
+<p align="center">
+  <img src="images/pacman-x16.png" width="640" alt="Pac-Man on the Commander X16. The player rounds the lower-left corner of the maze with 150 points.">
+  <br>
+  <em>The native X16 build running in the Commander X16 emulator.</em>
+</p>
+
+Insert a credit and play solo, or take turns with a second player. The port
+includes the attract sequence, all three intermissions and the original
+upward-targeting quirk for Pinky and Inky. The desktop and X16 builds share
+[one C file](arcade/pacman/pacman_arcade.c). Both run without an arcade ROM.
+
+[Game guide](arcade/pacman/README.md) · [X16 hardware guide](arcade/pacman/X16.md) ·
+[Original routines](arcade/pacman/ARCADE.md) · [Accuracy and limits](arcade/pacman/README.md#arcade-quirks)
+
+## Build a port
+
+Start with [cc8b](https://github.com/benjcooley/cc8b) and clone this
+repository into its `ports/` directory. Each checkout has its own Git history.
+Run the remaining commands from `cc8b/`.
+
+```sh
+git clone https://github.com/benjcooley/cc8b.git
+cd cc8b
+git clone https://github.com/benjcooley/8bit-ports.git ports
+```
+
+### Play on a desktop
+
+With Make, a C99 compiler and SDL2 installed, run
+
+```sh
+make -C ports/arcade/pacman run
+```
+
+### Play on the Commander X16
+
+Install stable Rust, Make, Python 3 and the cc65 tools. Build the native program
+with
+
+```sh
+make -C ports/arcade/pacman x16
+```
+
+Copy **`build/arcade-x16/single/PACMAN.PRG`** to the X16. This single file
+includes graphics and sound. From BASIC, enter `LOAD "PACMAN.PRG",8,1`
+and then `RUN`.
+
+To try the same PRG in the [optional X16 emulator](https://github.com/benjcooley/cc8b/blob/main/tools/x16_compat/README.md),
+run
+
+```sh
+make emulator
+make -C ports/arcade/pacman x16-play
+```
+
+## Controls
+
+Press **5**, then **1** to start. For two players, insert two credits and
+press **2**. Both players use the same controls on their turns.
+
+| Action | Keyboard | X16 gamepad in port 1 |
+| --- | --- | --- |
+| Insert a credit | **5** | **Select** |
+| Start one player | **1** | **Start** |
+| Start two players | **2** | Use the keyboard |
+| Move | **Arrow keys** or **WASD** | **D-pad** |
+| Quit | **Esc** | Hold **Start + Select** for one second |
+
+On the X16, quitting returns you to BASIC. On the desktop, **R** restarts
+the attract sequence.
+
+## Explore the code
+
+Follow the [C core](arcade/pacman/pacman_arcade.c) through one frame,
+then compare the [desktop adapter](arcade/pacman/host.c) with the
+[X16 video](arcade/pacman/x16/VIDEO.md) and [audio](arcade/pacman/x16/AUDIO.md)
+implementations. The [verification guide](arcade/pacman/tests/REFERENCE_PROVENANCE.md)
+explains how to compare individual routines with a locally supplied reference.
+
+The directory names identify the original machine. Arcade titles live in
+`arcade/<title>/` and Commodore 64 originals go in `c64/<title>/`. Target
+adapters live under the title, such as `arcade/pacman/x16/`.
+
+This collection tracks finished ports. New titles stay local by default.
+Once a port builds and plays, document its controls and tested targets,
+add its path to [.gitignore](.gitignore) as an exception, and review the
+staged files. Leave ROM archives, generated listings and build output local.

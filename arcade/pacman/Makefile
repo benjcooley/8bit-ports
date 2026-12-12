@@ -1,0 +1,146 @@
+# Platform commands for the ordinary single-file translated arcade core.
+# Match the tools' Rust selection when this port is built directly.
+ifeq ($(strip $(CARGO)$(RUSTC)),)
+RUSTUP_BIN := $(dir $(shell rustup which rustc 2>/dev/null))
+ifneq ($(RUSTUP_BIN),)
+export PATH := $(RUSTUP_BIN):$(PATH)
+endif
+endif
+
+CC ?= cc
+CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Werror -pedantic
+CARGO ?= cargo
+PYTHON ?= python3
+BUILD ?= ../../../build/arcade
+COMPILER = ../../../compiler
+INCLUDES = -I$(COMPILER)/include
+SOURCE = pacman_arcade.c
+HEADER = $(COMPILER)/include/cc8b.h
+BUILD6502 ?= ../../../build/arcade-6502
+BUILDZ80 ?= ../../../build/arcade-z80
+BUILDX16 ?= ../../../build/arcade-x16
+NATIVE_TEST_FLAGS = --release --locked --manifest-path tests/native/Cargo.toml --target-dir $(BUILD)/native-tests
+X16_DRIVER_FLAGS = --release --locked --manifest-path x16/driver/Cargo.toml --target-dir $(BUILDX16)/driver
+X16_TEST_PYTHON = $(BUILDX16)/test-venv/bin/python
+FRAMES ?= 600
+CAPTURE ?= $(BUILD)/arcade.ppm
+WAV ?= $(BUILD)/arcade.wav
+ARGS ?=
+X16_ADAPTER_RESERVE ?= 4096
+X16_CODE_TARGET ?= 32768
+
+.PHONY: all desktop run headless capture core check test sanitize 6502 6502-size 6502-test 6502-size-test z80 z80-test x16 x16-test x16-smoke x16-runtime-test x16-run x16-play x16-budget clean
+all: $(BUILD)/arcade
+$(BUILD):
+	mkdir -p $@
+$(BUILD)/arcade: host.c $(SOURCE) $(HEADER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) host.c -o $@
+$(BUILD)/arcade-desktop: host.c $(SOURCE) $(HEADER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) -DARCADE_SDL host.c $$(sdl2-config --cflags --libs) -o $@
+desktop: $(BUILD)/arcade-desktop
+run: desktop
+	$(BUILD)/arcade-desktop --frames 0 --capture $(CAPTURE) $(ARGS)
+headless capture: $(BUILD)/arcade
+	$(BUILD)/arcade --frames $(FRAMES) --capture $(CAPTURE) --wav $(WAV) $(ARGS)
+core: $(BUILD)/arcade-core.o
+$(BUILD)/arcade-core.o: $(SOURCE) $(HEADER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) -ffreestanding -c $(SOURCE) -o $@
+$(BUILD)/test-render: tests/test_render.c host.c $(SOURCE) $(HEADER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) tests/test_render.c -o $@
+$(BUILD)/test-score-points: tests/test_score_points.c $(SOURCE) $(HEADER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $< -o $@
+$(BUILD)/test-pcm: tests/test_pcm.c host.c $(SOURCE) $(HEADER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $< -o $@
+check test: $(BUILD)/test-render $(BUILD)/test-score-points $(BUILD)/test-pcm
+	$(PYTHON) -B tests/test_verified_reference.py
+	$(PYTHON) -B tests/check_assets.py
+	$(BUILD)/test-render
+	$(BUILD)/test-score-points
+	$(BUILD)/test-pcm
+	$(PYTHON) -B tests/run.py
+	$(PYTHON) -B tests/run_frightened.py
+	$(PYTHON) -B tests/run_gameplay.py
+	$(PYTHON) -B tests/run_runtime.py
+	$(PYTHON) -B tests/run_frontend.py
+	$(PYTHON) -B tests/run_two_player.py
+	$(PYTHON) -B tests/run_attract.py
+	$(PYTHON) -B tests/run_intermissions.py
+	$(PYTHON) -B tests/run_playable.py
+	$(PYTHON) -B tests/run_sound.py
+	$(PYTHON) -B tests/run_presentation.py
+sanitize:
+	$(PYTHON) -B tests/run.py --sanitize
+	$(PYTHON) -B tests/run_frightened.py --sanitize
+	$(PYTHON) -B tests/run_gameplay.py --sanitize
+	$(PYTHON) -B tests/run_runtime.py --sanitize
+	$(PYTHON) -B tests/run_frontend.py --sanitize
+	$(PYTHON) -B tests/run_two_player.py --sanitize
+	$(PYTHON) -B tests/run_attract.py --sanitize
+	$(PYTHON) -B tests/run_intermissions.py --sanitize
+	$(PYTHON) -B tests/run_playable.py --sanitize
+	$(PYTHON) -B tests/run_sound.py --sanitize
+	$(PYTHON) -B tests/run_presentation.py
+6502:
+	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
+	mkdir -p $(BUILD6502)
+	$(COMPILER)/target/release/cc8b --whole-program --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILD6502)/arcade.bin
+6502-size:
+	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
+	mkdir -p $(BUILD6502)
+	$(COMPILER)/target/release/cc8b --whole-program --outline --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILD6502)/arcade-size.bin
+6502-test:
+	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_contracts --test arcade_native -- --nocapture
+	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_playable -- --ignored --nocapture
+	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_frontend -- --ignored --nocapture
+	$(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_intermission -- --ignored --nocapture
+6502-size-test:
+	EIGHTBIT_OUTLINE=1 $(MAKE) 6502-test
+z80:
+	$(CARGO) build --release --manifest-path $(COMPILER)/Cargo.toml --target-dir $(COMPILER)/target --bin cc8b
+	mkdir -p $(BUILDZ80)
+	$(COMPILER)/target/release/cc8b --target z80 --link --entry arcade_boot --entry arcade_start_one_player --entry arcade_frame $(SOURCE) $(BUILDZ80)/arcade.bin
+z80-test:
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_call_preservation -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_native -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_machine -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_casts -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_locals --test z80_arithmetic --test z80_combine --test z80_copies -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_address_retention --test z80_memory_updates --test z80_rotate_fusion --test z80_branch_fusion -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_globals --test z80_variable_shifts --test z80_cse --test z80_aggregate_isolation --test z80_promotion -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_indexed --test z80_spill_webs --test z80_word_promotion --test z80_web_review --test z80_aggregate_returns -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_indexed_trials --test z80_switches --test z80_switch_review --test z80_flags -- --nocapture
+	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_product_ranges --test z80_product_bounds_review -- --nocapture
+	$(CARGO) test $(NATIVE_TEST_FLAGS) --test z80_arcade -- --include-ignored --nocapture
+x16-budget: 6502-size
+	$(PYTHON) -B ../../../tools/check_x16_budget.py $(BUILD6502)/arcade-size.json --adapter-reserve $(X16_ADAPTER_RESERVE) --code-target $(X16_CODE_TARGET) --output $(BUILD6502)/x16-budget.json
+x16:
+	mkdir -p $(BUILDX16)
+	$(PYTHON) -B x16/convert_assets.py $(BUILDX16)
+	$(PYTHON) -B x16/audio_assets.py $(BUILDX16)/X16WAVE.BIN
+	$(CARGO) run $(X16_DRIVER_FLAGS) -- $(BUILDX16)
+x16-run: x16
+	$(MAKE) x16-play
+x16-play:
+	test -f $(BUILDX16)/single/PACMAN.PRG
+	../../../emulator/x16emu -joy1 -rom ../../../emulator/rom.bin -fsroot $$(cd $(BUILDX16)/single && pwd) -startin $$(cd $(BUILDX16)/single && pwd) -prg $(BUILDX16)/single/PACMAN.PRG -run
+$(BUILDX16)/test-venv/ready: x16/requirements-test.txt
+	$(PYTHON) -m venv $(BUILDX16)/test-venv
+	$(X16_TEST_PYTHON) -m pip install -r x16/requirements-test.txt
+	touch $@
+x16-test: x16 $(BUILDX16)/test-venv/ready
+	$(CARGO) test $(X16_DRIVER_FLAGS)
+	$(X16_TEST_PYTHON) -B x16/test_audio.py
+	$(X16_TEST_PYTHON) -B x16/test_video.py
+	X16_BUILD=$(BUILDX16) $(X16_TEST_PYTHON) -B x16/test_startup.py
+	X16_BUILD=$(BUILDX16) $(X16_TEST_PYTHON) -B x16/test_unpack_lz.py
+	$(X16_TEST_PYTHON) -B x16/test_unpack_video.py
+	X16_BUILD=$(BUILDX16) $(X16_TEST_PYTHON) -B x16/test_single_prg.py
+	$(X16_TEST_PYTHON) -B x16/test_runtime_probe.py
+	$(PYTHON) -B x16/test_emulator_harness.py
+	$(PYTHON) -B x16/validate_emulator.py replay --build $(BUILDX16) --output $(BUILDX16)/replay
+x16-smoke: x16
+	$(PYTHON) -B x16/validate_emulator.py smoke --build $(BUILDX16)/single --output $(BUILDX16)/smoke
+x16-runtime-test: x16
+	$(PYTHON) -B x16/validate_runtime_dump.py --single --build $(BUILDX16) --output $(BUILDX16)/runtime-check --paid 1
+clean:
+	rm -f $(BUILD)/arcade $(BUILD)/arcade-desktop $(BUILD)/arcade-core.o $(BUILD)/test-render $(BUILD)/test-score-points $(BUILD)/test-pcm
