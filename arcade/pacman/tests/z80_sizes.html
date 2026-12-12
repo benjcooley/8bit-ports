@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Z80 · Code size by function</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f7;font:15px/1.5 system-ui,sans-serif;color:#162b3b}
+main{max-width:1210px;margin:0 auto;padding:36px 20px 60px}
+h1{font-size:clamp(24px,4vw,35px);line-height:1.2;letter-spacing:-.03em;margin:4px 0 12px}
+small,.quiet,footer{color:#536574;font-size:13px}
+.eyebrow{font:700 12px/1.5 monospace;letter-spacing:.1em;color:#186757}
+#metrics{display:flex;flex-wrap:wrap;gap:12px;margin:22px 0}
+#metrics>div{background:white;flex:1;min-width:147px;padding:14px 17px;border:1px solid #d6dfe3;border-radius:8px}
+strong{display:block;font-size:25px;letter-spacing:-.025em;font-weight:630;font-variant-numeric:tabular-nums}
+form{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+input,select{padding:9px 12px;font:inherit;background:white;border:1px solid #bbc9d3;border-radius:6px;color:inherit}
+input{width: min(350px,100%)}
+#count{margin-left:auto}
+.panel{overflow:auto;border:1px solid #d6dfe3;border-radius:8px;background:white;max-height:68vh}
+table{border-collapse:separate;border-spacing:0;width:100%;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:11px 12px;border-bottom:1px solid #e6eaed;vertical-align:top}
+th{position:sticky;top:0;background:#173448;color:white;font-weight:520;font-size:13px;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;width:54%}
+tbody>tr:hover{background:#f7fafa}
+summary{cursor:pointer;font-weight:610}
+code{font-size:13px}
+summary code{font-weight:600}
+.bad,.good{font-weight:650}
+.bad{color:#ae3d17}
+.good{color:#126e59}
+td small{display:block;margin:3px 0 0 18px}
+details p{margin:7px 0;color:#415964;font-size:13px}
+ul{list-style:none;padding:0;margin:8px 0 0}
+li{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-top:1px dotted #ccdade;font-size:13px}
+li span{white-space:nowrap}
+footer{max-width:100ch;margin-top:16px}
+</style>
+<main>
+<div class="eyebrow">PAC-MAN &nbsp; / &nbsp; Z80 &nbsp; / &nbsp; LINKED BUILD</div>
+<h1>Code size by function</h1>
+<div id="summary"></div>
+<section id="metrics"></section>
+<form onsubmit="return false">
+<input type="search" id="find" placeholder="Find function or ROM address" aria-label="Find function or ROM address">
+<select id="sort" aria-label="Sort rows">
+<option value="gap">Largest gap to ROM</option>
+<option value="cycles">Most T-states per frame</option>
+<option value="saved">Most bytes saved</option>
+<option value="big">Largest balanced body</option>
+<option value="small">Largest size build body</option>
+<option value="addr">Original address</option>
+<option value="name">Function name</option>
+</select>
+<span id="count" class="quiet"></span>
+</form>
+<div class="panel">
+<table>
+<thead><tr id="head"></tr></thead>
+<tbody id="data"></tbody>
+</table>
+</div>
+<footer id="notes"></footer>
+</main>
+<script>
+const report = /*REPORT*/;
+const get = id => document.getElementById(id);
+const nf = new Intl.NumberFormat("en-US");
+const text = n => n == null ? "—" : nf.format(n);
+const delta = n => n == null ? "—" : (n > 0 ? "+" : "") + text(n);
+const esc = s => String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+const {images, rows, rom, accessors, replay} = report;
+const frameCost = item => item.clocks == null ? "—" : (item.clocks / replay.frames).toFixed(1);
+const current = images.balanced;
+const previous = images.before;
+const matched = rows.filter(r => r.original != null && r.balanced);
+const mapped = matched.reduce((n,r) => n + r.original,0);
+const funcs = rows.flatMap(r => r.members).filter(m => m.name.startsWith("arcade_") && m.address);
+const metric = (label,n,unit) => '<div><small>'+label+'</small><strong>'+n+'</strong><small>'+unit+'</small></div>';
+const change = n => '<td class="'+(n>0?'bad':n<0?'good':'')+'">'+delta(n)+'</td>';
+get("summary").textContent = "Only the shared Z80 program is linked. X16 startup, VERA, audio driver and assets are excluded. Expand any row for its functions and tables. Sizes are in bytes.";
+get("metrics").innerHTML = metric("Balanced CODE",text(current.code_bytes),previous ? delta(current.code_bytes-previous.code_bytes)+" vs previous" : text(funcs.length)+" functions")
+ +metric("Size build CODE",text(images.size.code_bytes),delta(images.size.code_bytes-rom)+" vs 16 KiB target")
+ +metric("Balanced less video accessors",text(current.code_bytes-accessors.balanced),text(accessors.balanced)+" bytes in portable RAM accessors")
+ +metric("Balanced image",text(current.rom_bytes),text(current.rodata_bytes)+" in read-only data")
+ +metric("Original image",text(rom),"Code, data and padding");
+if(!replay) get("sort").querySelector('[value=cycles]').remove();
+if(!previous) get("sort").querySelector('[value=saved]').remove();
+get("head").innerHTML = ["Function or shared group","Original",...(previous?["Previous"]:[]),"Balanced","Size","Balanced − ROM",...(previous?["Δ build"]:[]),...(replay?["T-states/frame"]:[])].map(s=>"<th>"+s+"</th>").join("");
+const group = r => r.members.map(m=>m.name.replace(/^arcade_/,"")).join(" · ");
+const gap = r => r.original == null || !r.balanced ? -Infinity : r.balanced-r.original;
+function render(){
+ const query = get("find").value.trim().toLowerCase().replaceAll("$","");
+ const sort = get("sort").value;
+ const address = /^[0-9a-f]{4}$/.test(query) ? parseInt(query,16) : null;
+ const filtered = rows.filter(r=>{
+   if([r.ranges,r.scope,...r.members.flatMap(m=>[m.name,m.address])].join(" ").toLowerCase().includes(query)) return true;
+   return address!=null && r.ranges && r.ranges.split(",").some(span=>{
+     const [first,last]=span.split("-").map(s=>parseInt(s,16));
+     return first<=address && address<=last;
+   });
+ });
+ const key = {gap, cycles:r=>r.clocks??-1, saved:r=>r.before-r.balanced, big:r=>r.balanced, small:r=>r.size,
+     addr:r=>r.ranges?-parseInt(r.ranges,16):-Infinity,name:r=>0}[sort];
+ filtered.sort((a,b)=>key(b)-key(a)||group(a).localeCompare(group(b)));
+ get("count").textContent = filtered.length+" of "+rows.length+" groups";
+ get("data").innerHTML=filtered.map(r=>{
+   const title = r.members[0].name.startsWith("__eb_") ? "Shared compiler helpers" : group(r);
+   const members = r.members.map(m=>'<li><code>'+m.address+' '+esc(m.name)+'</code><span>'
+    +(m.balanced ? text(m.body)+(m.table?' + '+text(m.table)+' table':'')+' balanced' : 'No separate balanced body')+' · '+text(m.size)+' size'
+    +(previous?' · '+delta(m.balanced-m.before)+' vs previous':'')+(replay?' · '+frameCost(m)+' T/frame':'')+'</span></li>').join("");
+   return '<tr><td><details><summary><code>'+esc(title)+'</code></summary><p>'+esc(r.scope)+'</p><ul>'+members+'</ul></details><small>'
+    +(r.ranges?r.ranges.split(',').map(s=>'$'+s.replace('-','–$')).join(', '):'No direct counterpart')+'</small></td><td>'
+    +text(r.original)+'</td>'+(previous?'<td>'+text(r.before)+'</td>':'')+'<td>'+text(r.balanced)+'</td><td>'+text(r.size)+'</td>'
+    +change(r.original==null||!r.balanced?null:gap(r))+(previous?change(r.balanced-r.before):'')+(replay?'<td>'+frameCost(r)+'</td>':'')+'</tr>';
+ }).join("");
+ document.querySelector(".panel").scrollTop=0;
+}
+get("find").addEventListener("input",render);
+get("sort").addEventListener("change",render);
+get("notes").textContent = text(mapped)+" of "+text(rom)+" original bytes are mapped once to "+matched.flatMap(r=>r.members).filter(m=>m.address).length+" of "+funcs.length+" C functions. Original spans include inline arguments and dispatch tables. The rest includes data, padding, shared routines and board services. Functions with a shared continuation are compared together. Generated switch tables count toward their owner. Shared compiler helpers are separate. The video subtotal subtracts only the four portable tile and color routines. Their calls stay with their callers. A gap can reflect C adapter work or inlining as well as code generation."+(previous?" Δ build compares balanced builds.":"");
+if(replay){
+ get("summary").textContent += " Timing averages exclusive Z80 T-states over "+text(replay.frames)+" active replay frames.";
+ get("notes").textContent += " Replay times use the test executable and exclude callees. Names without a matching replay body show a dash. Unmatched symbols, including the test wrapper, account for "+text(replay.unmatched)+" T-states across the replay.";
+}
+render();
+</script>
+</html>

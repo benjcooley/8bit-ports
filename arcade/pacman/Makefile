@@ -29,7 +29,7 @@ ARGS ?=
 X16_ADAPTER_RESERVE ?= 4096
 X16_CODE_TARGET ?= 32768
 
-.PHONY: all desktop run headless capture core check test sanitize 6502 6502-baseline 6502-size 6502-x16 6502-test 6502-size-test z80 z80-baseline z80-size z80-test z80-size-test 6502-profile z80-profile profile-test check-tables x16 x16-test x16-smoke x16-runtime-test x16-run x16-play x16-budget clean
+.PHONY: all desktop run headless capture core check test sanitize 6502 6502-baseline 6502-size 6502-x16 6502-test 6502-size-test z80 z80-baseline z80-size z80-test z80-report z80-size-test 6502-profile z80-profile profile-test check-tables x16 x16-test x16-smoke x16-runtime-test x16-run x16-play x16-budget clean
 all: $(BUILD)/arcade
 $(BUILD):
 	mkdir -p $@
@@ -52,6 +52,7 @@ $(BUILD)/test-score-points: tests/test_score_points.c $(SOURCE) $(HEADER) | $(BU
 $(BUILD)/test-pcm: tests/test_pcm.c host.c $(SOURCE) $(HEADER) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $< -o $@
 check test: $(BUILD)/test-render $(BUILD)/test-score-points $(BUILD)/test-pcm
+	$(PYTHON) -B tests/test_z80_sizes.py
 	$(PYTHON) -B tests/test_verified_reference.py
 	$(PYTHON) -B tests/check_assets.py
 	$(BUILD)/test-render
@@ -108,6 +109,8 @@ profile-test:
 	EIGHTBIT_PROFILE=1 $(CARGO) test $(NATIVE_TEST_FLAGS) --test arcade_playable --test arcade_frontend --test arcade_intermission --test z80_arcade -- --include-ignored --nocapture
 check-tables: 6502 6502-size z80 z80-size 6502-baseline z80-baseline
 	$(PYTHON) -B tests/check_linked_tables.py $(BUILD6502)/arcade.bin $(BUILD6502)/arcade-size.bin $(BUILDZ80)/arcade.bin $(BUILDZ80)/arcade-size.bin $(BUILD6502)/arcade-baseline.bin $(BUILDZ80)/arcade-baseline.bin
+z80-report: z80-profile z80-size
+	$(PYTHON) -B tests/z80_sizes.py $(BUILDZ80) --balanced arcade-profile.bin $(if $(Z80_BEFORE),--before "$(Z80_BEFORE)") $(if $(Z80_REPLAY),--replay "$(Z80_REPLAY)")
 z80-test:
 	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_call_preservation -- --nocapture
 	$(CARGO) test --release --manifest-path $(COMPILER)/Cargo.toml --test z80_native -- --nocapture

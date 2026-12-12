@@ -1,0 +1,126 @@
+rom_inclusive	functions	scope
+000D-000F,070E-0795,0814-0842	difficulty_setup	Select difficulty and copy speed and release parameters, including entry jump and fruit call delegated to dispatch_tasks
+0028-002F,0042-0050	queue_push	Append two bytes to the ring, including the inline RST argument reader
+0030-0037,0051-0064	timed_add	Scan for a free timer and insert its three inline bytes
+0065-0067,202D-2051	tile_address	Tile address and entry jump
+009D-00D4	sound_stage	Present the previous sound shadow and select active waveforms
+00D5-018B	sprite_stage	Copy, rotate, swap priority and present six sprites
+018C-01BE,03C8-03F7,03FD-0412	frame	Approximate IRQ work and mode dispatch with boot tasks and attract credit check, excluding board-only IRQ and sound-enable setup
+01DC-0218	clock_tick	Advance packed counters, cadence and random recurrences, excluding threshold data
+0221-0266	timed_next,dispatch_timed	Scan timers and dispatch ten callbacks, including READY erasure, with shared increments counted at state owners
+0267-02AC	coin_inputs_tick	Apply lockout and debounce three coin inputs
+02AD-02DE	coin_counter_tick	Pulse counter and clear pending coins
+02DF-02FC	credit_add	Apply coinage, BCD credits and sound request
+02FD-0305,0325-039C	player_label_tick	Advance blink clock and draw or blank both player labels
+0306-0324	coin_lamps_tick	Drive start lamps on every sixteenth label tick
+039D-03C7	intermission_sprite_positions	Position the four giant sprite quarters
+0413-0505,051C-052B,054B-05A4	attract_tick,attract_message	Dispatch 36 attract states with shared name, timing and substate increment paths
+0506-051B	intermission_lane_tiles	Draw two lane rows shared by attract and intermissions
+052C-054A	attract_script_tick	Run the attract movement, animation and reversal calls
+05A5-05BE	reverse_player	Apply pending player reversal and load its direction vector
+05BF-05E4	attract_ghost_icon	Draw and color a six-tile ghost icon
+05E5-06BD	start_tick	Dispatch five start states, spend credits and prepare the selected game, including timed advance at 06A3
+06BE-070D,09D2-0A2B,0A7C-0A9F,0AA3-0AA5	round_tick	Dispatch 38 round states, enter active play, flash maze, prepare cinematic and advance level
+0879-0898	players_init	Initialize both player blocks, including shared state increment at 0894
+0899-08CC	round_first_ready	Queue first READY tasks, set timers and select flip
+08DE-090C	active_round	Check the last dot and sequence gameplay, excluding unported service input at 08CD
+090D-093F	round_after_death	Save the maze and schedule a player-specific game-over message
+0940-0971	round_next_player	Choose the next player or schedule final game over
+0972-0987	round_return_to_attract	Clear player selection and return to attract
+0988-09D1,0AA0-0AA2	round_restore	Restore maze, READY and player state, including the new-level jump
+0A2C-0A7B	intermission_tick	Select the intermission through a 21-entry level table or skip it
+0AA6-0AC2	players_swap	Exchange active and inactive player state, 46 bytes on the board
+0AC3-0BD5	palette_tick	Normal and frightened colors for four actors
+0BD6-0C0C	eyes_palette_tick	Override returning eyes colors
+0C0D-0C41	energizer_blink	Blink energizers in color memory
+0C42-0E22	house_step,house_exit_blinky,house_exit_pinky,house_exit_inky,house_exit_clyde	Shared movement gate, bounce and exits
+0E23-0E35	animation_tick	Advance animation clock
+0E36-0E6B	phase_begin,phase_finish	Scatter/chase timing split around a threshold read
+0E6C-0EAC	siren_tick	Select normal siren
+0EAD-0EFC	fruit_spawn	Fruit spawn thresholds and timer
+1000-1003	fruit_expire	Timed expiry falls through to fruit_clear
+1004-100A	fruit_clear	Remove fruit position
+100B-1016	fruit_caption_expire	Restore caption tiles
+1017-1065	movement_substep	Movement and collisions. The C scheduler also reads tiles and colors before calling individual actors. The original delegates more work to the actor routines.
+1066-1093	eaten_handoff	Transfer selected ghost to eyes mode
+1094-109D,10C0-1100	eyes_blinky	Homeward movement and descent
+109E-10A7,1118-115B	eyes_pinky	Homeward movement and descent
+10A8-10B3,115C-11C8	eyes_inky	Homeward movement, descent and sideways return
+10B4-10BF,11C9-1234	eyes_clyde	Homeward movement, descent and sideways return
+1101-1117	eyes_sound_finish	Shared return sound path
+1235-1290	eaten_tick,eaten_timeout	Points display, timed continuation and handoff
+1291-1375	death_tick,death_image	Death sequence including state table
+1376-13DC	frightened_tick	Frightened expiry and state restoration
+13DD-141E	starvation_tick	Dot starvation timer and release
+141F-171C	sprite_update	All sprite positions and images including cinematic overrides
+171D-1762	collide_tiles	Check tile collisions
+1763-1782	collision_select	Select collision result, including score request
+1783-1788	collision_finish	Resume after score update
+1789-1805	collide_pixels	Check pixel collisions
+1806-199A,1A19-1A69,1AC9-1B07,200F-2017	player_move,player_input,player_request,player_turn_address,player_forward_address	Pause, speed, input, neighboring tile address, turns and movement
+199B-1A18	player_interact	Fruit and pellet interaction
+1A6A-1AC8	energize,energize_begin	Activate frightened mode
+1B08-1B35	release_dot	Select dot counter
+1B36-1BD7	move_blinky	Select speed and request movement
+1BD8-1C4A	step_blinky	Move one step including shared eyes entry
+1C4B-1CAE	move_pinky	Select speed and request movement
+1CAF-1D21	step_pinky	Move one step including shared eyes entry
+1D22-1D85	move_inky	Select speed and request movement
+1D86-1DF8	step_inky	Move one step including shared eyes entry
+1DF9-1E5C	move_clyde	Select speed and request movement
+1E5D-1ECF	step_clyde	Move one step including shared eyes entry
+1ED0-1EFD	tunnel_wrap	Wrap tunnel columns and gate turns
+1EFE-1F24	reverse_blinky,reverse_direct_blinky	Conditional and direct reversal
+1F25-1F4B	reverse_pinky,reverse_direct_pinky	Conditional and direct reversal
+1F4C-1F72	reverse_inky,reverse_direct_inky	Conditional and direct reversal
+1F73-1F99	reverse_clyde,reverse_direct_clyde	Conditional and direct reversal
+2052-2068	pixel_color,lookahead_color	Approximate color sampling helpers, some coordinate conversion is inlined
+2069-208B	release_pinky	Release threshold checks
+208C-20AE	release_inky	Release threshold checks
+20AF-20D6	release_clyde	Release threshold checks
+20D7-2107	elroy_update	Remaining-dot speed thresholds
+2108-212F,2140-219D	intermission1_tick	First intermission with state table
+2130-213F	intermission_both_twice,intermission_blinky_twice,intermission_player_move,intermission_blinky_move	Shared cinematic movement and C adapter calls
+219E-2296	intermission2_tick,intermission_tear_step	Second intermission with tear movement and state table
+2297-230A	intermission3_tick	Third intermission with state table
+2359-2361,236B-236D,2371-2375	boot	Approximate game RAM and display initialization only, excluding hardware reset and self-test
+2379-2386	queue_init	Set both ring pointers and fill all slots
+238D-23A2	queue_pop	Read and clear a slot and advance the pointer, returning on empty instead of spinning
+23A3-23EC,2698-26A1	dispatch_tasks	Dispatch 32 commands. The original pushes the loop return address once and jumps through a table. Many generated cases call their handler and jump back separately.
+23ED-240C	screen_clear	Select full or partial screen clear through the two-entry table
+240D-2418	colors_clear	Clear all four color pages
+2419-2447	maze_draw	Mirrored maze drawing
+2448-2486	pellets_draw	Restore pellet and energizer tiles
+2487-24C8	pellets_save	Save pellet and energizer tiles
+24C9-24D6	pellets_init	Initialize saved pellets
+24D7-253C	maze_colors	Set maze palette and intersection markers
+253D-2674	actor_init	Initialize actors and display registers
+2675-268A	positions_hide,ghost_pixels_set	Hide sprite positions
+268B-2697	house_seed	House movement pattern and initial state
+26A2-26B1	round_clear	Reset gameplay fields
+26B2-26CF	bonus_display	Show bonus score
+26D0-272F	read_dips	Read switch settings
+2730-276B	target_blinky	Select scatter or chase target
+276C-27A8	target_pinky	Project four steps
+27A9-27F0	target_inky	Project two steps and reflect
+27F1-283A	target_clyde	Distance gate and target choice
+283B-28E2	frightened_blinky,frightened_pinky,frightened_inky,frightened_clyde,frightened_home	Four fixed entries with a common C continuation
+28E3-291D	target_player_auto	Automatic player steering
+291E-2965	choose_frightened	Random candidate scan
+2966-29E9	choose_direction	Compare four candidate directions
+29EA-2A11	distance_squared	Squared distance with word wrap
+2A12-2A22	square	Square wrapper, generated multiply body appears under shared helpers
+2A23-2A34	frightened_random_direction	Random address and packed direction lookup
+2A35-2A59	pellets_erase	Remove pellets and energizers
+2A5A-2A63	score	Select award and check game mode, C also guards out-of-table indices
+2A64-2ABD,2B0B-2B16,2B33-2B49	score_award	Select the player, add BCD points, award one bonus life and update the high score
+2ABE-2ADF	append_score,draw_score	Write six score digits with up to four leading blanks
+2AE0-2B0A	scores_init	Clear both player scores and initialize the scoreboard
+2B4A-2B69,2B7E-2BA0,2BEA-2C43	append_lives,draw_lives,fruit_row	Draw lives and fruit with shared 2x2 blank, color and icon writes
+2B6A-2B7D,2BCD-2BE9	lives_display	Fill both life color rows, including five inline arguments, then request lives
+2BA1-2BCC	credits_display	Show free play or one or two BCD credit digits
+2C5E-2CC0	message	Draw or erase text and apply repeated or per-character colors
+2CC1-2D43	sound_tick	Update three effects and let music override each active voice
+2D44-2EE7,2F55-2FB9	sound_song,sound_song_clear,sound_effect	Parse songs and effects with shared silence and shift paths, including song control dispatch
+2EE8-2EFD	sound_frequency	Write frequency bytes and their rotated copies
+2EFE-2F54	sound_envelope	Dispatch sixteen envelope modes and step volume on clock masks

@@ -84,6 +84,32 @@ The flat image lives in `build/arcade-z80/arcade.bin` beside its assembly,
 symbols, memory/ABI manifest and RAM initializer. See the
 [Z80 target guide](https://github.com/benjcooley/cc8b/blob/main/docs/tools/Z80.md).
 
+## Compare Z80 functions
+
+Run `make -C ports/arcade/pacman z80-report` from the tools checkout.
+Open `build/arcade-z80/z80-sizes.html` to sort by the largest differences
+or filter by name and address. Expand a row for the linked function addresses,
+body bytes and switch tables. The same directory contains `z80-functions.csv`
+and `z80-sizes.csv`. To compare a previous build too, set `Z80_BEFORE` to
+the absolute path of its saved `arcade.bin` with sibling `.lbl` and `.json` files.
+For a sortable timing column, set `Z80_REPLAY` to the absolute path of the
+matching Z80 direct-play replay directory containing `cycles.csv` and
+`hot-functions.csv`. The report checks that exclusive T-states sum to the
+measured active frames. The test wrapper stays out of the function rows.
+The timing column measures the replay executable, which has different entry
+points from the linked release.
+
+The [reviewed mapping](tests/z80_ranges.tsv) groups related functions where
+the original branches into a shared tail or the translation splits an entry.
+Each inclusive source span counts once, including inline parameters and
+dispatch tables. The comparison covers 11,329 original bytes. The rest
+includes shared routines, self-test code, data and padding. The generated
+side counts every linked Z80 CODE byte. X16 startup, VERA, input, audio
+drivers and art are excluded. The report also gives a subtotal without the
+four portable tile and color RAM accessors. Their calls stay with the callers.
+The optional direct-start routine and shared compiler helpers have separate rows.
+A size difference can also reflect work moved between routines.
+
 ## Size and timing
 
 ```sh
@@ -113,29 +139,27 @@ outcome.
 
 | CPU and build | CODE bytes | Static instructions | Mean instructions/frame | Mean clocks/frame | Peak clocks/frame |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 baseline | 19,855 | 9,126 | 3,119 | 28,376 | 45,565 |
-| Z80 size | 18,415 | 8,167 | 3,456 | 32,837 | 52,115 |
-| Z80 balanced (default) | 18,793 | 8,456 | 3,159 | 28,911 | 47,097 |
+| Z80 baseline | 18,198 | 8,632 | 2,939 | 26,015 | 41,479 |
+| Z80 size | 16,823 | 7,594 | 3,219 | 29,757 | 47,055 |
+| Z80 balanced (default) | 17,052 | 7,787 | 2,999 | 26,826 | 43,418 |
 | 6502 baseline | 26,824 | 11,476 | 4,505 | 14,998 | 24,395 |
 | 6502 size | 24,223 | 10,176 | 4,898 | 17,268 | 28,255 |
 | 6502 balanced (default) | 24,862 | 10,560 | 4,545 | 15,161 | 25,157 |
 
 Clocks are Z80 T-states or 6502 cycles. The original board allows 50,688
-T-states per frame. Both the baseline and balanced Z80 builds stayed within
-budget for all 4,360 direct-play samples. The balanced peak left **3,591
-T-states**. In the separate front-end replay, the balanced Z80 peaked at
-46,172 T-states over 8,796 active frames. The size build exceeded the budget
-once in each sample. Initialization and full redraws can take several frame
-periods.
+T-states per frame. All three Z80 builds stayed within budget for the
+4,360 direct-play samples and 8,796 active front-end samples. The balanced
+direct-play peak left **7,270 T-states**. The balanced front-end peak was
+42,766 T-states. Initialization and full redraws can take several frame periods.
 
-For direct play, the balanced Z80 build uses 378 more code bytes than the
-size build and **12.0% fewer T-states**. The balanced 6502 build uses 639
+For direct play, the balanced Z80 build uses 229 more code bytes than the
+size build and **9.8% fewer T-states**. The balanced 6502 build uses 639
 more bytes and **12.2% fewer cycles**. The X16 uses this balanced build by
 default.
 
 Compare the original 16 KiB program with the **whole linked image**.
-The balanced Z80 image is **21,726 bytes**. The size build is **21,348 bytes**,
-4,964 above the original. All six images contain the same 20
+The balanced Z80 image is **19,985 bytes**. The size build is **19,756 bytes**,
+3,372 above the original. All six images contain the same 20
 [verified tables](tests/REFERENCE_PROVENANCE.md#check-constants-in-the-linked-images)
 totaling 2,933 bytes. Z80 CODE includes 218 bytes of switch addresses.
 The 6502 puts 320 dispatch bytes in RODATA, bringing the balanced 6502 image
@@ -153,7 +177,7 @@ That restores all 8,192 choices at a cost of 1,792 extra data bytes.
 
 Optimized builds read the embedded profile automatically. Use
 `--no-profile` for the baseline or `--no-profile --outline` for size alone.
-The C comment stores only the functions to protect from shared leaf calls.
+The C comment stores only the functions to protect from extra calls.
 Each replay prints an artifacts directory with per-frame `cycles.csv`,
 exclusive `hot-functions.csv`, measured `branches.yaml` and an initial
 `profile.yaml`. Branch counts are exact for the trace. Backward address
@@ -166,15 +190,18 @@ CPU and direct-play `hot-functions.csv` path.
 
 ```sh
 cargo run --release --manifest-path compiler/Cargo.toml --example train_profile -- \
-    z80 ports/arcade/pacman/pacman_arcade.c path/to/hot-functions.csv \
+    --coverage 68 z80 ports/arcade/pacman/pacman_arcade.c path/to/hot-functions.csv \
     arcade_boot arcade_start_one_player arcade_frame
 ```
 
-The trainer excludes the test harness, selects functions covering 80% of
-exclusive time including ties, and removes each unnecessary name by
-recompiling. It prints a candidate comment. Keep a target's section only
-after checking the new image, the active-frame budget and independent
-front-end and intermission replays. Ordinary builds never read the reports.
+The trainer excludes the test harness and includes ties at the cutoff.
+The default coverage is 80% of exclusive time. For this Z80 build, 68%
+selects 16 routines and produces 12 hints after pruning. Compared with
+the 80% trial, this saves 145 code bytes and costs about 1% in mean
+direct-play T-states. The 6502 profile is unchanged. The trainer prints a
+candidate comment. Keep a target's section only after checking the new
+image, the active-frame budget and independent front-end and intermission
+replays. Ordinary builds never read the reports.
 
 ## Arcade quirks
 
