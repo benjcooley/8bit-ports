@@ -3,6 +3,28 @@
 Keep progress visible in this checkout. Use the directory for the original
 machine and title, such as `arcade/<title>/` or `c64/<title>/`.
 
+## Quality of every port
+
+Apply this standard to every contributor, including parallel translation
+agents. Read the cc8b C and platform port skills in the tools checkout.
+
+- Deliver readable, commented C. Recover each routine's purpose, use
+  descriptive variable and function names, and organize related state into
+  meaningful records, arrays and named constants. Keep decompiler output,
+  generic numbered variables, address-based names and anonymous RAM offsets
+  out of the port. Give actual hardware locations symbolic names and explain
+  layout dependencies. Keep the address map in reference notes or comments.
+- Build the shared core with cc8b. For supported source CPUs, compare each
+  translated routine with its original assembly on matching inputs. Verify
+  state changes, observable writes and timing. Compare code bytes, instruction
+  counts and cycles, accounting for shared helpers once and listing data and
+  platform adapters separately. Investigate significant gaps.
+- Review the C independently of the listing before merging. Document
+  unresolved meanings, missing builds and comparison gaps in `UNFINISHED.md`.
+  A passing host test or a working screen alone is insufficient for release.
+
+## Recording progress
+
 - Every unfinished port checked into Git must have an **UNFINISHED.md** in
   its title directory. Include the last working behavior, what is missing,
   the next milestone and how to reproduce the checks. Link the file from
