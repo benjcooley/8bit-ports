@@ -1,183 +1,256 @@
-//! Small dependency-free LZ4-style block codec for the native X16 boot image.
+//! Byte-interleaved LZ for native 65C02 bootstrap blocks. Bit fields are
+//! read MSB first. A fresh control byte is inserted only when the first of
+//! its eight bits is requested. Literals and full distance bytes remain raw.
 //!
-//! A token's high nibble is the literal length and its low nibble is the
-//! match length minus four. A nibble of 15 is extended with bytes: add each
-//! byte, continuing while it is 255. Literal bytes precede a little-endian
-//! 16-bit backward distance and the optional match-length extension.
-//!
-//! Unlike a framed LZ4 file, this format has no header, checksum, or minimum
-//! trailing-literal requirement. The boot directory supplies the exact output
-//! length, and the last command may end with either literals or a match.
-//! Empty input is represented by an empty block. All decoder bytes must be
-//! consumed; truncated commands, invalid distances and excess output fail.
+//! 0: one literal byte. 1: two-bit selector, distance minus one (5, 8, 11 or
+//! 16 bits), then an interleaved gamma code for length minus one. Whole low
+//! bytes of distances use raw bytes, and so does the high byte for 16 bits.
+//! The header supplies the exact decoded count. Each block starts byte aligned.
 
-use std::collections::HashMap;
+const WIDTH: [usize; 4] = [5, 8, 11, 16];
+const MAX: usize = u16::MAX as usize;
 
-const MIN_MATCH: usize = 4;
-const MAX_DISTANCE: usize = u16::MAX as usize;
-const CHAIN_LIMIT: usize = 96;
-
-fn key(data: &[u8], position: usize) -> u32 {
-    u32::from_le_bytes(data[position..position + MIN_MATCH].try_into().unwrap())
+fn tag(distance: usize) -> usize {
+    match distance {
+        1..=32 => 0,
+        33..=256 => 1,
+        257..=2048 => 2,
+        _ => 3,
+    }
 }
 
-/// Find the longest prior match, preferring the closest source on ties.
-/// Looking at the original bytes also handles overlapping periodic matches:
-/// the decoder copies forward, so newly emitted bytes extend the same period.
-fn find_match(
-    data: &[u8],
-    positions: &HashMap<u32, Vec<usize>>,
-    position: usize,
-) -> (usize, usize) {
-    if data.len() - position < MIN_MATCH {
-        return (0, 0);
+#[derive(Default)]
+struct Writer {
+    bytes: Vec<u8>,
+    slot: usize,
+    mask: u8,
+}
+
+impl Writer {
+    fn bit(&mut self, bit: bool) {
+        if self.mask == 0 {
+            self.slot = self.bytes.len();
+            self.bytes.push(0);
+            self.mask = 0x80;
+        }
+        if bit {
+            self.bytes[self.slot] |= self.mask;
+        }
+        self.mask >>= 1;
     }
-    let chain = &positions[&key(data, position)];
-    let end = chain.partition_point(|&previous| previous < position);
-    let mut best = (0, 0);
-    for &previous in chain[..end].iter().rev().take(CHAIN_LIMIT) {
-        let distance = position - previous;
-        if distance > MAX_DISTANCE {
-            break;
+
+    fn bits(&mut self, value: usize, width: usize) {
+        for i in (0..width).rev() {
+            self.bit(value & (1 << i) != 0);
         }
-        let mut length = MIN_MATCH;
-        while position + length < data.len() && data[previous + length] == data[position + length] {
-            length += 1;
+    }
+
+    fn reference(&mut self, distance: usize, length: usize) {
+        self.bit(true);
+        self.bits(tag(distance), 2);
+        let delta = distance - 1;
+        match tag(distance) {
+            0 => self.bits(delta, 5),
+            1 => self.bytes.push(delta as u8),
+            2 => {
+                self.bits(delta >> 8, 3);
+                self.bytes.push(delta as u8);
+            }
+            _ => self.bytes.extend_from_slice(&(delta as u16).to_be_bytes()),
         }
-        if length > best.0 {
-            best = (length, distance);
-            if position + length == data.len() {
-                break;
+        let code = length - 1;
+        for shift in (0..code.ilog2()).rev() {
+            self.bit(false);
+            self.bit(code & (1 << shift) != 0);
+        }
+        self.bit(true);
+    }
+}
+
+/// Number the prefixes of each suffix in lexical order. The first table
+/// describes single bytes, the next pairs, then groups of 4, 8, ... . The
+/// last one totally orders all suffixes. Zero denotes the end of the input.
+fn prefix_ranks(data: &[u8]) -> Vec<Vec<usize>> {
+    let mut ranks = vec![data.iter().map(|&b| usize::from(b) + 1).collect::<Vec<_>>()];
+    let mut order: Vec<_> = (0..data.len()).collect();
+    let mut width = 1;
+    while width < data.len() {
+        let prev = ranks.last().unwrap();
+        let key = |&i: &usize| (prev[i], prev.get(i + width).copied().unwrap_or(0));
+        order.sort_unstable_by_key(key);
+        let mut next = vec![0; data.len()];
+        let mut rank = 1;
+        next[order[0]] = rank;
+        for pair in order.windows(2) {
+            rank += usize::from(key(&pair[0]) != key(&pair[1]));
+            next[pair[1]] = rank;
+        }
+        ranks.push(next);
+        width *= 2;
+    }
+    ranks
+}
+
+/// Compare up to a word's worth of bytes using power-of-two blocks. No
+/// hash collisions or quadratic byte scanning, even on a long run of zeros.
+fn match_length(ranks: &[Vec<usize>], i: usize, source: usize) -> usize {
+    let limit = (ranks[0].len() - i).min(MAX);
+    let mut len = 0;
+    for (power, rank) in ranks.iter().enumerate().rev() {
+        let size = 1 << power;
+        if len + size <= limit && rank[i + len] == rank[source + len] {
+            len += size;
+        }
+    }
+    len
+}
+
+/// One longest match per distance price. In lexical order, some longest
+/// match is always an immediate neighbor, since equal prefixes are adjacent.
+fn matches(data: &[u8]) -> Vec<[(usize, usize); 4]> {
+    use std::collections::BTreeSet;
+    let ranks = prefix_ranks(data);
+    let order = ranks.last().unwrap();
+    let mut result = vec![[(0, 0); 4]; data.len()];
+    for (tag, window) in [32, 256, 2048, MAX].into_iter().enumerate() {
+        let mut active = BTreeSet::new();
+        for (i, &rank) in order.iter().enumerate() {
+            let key = (rank, i);
+            let left = active.range(..key).next_back();
+            let right = active.range(key..).next();
+            for &(_, source) in left.into_iter().chain(right) {
+                let len = match_length(&ranks, i, source);
+                if len > result[i][tag].1 {
+                    result[i][tag] = (i - source, len);
+                }
+            }
+            active.insert(key);
+            if i >= window {
+                active.remove(&(order[i - window], i - window));
             }
         }
     }
-    best
+    result
 }
 
-fn write_extension(output: &mut Vec<u8>, length: usize) {
-    if length >= 15 {
-        let mut remaining = length - 15;
-        while remaining >= 255 {
-            output.push(255);
-            remaining -= 255;
-        }
-        output.push(remaining as u8);
-    }
-}
-
-fn write_command(output: &mut Vec<u8>, literals: &[u8], length: usize, distance: usize) {
-    let match_code = length.saturating_sub(MIN_MATCH);
-    output.push(((literals.len().min(15) << 4) | match_code.min(15)) as u8);
-    write_extension(output, literals.len());
-    output.extend_from_slice(literals);
-    if length != 0 {
-        output.extend_from_slice(&(distance as u16).to_le_bytes());
-        write_extension(output, match_code);
-    }
-}
-
-/// Compress one independently decodable block with a bounded hash-chain search
-/// and one-byte lazy matching. Output is deterministic across host platforms.
+/// Minimize the entire stream's bit count, including control bits, raw
+/// bytes, and length codes. Control padding is needed only at block end.
 pub fn compress(data: &[u8]) -> Vec<u8> {
-    let mut positions: HashMap<u32, Vec<usize>> = HashMap::new();
-    for position in 0..data.len().saturating_sub(MIN_MATCH - 1) {
-        positions
-            .entry(key(data, position))
-            .or_default()
-            .push(position);
-    }
-    let mut output = Vec::new();
-    let mut position = 0;
-    let mut literal_start = 0;
-    while position < data.len() {
-        let (length, distance) = find_match(data, &positions, position);
-        if length >= MIN_MATCH {
-            let (next_length, _) = find_match(data, &positions, position + 1);
-            if next_length > length + 1 {
-                position += 1;
-                continue;
+    let n = data.len();
+    let matches = matches(data);
+    let mut cost = vec![0usize; n + 1];
+    let mut choices = vec![(0, 1); n];
+    for i in (0..n).rev() {
+        cost[i] = 9 + cost[i + 1];
+        let mut longest = 1;
+        for (distance, len) in matches[i] {
+            // A wider offset can only help if it reaches farther. Within
+            // each equal-price length bucket, try only its longest match.
+            // Removing one byte never raises suffix cost: shorten the first
+            // match, or replace a length-2 match by one <=9-bit literal.
+            let mut size = len;
+            while size > longest {
+                let power = (size - 1).ilog2() as usize;
+                let bits = 4 + WIDTH[tag(distance)] + 2 * power + cost[i + size];
+                if bits < cost[i] {
+                    cost[i] = bits;
+                    choices[i] = (distance, size);
+                }
+                size = 1 << power;
             }
-            write_command(
-                &mut output,
-                &data[literal_start..position],
-                length,
-                distance,
-            );
-            position += length;
-            literal_start = position;
+            longest = longest.max(len);
+        }
+    }
+    let mut out = Writer::default();
+    let mut i = 0;
+    while i < n {
+        let (distance, len) = choices[i];
+        if distance == 0 {
+            out.bit(false);
+            out.bytes.push(data[i]);
         } else {
-            position += 1;
+            out.reference(distance, len);
         }
+        i += len;
     }
-    if literal_start < data.len() {
-        write_command(&mut output, &data[literal_start..], 0, 0);
-    }
-    output
+    debug_assert_eq!(out.bytes.len(), cost[0].div_ceil(8));
+    out.bytes
 }
 
-fn read_length(input: &[u8], position: &mut usize, initial: usize) -> Result<usize, String> {
-    let mut length = initial;
-    if initial == 15 {
-        loop {
-            let byte = *input.get(*position).ok_or("truncated length extension")?;
-            *position += 1;
-            length = length.checked_add(byte as usize).ok_or("length overflow")?;
-            if byte != 255 {
-                break;
+struct Reader<'a> {
+    src: &'a [u8],
+    control: u8,
+    mask: u8,
+}
+
+impl Reader<'_> {
+    fn byte(&mut self) -> Result<usize, String> {
+        let (x, rest) = self.src.split_first().ok_or("truncated block")?;
+        self.src = rest;
+        Ok(usize::from(*x))
+    }
+    fn bit(&mut self) -> Result<usize, String> {
+        if self.mask == 0 {
+            self.control = self.byte()? as u8;
+            self.mask = 0x80;
+        }
+        let b = usize::from(self.control & self.mask != 0);
+        self.mask >>= 1;
+        Ok(b)
+    }
+    fn bits(&mut self, n: usize) -> Result<usize, String> {
+        let mut v = 0;
+        for _ in 0..n {
+            v = (v << 1) | self.bit()?;
+        }
+        Ok(v)
+    }
+}
+
+pub fn decompress(input: &[u8], expected_length: usize) -> Result<Vec<u8>, String> {
+    let mut r = Reader {
+        src: input,
+        control: 0,
+        mask: 0,
+    };
+    let mut out = Vec::new();
+    while out.len() < expected_length {
+        if r.bit()? == 0 {
+            out.push(r.byte()? as u8);
+            continue;
+        }
+        let distance = 1 + match r.bits(2)? {
+            0 => r.bits(5)?,
+            1 => r.byte()?,
+            2 => r.bits(3)? * 256 + r.byte()?,
+            _ => r.byte()? * 256 + r.byte()?,
+        };
+        if distance > MAX || distance > out.len() {
+            return Err("invalid backward distance".into());
+        }
+        let mut length = 1;
+        while r.bit()? == 0 {
+            length = 2 * length + r.bit()?;
+            if length >= MAX {
+                return Err("match length overflow".into());
             }
         }
-    }
-    Ok(length)
-}
-
-/// Decode a block, checking both compressed-input and declared-output bounds.
-pub fn decompress(input: &[u8], expected_length: usize) -> Result<Vec<u8>, String> {
-    let mut output = Vec::new();
-    let mut position = 0;
-    while output.len() < expected_length {
-        let token = *input.get(position).ok_or("truncated token")?;
-        position += 1;
-        let literals = read_length(input, &mut position, (token >> 4) as usize)?;
-        if literals > expected_length - output.len() {
-            return Err("literal run exceeds output length".into());
-        }
-        if literals > input.len() - position {
-            return Err("truncated literal run".into());
-        }
-        output
-            .try_reserve(literals)
-            .map_err(|error| error.to_string())?;
-        output.extend_from_slice(&input[position..position + literals]);
-        position += literals;
-        if output.len() == expected_length {
-            break;
-        }
-        if input.len() - position < 2 {
-            return Err("truncated match distance".into());
-        }
-        let distance = u16::from_le_bytes([input[position], input[position + 1]]) as usize;
-        position += 2;
-        if distance == 0 || distance > output.len() {
-            return Err("match distance precedes output or is zero".into());
-        }
-        let length = read_length(input, &mut position, (token & 15) as usize)?
-            .checked_add(MIN_MATCH)
-            .ok_or("match length overflow")?;
-        if length > expected_length - output.len() {
+        length += 1;
+        if length > expected_length - out.len() {
             return Err("match exceeds output length".into());
         }
-        output
-            .try_reserve(length)
-            .map_err(|error| error.to_string())?;
         for _ in 0..length {
-            output.push(output[output.len() - distance]);
+            out.push(out[out.len() - distance]);
         }
     }
-    if position != input.len() {
+    if !r.src.is_empty() {
         return Err("trailing compressed bytes".into());
     }
-    Ok(output)
+    Ok(out)
 }
+
+#[cfg(test)]
+mod optimal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -213,60 +286,60 @@ mod tests {
     }
 
     #[test]
-    fn periodic_overlaps_and_long_extensions() {
+    fn periodic_overlaps_and_long_matches() {
         for period in [1, 2, 3, 4, 7, 16, 255, 256] {
-            for length in [4, 15, 19, 255, 269, 270, 274, 275, 4096, 65536] {
+            for length in [2, 3, 4, 5, 7, 8, 9, 255, 256, 257, 4096, 65536] {
                 let data: Vec<_> = (0..length).map(|i| (i % period) as u8).collect();
                 roundtrip(&data);
             }
         }
         assert_eq!(compress(&[]), []);
-        assert_eq!(compress(b"aaaaa"), [0x10, b'a', 1, 0]);
-        assert_eq!(compress(b"abcdabcd"), [0x40, b'a', b'b', b'c', b'd', 4, 0]);
+        assert_eq!(compress(b"AAA"), [0x40, b'A', 0x40]);
+        assert_eq!(compress(b"abab"), [0x20, b'a', b'b', 0x60]);
     }
 
     #[test]
     fn independent_token_and_overlap_fixtures() {
-        assert_eq!(decompress(&[0x40, 1, 2, 3, 4], 4).unwrap(), [1, 2, 3, 4]);
-        assert_eq!(decompress(&[0x10, b'A', 1, 0], 5).unwrap(), b"AAAAA");
-        assert_eq!(
-            decompress(&[0x24, b'a', b'b', 2, 0], 10).unwrap(),
-            b"ababababab"
-        );
-        assert_eq!(
-            decompress(&[0x1f, b'Z', 1, 0, 0], 20).unwrap(),
-            vec![b'Z'; 20]
-        );
-        assert_eq!(
-            decompress(&[0x1f, b'Z', 1, 0, 255, 0], 275).unwrap(),
-            vec![b'Z'; 275]
-        );
-        for length in [14, 15, 16, 269, 270, 271, 524, 525, 526] {
-            let data = random_bytes(length, 0xA37B_145D);
-            let mut packed = vec![(length.min(15) << 4) as u8];
-            if length >= 15 {
-                let extra = length - 15;
-                packed.extend(std::iter::repeat_n(255, extra / 255));
-                packed.push((extra % 255) as u8);
+        // A single literal followed by a distance-one reference. Exercise
+        // each selector, including valid non-minimal distance encodings.
+        for packed in [
+            &[0x40, b'A', 0x40][..],
+            &[0x58, b'A', 0],
+            &[0x61, b'A', 0],
+            &[0x78, b'A', 0, 0],
+        ] {
+            assert_eq!(decompress(packed, 3).unwrap(), b"AAA");
+        }
+        assert_eq!(decompress(&[0x40, b'A', 4], 6).unwrap(), b"AAAAAA");
+        for length in [7, 8, 9, 15, 16, 17, 127, 128, 129] {
+            let data: Vec<u8> = (0..length).collect();
+            let mut packed = Vec::new();
+            for chunk in data.chunks(8) {
+                packed.push(0);
+                packed.extend_from_slice(chunk);
             }
-            packed.extend_from_slice(&data);
-            assert_eq!(decompress(&packed, length).unwrap(), data);
+            assert_eq!(decompress(&packed, data.len()).unwrap(), data);
             assert_eq!(compress(&data), packed);
         }
     }
 
     #[test]
     fn maximum_distance_and_window_rollover() {
-        // A manually constructed match exactly 65535 bytes back is valid.
-        let data = random_bytes(MAX_DISTANCE, 0x18A5_9321);
-        let mut packed = vec![0xf0];
-        write_extension(&mut packed, data.len());
-        packed.extend_from_slice(&data);
-        packed.extend_from_slice(&[0xff, 0xff]);
-        let mut expected = data;
-        expected.extend_from_within(..4);
-        assert_eq!(decompress(&packed, expected.len()).unwrap(), expected);
-        // Repetitions beyond the window must use literals or a nearer match.
+        // 65535 literal bytes leave just the match flag in the last
+        // control byte. Selector 11 and the gamma terminator follow.
+        let mut data = random_bytes(65535, 0x18A5_9321);
+        let mut packed = Vec::new();
+        for chunk in data.chunks(8) {
+            packed.push(u8::from(chunk.len() == 7));
+            packed.extend_from_slice(chunk);
+        }
+        packed.extend_from_slice(&[0xe0, 0xff, 0xfe]);
+        data.extend_from_within(..2);
+        assert_eq!(decompress(&packed, data.len()).unwrap(), data);
+        // The encoded distance is one less than the actual distance,
+        // so 0xffff would wrap a native 16-bit distance to zero.
+        *packed.last_mut().unwrap() = 0xff;
+        assert!(decompress(&packed, data.len()).is_err());
         let mut distant = random_bytes(65536, 0x10AC_E127);
         distant.extend_from_within(..4096);
         roundtrip(&distant);
@@ -278,19 +351,17 @@ mod tests {
             (&[], 1),
             (&[0], 1),
             (&[0], 0),
-            (&[0x10], 1),
-            (&[0xf0], 15),
-            (&[0xf0, 255], 270),
-            (&[0x10, b'a'], 2),
-            (&[0x10, b'a', 0], 2),
-            (&[0x10, b'a', 0, 0], 5),
-            (&[0x10, b'a', 2, 0], 5),
-            (&[0x10, b'a', 1, 0], 4),
-            (&[0x1f, b'a', 1, 0], 20),
-            (&[0x1f, b'a', 1, 0, 255], 300),
-            (&[0x20, b'a', b'b'], 1),
-            (&[0x10, b'a', 0], 1),
-            (&[0x10, b'a', 1, 0, 0], 5),
+            (&[0x80], 2),
+            (&[0x40, b'A'], 3),
+            (&[0x40, b'A', 0], 3),
+            (&[0x40, b'A', 0x40], 2),
+            (&[0x40, b'A', 0x40], 4),
+            (&[0x40, b'A', 0x40, 0], 3),
+            (&[0x58, b'A', 1], 3),
+            (&[0x61, b'A'], 3),
+            (&[0x78, b'A', 0], 3),
+            // An unterminated gamma code grows beyond a 16-bit word.
+            (&[0x40, b'A', 0, 0, 0, 0, 0], 65535),
             (&[0], usize::MAX),
         ];
         for &(input, length) in cases {

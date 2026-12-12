@@ -1,158 +1,168 @@
-; Raw LZ4 block decoder for the single-file Commander X16 bootstrap.
+; Single-file 65C02 loader. One control bit chooses a literal or a match.
+; Control bytes are fetched MSB first at the point their first bit is needed.
+; Whole bytes of literal and distance data bypass the control byte.
 ;
-; Entry: SEI, D=0, destination RAM bank selected; $30/$31 output pointer,
-;        $32/$33 exact output size (0..65535). Output remains in this bank.
-; Reader: x16_unpack_getbyte returns A, preserves X/Y and the selected RAM
-;         bank, and traps on compressed-input exhaustion. It owns $22..$2F.
-; Exit: remaining size zero, output pointer advanced; A/X/Y and $34..$3C
-;       clobbered. No work RAM, self modification, KERNAL or C calls.
-;
-; A token is LLLLMMMM. Nibble15 adds extension bytes until one is below255.
-; Literals precede the little-endian match offset. Match length is M+4.
-; A block may end on its final literal or match. Root checks compressed size.
-; Invalid offsets, oversized runs and 16-bit length overflow trap before the
-; offending run writes. Forward byte copies deliberately allow overlap.
-
+; Input: $30 destination, $32 exact remaining count, binary mode, IRQ off.
+; Source reader checks exhaustion, preserves X/Y, restores the output bank.
+; Clobbers A/X and $34..$3C. Every match is validated before writing.
 .setcpu "65C02"
 .segment "BOOTSTRAP"
 .export x16_unpack_lz
 .import x16_unpack_getbyte, x16_unpack_error
 
-lz_out = $30
-lz_left = $32
-lz_token = $34
-lz_count = $35
-lz_source = $37
-lz_start = $39
-lz_offset = $3B
+out = $30
+left = $32
+bits = $34
+count = $35
+source = $37
+start = $39
+distance = $3b
+
+; The marker below the last live bit triggers a refill on the next request.
+; Return the requested bit in carry. A may change.
+.macro read_bit
+    .local ready
+    asl bits
+    bne ready
+    jsr refill
+ready:
+.endmacro
+
+refill:
+    jsr x16_unpack_getbyte
+    sec
+    rol
+    sta bits
+    rts
 
 x16_unpack_lz:
-    lda lz_out
-    sta lz_start
-    lda lz_out+1
-    sta lz_start+1
-next_token:
-    lda lz_left
-    ora lz_left+1
-    beq finished
-    jsr x16_unpack_getbyte
-    sta lz_token
-    lsr
-    lsr
-    lsr
-    lsr
-    jsr read_length
-    jsr reserve_output
-    lda lz_count
-    ora lz_count+1
-    beq literals_done
-literal:
-    jsr x16_unpack_getbyte
-    jsr put_byte
-    bne literal
-literals_done:
-    lda lz_left
-    ora lz_left+1
-    beq finished
-    jsr x16_unpack_getbyte
-    sta lz_offset
-    jsr x16_unpack_getbyte
-    sta lz_offset+1
-    ora lz_offset
-    beq invalid
-
-    ; Compare offset with bytes produced, not raw pointer ordering: the
-    ; subtraction also works when a caller's output pointer wraps at $FFFF.
-    lda lz_out
-    sec
-    sbc lz_start
-    tax
-    lda lz_out+1
-    sbc lz_start+1
-    cmp lz_offset+1
-    bcc invalid
-    bne offset_valid
-    cpx lz_offset
-    bcc invalid
-offset_valid:
-    lda lz_out
-    sec
-    sbc lz_offset
-    sta lz_source
-    lda lz_out+1
-    sbc lz_offset+1
-    sta lz_source+1
-    lda lz_token
-    and #15
-    jsr read_length
-    lda lz_count
-    clc
-    adc #4
-    sta lz_count
-    bcc match_length_ready
-    inc lz_count+1
-    beq invalid
-match_length_ready:
-    jsr reserve_output
-match:
-    lda (lz_source)
-    inc lz_source
+    lda #$80
+    sta bits
+    lda out
+    sta start
+    lda out+1
+    sta start+1
+next:
+    lda left
+    ora left+1
     bne :+
-    inc lz_source+1
-:   jsr put_byte
-    bne match
-    bra next_token
-finished:
     rts
+:   read_bit
+    bcs match
+
+    jsr x16_unpack_getbyte
+    sta (out)
+    inc out
+    bne :+
+    inc out+1
+:   lda left
+    bne :+
+    dec left+1
+:   dec left
+    bra next
+
+; Distance minus one: 00 = 5 bits, 01 = byte, 10 = 3 bits then
+; a byte, 11 = two bytes high first. 0xffff would wrap to zero.
+match:
+    stz distance+1
+    read_bit
+    bcs far
+    read_bit
+    bcs low_byte
+    ldx #5
+    jsr small
+    bra have_low
+far:
+    read_bit
+    bcs high_byte
+    ldx #3
+    jsr small
+    bra have_high
+high_byte:
+    jsr x16_unpack_getbyte
+have_high:
+    sta distance+1
+low_byte:
+    jsr x16_unpack_getbyte
+have_low:
+    sta distance
+    inc distance
+    bne :+
+    inc distance+1
+    beq invalid
+:   lda out
+    sec
+    sbc start
+    tax
+    lda out+1
+    sbc start+1
+    cmp distance+1
+    bcc invalid
+    bne valid
+    cpx distance
+    bcc invalid
+valid:
+    lda out
+    sec
+    sbc distance
+    sta source
+    lda out+1
+    sbc distance+1
+    sta source+1
+
+; Length minus one, starting with an implicit one. A zero control bit
+; appends one data bit. A one ends the number. Shortest match is 2.
+    lda #1
+    sta count
+    stz count+1
+length_loop:
+    read_bit
+    bcs length_ready
+    read_bit
+    rol count
+    rol count+1
+    bcc length_loop
 invalid:
     jmp x16_unpack_error
-
-; Input A=token nibble, output count16. The extension byte is retained in X
-; so testing for another255 does not depend on the accumulated length's low byte.
-read_length:
-    sta lz_count
-    stz lz_count+1
-    cmp #15
-    bne length_done
-extension:
-    jsr x16_unpack_getbyte
-    tax
-    clc
-    adc lz_count
-    sta lz_count
-    bcc :+
-    inc lz_count+1
+length_ready:
+    inc count
+    bne :+
+    inc count+1
     beq invalid
-:   txa
-    cmp #255
-    beq extension
-length_done:
-    rts
-
-; Reserve the entire run first. Unsigned word subtraction rejects count>left.
-reserve_output:
-    lda lz_left
+:   lda left
     sec
-    sbc lz_count
+    sbc count
     tax
-    lda lz_left+1
-    sbc lz_count+1
+    lda left+1
+    sbc count+1
     bcc invalid
-    stx lz_left
-    sta lz_left+1
-    rts
+    stx left
+    sta left+1
 
-; Store A, advance output and decrement count. Z tells both copy loops when
-; their run is complete. Calls never enter with count0.
-put_byte:
-    sta (lz_out)
-    inc lz_out
+; Copy forward so a short pattern can repeat within its own run.
+copy:
+    lda (source)
+    sta (out)
+    inc source
     bne :+
-    inc lz_out+1
-:   lda lz_count
+    inc source+1
+:   inc out
     bne :+
-    dec lz_count+1
-:   dec lz_count
-    lda lz_count
-    ora lz_count+1
+    inc out+1
+:   lda count
+    bne :+
+    dec count+1
+:   dec count
+    lda count
+    ora count+1
+    bne copy
+    jmp next
+
+small:
+    stz distance
+:   read_bit
+    rol distance
+    dex
+    bne :-
+    lda distance
     rts

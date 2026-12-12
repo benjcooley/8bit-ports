@@ -205,7 +205,7 @@ build emits exactly two, both at the queue accesses.
 The Commander X16 port has a dedicated loader, banked state,
 VERA tiles/sprites, PCM audio, keyboard/controller input and hardware timing.
 Build and run it with `make -C ports/arcade/pacman x16-run`. The resulting
-`build/arcade-x16/single/PACMAN.PRG` (30,209 bytes) includes all required
+`build/arcade-x16/single/PACMAN.PRG` (24,982 bytes) includes all required
 graphics and audio. See the [X16 guide](X16.md) for controls, memory use
 and current hardware limits.
 

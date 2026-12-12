@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute the bootstrap LZ4 decoder as native 65C02 instructions.
+"""Execute the bootstrap bitstream decoder as native 65C02 instructions.
 
 Requires ca65/ld65 and py65==1.2.0. The native reader fixture switches banked
 input and restores the output bank on every byte, including $BFFF crossings.
@@ -17,7 +17,7 @@ from py65.devices.mpu65c02 import MPU
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-BUILD = ROOT / 'build/x16-unpack-lz'
+BUILD = Path(os.environ.get('X16_TEST_BUILD', ROOT / 'build/x16-unpack-lz'))
 RETURN = 0x0200
 ERROR = 0x0201
 
@@ -60,22 +60,46 @@ exhausted:
 '''
 
 
-def extension(length):
-    """LZ4 length representation, independent of any match-search algorithm."""
-    if length < 15:
-        return b''
-    quotient, remainder = divmod(length-15, 255)
-    return bytes([255])*quotient + bytes([remainder])
+class Stream:
+    """Test-only writer. Raw bytes bypass an interleaved stream of control bits."""
+    def __init__(self):
+        self.packed = bytearray()
+        self.position = 0
+
+    def bits(self, digits):
+        for digit in digits:
+            if self.position == 0:
+                self.slot = len(self.packed)
+                self.packed.append(0)
+            self.packed[self.slot] |= int(digit) << (7-self.position)
+            self.position = (self.position+1)%8
+
+    def command(self, literals, match_length=0, distance=0):
+        for value in literals:
+            self.bits('0')
+            self.packed.append(value)
+        if match_length:
+            offset = distance - 1
+            if distance <= 32:
+                self.bits(f'100{offset:05b}')
+            elif distance <= 256:
+                self.bits('101')
+                self.packed.append(offset)
+            elif distance <= 2048:
+                self.bits(f'110{offset>>8:03b}')
+                self.packed.append(offset & 255)
+            else:
+                self.bits('111')
+                self.packed.extend(offset.to_bytes(2, 'big'))
+            for digit in bin(match_length-1)[3:]:
+                self.bits('0' + digit)
+            self.bits('1')
 
 
-def command(literals, match_length=0, distance=0):
-    match_code = max(0, match_length-4)
-    result = bytes([(min(len(literals),15)<<4) | min(match_code,15)])
-    result += extension(len(literals)) + literals
-    if match_length:
-        assert 4 <= match_length and 1 <= distance <= 65535
-        result += distance.to_bytes(2,'little') + extension(match_code)
-    return result
+def command(*args):
+    s = Stream()
+    s.command(*args)
+    return bytes(s.packed)
 
 
 class BankMemory:
@@ -125,6 +149,9 @@ class NativeUnpackTests(unittest.TestCase):
         subprocess.run(['ca65',str(BUILD/'reader.s'),'-o',str(BUILD/'reader.o')],check=True)
         subprocess.run(['ld65','-C',str(BUILD/'unpack.cfg'),'-o',str(BUILD/'unpack.bin'),
                         '-Ln',str(BUILD/'unpack.lbl'),str(BUILD/'unpack.o'),str(BUILD/'reader.o')],check=True)
+        labels = (BUILD/'unpack.lbl').read_text().splitlines()
+        cls.entry = next(int(row.split()[1], 16) for row in labels
+                         if row.endswith(' .x16_unpack_lz'))
         cls.code=(BUILD/'unpack.bin').read_bytes()
         cls.reader=(BUILD/'reader.bin').read_bytes()
         cls.total_output=0
@@ -154,7 +181,7 @@ class NativeUnpackTests(unittest.TestCase):
         m.ram[0x34:0x40]=bytes([0x73])*12
         initial_ram=bytes(m.ram)
         cpu=MPU(memory=m)
-        cpu.pc=0x0400;cpu.sp=255;cpu.p=(cpu.p & ~8)|4
+        cpu.pc=self.entry;cpu.sp=255;cpu.p=(cpu.p & ~8)|4
         cpu.stPushWord(RETURN-1)
         steps=0
         while cpu.pc not in (RETURN,ERROR):
@@ -190,27 +217,30 @@ class NativeUnpackTests(unittest.TestCase):
         return m,cpu.processorCycles
 
     def test_independent_known_vectors(self):
-        for packed,raw in [(b'',b''),(bytes.fromhex('10410100'),b'A'*5),
-                           (bytes.fromhex('2461620200'),b'ab'*5),
-                           (bytes.fromhex('1f5a010000'),b'Z'*20),
-                           (bytes.fromhex('1f5a0100ff00'),b'Z'*275)]:
+        for packed,raw in [(b'',b''),(bytes.fromhex('0041'),b'A'),
+                           (bytes.fromhex('404140'),b'A'*3),
+                           (bytes.fromhex('404104'),b'A'*6),
+                           (bytes.fromhex('20616260'),b'ab'*2),
+                           (bytes.fromhex('584100'),b'A'*3),
+                           (bytes.fromhex('614100'),b'A'*3),
+                           (bytes.fromhex('78410000'),b'A'*3)]:
             with self.subTest(raw_length=len(raw)):self.decode(packed,raw)
 
     def test_literal_lengths_and_output_page_crossing(self):
-        for n in [0,1,14,15,16,254,255,256,269,270,271,510,1024,8192]:
+        for n in [0,1,7,8,9,15,16,17,254,255,256,257,510,1024,8192]:
             raw=bytes((i*23+i//256)&255 for i in range(n))
             with self.subTest(n=n):
                 self.decode(command(raw) if n else b'',raw,destination=0x20F9)
 
     def test_match_length_extensions_and_overlapping_copy(self):
         for prefix in [b'Z',b'ab',bytes(range(15))]:
-            for n in [4,18,19,20,254,255,256,273,274,275,529,530,8192]:
+            for n in [2,3,4,5,8,9,16,17,254,255,256,257,258,512,513,8192]:
                 raw=(prefix*((len(prefix)+n+len(prefix)-1)//len(prefix)))[:len(prefix)+n]
                 with self.subTest(period=len(prefix),length=n):
                     self.decode(command(prefix,n,len(prefix)),raw)
 
     def test_offset_low_high_and_bank_window_boundaries(self):
-        for offset in [1,2,255,256,257,4095,4096,8191,8192,32767]:
+        for offset in [1,2,31,32,33,255,256,257,2047,2048,2049,4095,4096,8191,8192,32767]:
             prefix=bytes((i*17+i//251)&255 for i in range(offset))
             n=5
             raw=prefix+bytes(prefix[i%len(prefix)] for i in range(n))
@@ -225,47 +255,54 @@ class NativeUnpackTests(unittest.TestCase):
                 if len(packed)>0xC000-address:self.assertIn(9,m.bank_switches)
 
     def test_multiple_tokens_and_empty_literal_runs(self):
-        packed=command(b'ABC',4,3)+command(b'',19,2)+command(b'xyz')
+        stream=Stream()
+        stream.command(b'ABC',4,3)
+        stream.command(b'',19,2)
+        stream.command(b'xyz')
+        packed=bytes(stream.packed)
         first=bytearray(b'ABC')
         for _ in range(4):first.append(first[-3])
         for _ in range(19):first.append(first[-2])
         first.extend(b'xyz')
         self.decode(packed,bytes(first))
 
-    def test_truncated_tokens_runs_offsets_and_extensions_trap(self):
-        cases=[(b'',1),(b'\xF0',15),(b'\xF0\xFF',300),(b'\x50abcd',5),
-               (b'\x10A',5),(b'\x10A\x01',5),(b'\x1FA\x01\0',25),
-               (b'\x1FA\x01\0\xFF',300)]
-        for packed,size in cases:
-            with self.subTest(packed=packed):self.decode(packed,output_size=size,reject=True)
+    def test_truncated_literal_control_distance_and_length_trap(self):
+        stream=Stream()
+        stream.command(bytes(range(33)),7,33)
+        stream.command(bytes(range(226)),2050,257)
+        stream.command(b'',400,2049)
+        size=33+7+226+2050+400
+        for length in [*range(42),*range(len(stream.packed)-12,len(stream.packed))]:
+            with self.subTest(length=length):
+                self.decode(stream.packed[:length],output_size=size,reject=True)
 
     def test_zero_backward_before_start_and_oversized_runs_trap(self):
-        cases=[(b'\x00\x01\0',4),(b'\x10A\0\0',5),(b'\x10A\x02\0',5),
-               (b'\x10A\xFF\xFF',5),(b'\x50abcde',4),
-               (command(b'A',5,1),5),(command(b'AB',4,2),5)]
-        for packed,size in cases:
-            with self.subTest(packed=packed):self.decode(packed,output_size=size,reject=True)
+        for distance in [1,2,32,33,256,257,2048,2049,65535,65536]:
+            with self.subTest(distance=distance):
+                self.decode(command(b'' if distance==1 else b'A',4,distance),
+                            output_size=5,reject=True)
+        for prefix,length in [(b'A',5),(b'AB',4),(b'CD',300)]:
+            self.decode(command(prefix,length,1),output_size=5,reject=True)
 
-    def test_literal_and_match_word_length_overflow_trap(self):
-        self.decode(b'\xF0'+extension(65536),output_size=65535,reject=True)
-        self.decode(b'\x1FA\x01\0'+extension(65535),output_size=65535,reject=True)
-        self.decode(b'\x1FA\x01\0'+extension(65536),output_size=65535,reject=True)
+    def test_word_length_overflow_trap(self):
+        for n in [65536,65537,131073]:
+            self.decode(command(b'A',n,1),output_size=10,reject=True)
 
     def test_seeded_command_sequences(self):
         rng=random.Random(0x16C02)
         for case in range(50):
-            expected=bytearray();packed=bytearray()
+            expected=bytearray();stream=Stream()
             for _ in range(rng.randrange(2,15)):
                 literals=bytes(rng.randrange(256) for _ in range(rng.randrange(0,30)))
                 if not expected and not literals:literals=b'\0'
                 expected.extend(literals)
-                length=rng.randrange(4,550)
+                length=rng.randrange(2,550)
                 offset=rng.randrange(1,len(expected)+1)
-                packed.extend(command(literals,length,offset))
+                stream.command(literals,length,offset)
                 for _ in range(length):expected.append(expected[-offset])
             if case&1:
-                tail=b'final';packed.extend(command(tail));expected.extend(tail)
-            with self.subTest(case=case):self.decode(bytes(packed),bytes(expected))
+                tail=b'final';stream.command(tail);expected.extend(tail)
+            with self.subTest(case=case):self.decode(bytes(stream.packed),bytes(expected))
 
     def test_actual_rust_encoded_game_blocks_when_available(self):
         # `make x16-test` builds this manifest first, so this checks the actual

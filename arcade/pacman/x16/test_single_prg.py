@@ -5,6 +5,7 @@ No KERNAL decompression or file service is substituted: the native loader
 stages its own stream across real bank windows and expands graphics through
 VERA ports. Stop at the unmodified game's preloaded entry, before it owns RAM.
 """
+import json
 import os
 from pathlib import Path
 import unittest
@@ -74,6 +75,22 @@ class CompleteBootTests(unittest.TestCase):
                               ('X16PAL.BIN', 0x1FA00)]:
             _, expected = prg(BUILD / name)
             self.assertEqual(memory.vram[address:address + len(expected)], expected, name)
+        # The bootstrap reuses bank 3 for the palette after expanding the
+        # artwork. The staged archive and all unused bank bytes must survive.
+        _, artwork = prg(BUILD / 'X16ART.BIN')
+        _, palette = prg(BUILD / 'X16PAL.BIN')
+        self.assertEqual(memory.banks[3], palette + artwork[len(palette):])
+        manifest = json.loads((BUILD / 'single.json').read_text())
+        archive = (BUILD / 'packed.bin').read_bytes()
+        bank_count = (len(archive) + 8191) // 8192
+        self.assertEqual(manifest['codec'], 'lz-interleaved-gamma-v1')
+        self.assertEqual(manifest['archive_bytes'], len(archive))
+        self.assertEqual(manifest['archive_first_bank'], 4)
+        self.assertEqual(manifest['archive_bank_count'], bank_count)
+        self.assertEqual(manifest['archive_last_bank'], 3 + bank_count)
+        staged = b''.join(memory.banks[4:])
+        self.assertEqual(staged[:len(archive)], archive)
+        self.assertTrue(all(b == 0xA5 for b in staged[len(archive):]))
         self.assertEqual(memory.banks[0], bytes([0xA5] * 8192))
         self.assertEqual(memory.ram[2:0x22], bytes([0x5A] * 32))
         self.assertEqual(memory.ram[0x40:0x55], bytes([0xC3] * 21))
