@@ -66,7 +66,7 @@ def linked(image):
 def ranges(listing, mapping):
     # Endpoints may fall on inline RST arguments, state tables or shared tails.
     # Counting until the next public label would misattribute these bytes.
-    boundaries = {int(s, 16) for s in re.findall(r'; \$([0-9a-fA-F]{4})\b', listing)}
+    boundaries = {int(s, 16) for s in re.findall(r'; \$([0-9a-fA-F]{4})\b', listing or "")}
     boundaries.add(ORIGINAL)
     occupied, seen = set(), set()
     for row in csv.DictReader(mapping, delimiter='\t'):
@@ -77,7 +77,9 @@ def ranges(listing, mapping):
         count = 0
         for span in row['rom_inclusive'].split(','):
             start, last = [int(s, 16) for s in span.split('-')]
-            if not (0 <= start <= last < ORIGINAL and start in boundaries and last + 1 in boundaries):
+            if not 0 <= start <= last < ORIGINAL:
+                raise ValueError(f'Invalid source span {span}')
+            if listing is not None and (start not in boundaries or last + 1 not in boundaries):
                 raise ValueError(f'Invalid source span {span}')
             addresses = range(start, last + 1)
             if not occupied.isdisjoint(addresses):
@@ -218,7 +220,13 @@ def main():
     images = dict(balanced=linked(args.build / args.balanced), size=linked(args.build / 'arcade-size.bin'))
     if args.before:
         images['before'] = linked(args.before)
-    listing = (HERE.parent / 'pacman_arcade.asm').read_text()
+    # Generated disassemblies stay local. The committed ranges are enough
+    # to reproduce a report in a fresh checkout. Check boundaries as well
+    # whenever the annotated listing is present.
+    path = HERE.parent / 'pacman_arcade.asm'
+    listing = path.read_text() if path.is_file() else None
+    if listing is None:
+        print('Using the reviewed ranges without a local listing for boundary checks.')
     with (HERE / 'z80_ranges.tsv').open() as mapping:
         rows = compare(images, ranges(listing, mapping))
     folder = args.output or args.build

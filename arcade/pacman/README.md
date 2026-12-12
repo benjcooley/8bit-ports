@@ -102,7 +102,8 @@ points from the linked release.
 The [reviewed mapping](tests/z80_ranges.tsv) groups related functions where
 the original branches into a shared tail or the translation splits an entry.
 Each inclusive source span counts once, including inline parameters and
-dispatch tables. The comparison covers 11,329 original bytes. The rest
+dispatch tables. The report uses the checked-in ranges and verifies their
+boundaries against `pacman_arcade.asm` when that local listing is available. The comparison covers 11,329 original bytes. The rest
 includes shared routines, self-test code, data and padding. The generated
 side counts every linked Z80 CODE byte. X16 startup, VERA, input, audio
 drivers and art are excluded. The report also gives a subtotal without the

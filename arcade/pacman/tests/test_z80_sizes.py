@@ -10,11 +10,19 @@ from z80_sizes import HERE, compare, linked, ranges, replay_costs
 
 class SizeReportTests(unittest.TestCase):
     def test_map_is_disjoint_and_uses_listing_boundaries(self):
-        listing = (HERE.parent / 'pacman_arcade.asm').read_text()
+        path = HERE.parent / 'pacman_arcade.asm'
+        listing = path.read_text() if path.is_file() else None
         with (HERE / 'z80_ranges.tsv').open() as f:
             groups = list(ranges(listing, f))
         self.assertEqual(sum(n for _, _, n, _ in groups), 11329)
         self.assertEqual(sum(len(names) for names, *_ in groups), 158)
+
+    def test_map_without_local_listing_checks_bounds_and_overlap(self):
+        data = 'rom_inclusive\tfunctions\tscope\n0000-0001\ta\tx\n'
+        self.assertEqual(list(ranges(None, io.StringIO(data)))[0][2], 2)
+        for bad in ('0001-0002', '3FFF-4000', '0002-0000'):
+            with self.assertRaises(ValueError):
+                list(ranges(None, io.StringIO(data + bad + '\tb\ty\n')))
 
     def test_rejects_overlap_split_instruction_and_reused_function(self):
         listing = '; $0000  00\n; $0001  01 00 01\n; $0004  c9'
