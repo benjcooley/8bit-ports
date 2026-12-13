@@ -39,6 +39,7 @@ class Machine(Vera):
 # Each record starts with the controller snapshot that produced it. Include
 # the complete display shadows and all actors, even when a sprite is hidden.
 ORACLE = r"""
+#include <stddef.h>
 #include <stdio.h>
 #include <assert.h>
 #pragma pack(push, 1)
@@ -64,7 +65,8 @@ static void step(uint8_t stick, uint8_t switches)
 
 int main(void)
 {
-    printf("%zu %zu %zu %zu\n", sizeof dk_game, sizeof dk_stage, sizeof dk_tiles, sizeof dk_sprites);
+    printf("%zu %zu %zu %zu %zu\n", sizeof dk_game, sizeof dk_stage, sizeof dk_tiles,
+           sizeof dk_sprites, offsetof(dk_stage_t, timeout_phase));
     dk_reset();
     step(0, 0);
     step(0, 0);
@@ -81,8 +83,10 @@ int main(void)
 """
 
 
-def verify(archive, work):
-    prg = run.build(archive, work).read_bytes()
+def verify(archive, work, invincible=False):
+    program = run.build(archive, work, invincible=invincible)
+    work = program.parents[1]
+    prg = program.read_bytes()
     assert prg[:2] == b'\x01\x08' and prg[6:12] == b'\x9e2061\0'
     assert 0x801 + len(prg) - 2 <= 0x9f00
     labels = {name.lstrip("."): int(address, 16) for _, address, name in
@@ -108,7 +112,8 @@ def verify(archive, work):
     subprocess.run(["cc", "-std=c99", "-O2", "-I", run.ROOT / "compiler/include",
                     "-I", run.GAME.parent, "oracle.c", "-o", "oracle"], check=True, cwd=work)
     sizes, records = subprocess.check_output([work / "oracle"]).split(b"\n", 1)
-    fields = dict(zip(("dk_game", "dk_stage", "dk_tiles", "dk_sprites"), map(int, sizes.split())))
+    *sizes, timeout_offset = map(int, sizes.split())
+    fields = dict(zip(("dk_game", "dk_stage", "dk_tiles", "dk_sprites"), sizes))
     stride = 2 + sum(fields.values())
     assert len(records) % stride == 0
     until("dk_ready", 500000)
@@ -144,9 +149,21 @@ def verify(archive, work):
     assert 0 < playing_peak <= peak < 8000000 // 60
     assert 0 < setup < 2 * (8000000 // 60)
 
+    # The climb should be identical in both builds. Expire the grace period
+    # on the next tick and check that only practice stays in active play.
+    assert bus.ram[labels["DK_PHASE"]] == 12
+    bus.ram[labels["dk_stage"] + timeout_offset] = 3
+    bus.ram[labels["dk_input_buttons"]] = 0
+    cpu.pc = labels["dk_tick"]
+    until("dk_ready", 300000)
+    assert bus.ram[labels["DK_PHASE"]] == (12 if invincible else 13)
+    print("Timeout survived in practice." if invincible else "Timeout started normal death.")
+
 
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("archive", type=Path, nargs="?", default=run.ARCHIVE)
+    args.add_argument("--invincible", action="store_true")
+    options = args.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        verify(args.parse_args().archive, Path(temp))
+        verify(options.archive, Path(temp), options.invincible)

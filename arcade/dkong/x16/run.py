@@ -80,7 +80,13 @@ def pack(data):
     return stream
 
 
-def build(archive=ARCHIVE, out=BUILD):
+def build(archive=ARCHIVE, out=BUILD, *, invincible=False):
+    # Use the core's practice switch only in a real game. Attract mode
+    # depends on its scripted death. Keep practice artifacts separate.
+    defines = []
+    if invincible:
+        out = out / "practice"
+        defines = ["-DDK_INVINCIBLE=(dk_game.mode == DK_PLAYING)"]
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if not CC8B.exists():
@@ -93,7 +99,7 @@ def build(archive=ARCHIVE, out=BUILD):
         raise ValueError("Expected one 24 KiB VERA block at address zero")
     # --link selects the optimized zero-page frame layout. Relink that same
     # object with the X16 startup and adapters in the fixed RAM window.
-    subprocess.run([CC8B, "--target", "6502", "--whole-program", "--link",
+    subprocess.run([CC8B, "--target", "6502", "--whole-program", "--link", *defines,
                     "--entry", "dk_reset", "--entry", "dk_frame", "--entry", "dk_run_task",
                     "--entry", "dk_idle", GAME, "-o", out / "core.bin"], check=True)
 
@@ -136,7 +142,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, default=ARCHIVE, nargs="?")
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--invincible", action="store_true",
+                        help="build a separate practice PRG with invincibility during play")
     args = parser.parse_args()
-    program = build(args.archive)
+    program = build(args.archive, invincible=args.invincible)
     if not args.build_only:
         launch(program)

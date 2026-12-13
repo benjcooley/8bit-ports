@@ -30,6 +30,17 @@ The game starts in attract mode with zero credits. Invincibility is off.
 After the last life, press **R** to restart. The full game-over sequence,
 high-score entry and two-player handoff are still in progress.
 
+For practice, run the following command and press **5**, then **1**.
+
+```sh
+python3 -B ports/arcade/dkong/x16/run.py --invincible
+```
+
+This builds a separate `build/dkong-x16/practice/release/DKONG.PRG`.
+Invincibility applies only during play and stays on after **R**. The
+attract sequence runs normally. Run without the flag to play with
+ordinary lives again.
+
 ## How the package works
 
 [The loader](boot.s) stages the compressed blocks in banked RAM starting
@@ -80,6 +91,7 @@ also needs SDL2 with `sdl2-config`.
 for test in input audio video prg; do
     python3 -B "ports/arcade/dkong/x16/test_${test}.py"
 done
+python3 -B ports/arcade/dkong/x16/test_prg.py --invincible
 ```
 
 The input test stubs the KERNAL calls. The sound test checks the PSG
@@ -89,6 +101,7 @@ the desktop renderer at RGB444 precision. The package test executes the
 actual decompressor, checks both expanded blocks and compares 1,270
 snapshots of the game, actors, tiles and sprites against C through the
 first ladder climb. It supplies the two input bytes after device polling.
+It then expires the bonus timer to check that only practice survives.
 The measured peak after input was 59,357 cycles in active play and
 212,698 cycles for the initial board draw.
 
