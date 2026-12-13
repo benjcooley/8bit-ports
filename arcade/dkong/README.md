@@ -158,7 +158,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,355,452 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,359,838 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -169,6 +169,8 @@ the cap. The bonus task produces `$A1` and the first decrement produces
 `$40`, matching the original decimal adjustment on invalid packed digits.
 The footstep timing test compares writes to the sound switch at `$7D00`
 while walking, changing direction and climbing up and down a ladder.
+The rivet test checks the tune latch after walking or jumping over a pin,
+including the transition from the final pin to the board-clear tune.
 Further probes exercise every player coordinate for both hammer pickup
 and jump scoring, all ten-slot barrel occupancy masks, both complete
 512-tick hammer lifetimes and all five fireball slots. The roaming checks

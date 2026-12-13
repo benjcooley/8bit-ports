@@ -7,7 +7,7 @@
 
 static z80_t cpu;
 static uint8_t in0, in1, in2, dip;
-static uint8_t step_output;
+static uint8_t step_output, reward_output, tune_output, tune_reset;
 static unsigned frames, comparisons, score_calls;
 static FILE *trace;
 static int record;
@@ -184,8 +184,13 @@ static void execute(uint16_t start, uint16_t stop)
     cpu.pc = start;
     for (count = 0u; cpu.pc != stop; ++count) {
         assert(count < 100000u);
-        /* Capture the write before the next input read reuses $7D00. */
-        if (cpu.pc == 0x00f5u && z80_de(&cpu) == 0x7d00u) step_output = cpu.a;
+        /* Capture the writes before the next read reuses these ports. */
+        if (cpu.pc == 0x00f5u) {
+            if (z80_de(&cpu) == 0x7d00u) step_output = cpu.a;
+            if (z80_de(&cpu) == 0x7d05u) reward_output = cpu.a;
+        }
+        if (cpu.pc == 0x010bu) tune_output = cpu.a;
+        if (cpu.pc == 0x0134u) tune_reset = 1u;
         if (cpu.memory[cpu.pc] == 0x3au) {
             cpu.memory[0x7c00] = in0;
             cpu.memory[0x7c80] = in1;
@@ -1927,6 +1932,39 @@ static void test_rivets(void)
     }
 }
 
+/* Grounded rivets request on removal. Airborne rivets defer the cue
+ * to landing, unless the board has already ended. Sound runs one IRQ
+ * before movement, so the latch reflects the previous frame's request. */
+static void test_rivet_pulses(void)
+{
+    unsigned trial, tick;
+    for (trial = 0u; trial < 4u; ++trial) {
+        uint8_t spawn[16];
+        unsigned jump = trial & 1u, last = trial & 2u;
+        unsigned remove = jump ? 23u : 16u;
+        unsigned request = jump ? 43u : remove;
+        start_rivets();
+        memcpy(spawn, cpu.memory + 0x6200, sizeof spawn);
+        rivet_tick();
+        place_player(spawn, 65u, 200u);
+        if (last) cpu.memory[0x6290] = dk_stage.fixtures[DK_RIVET_COUNT] = 1u;
+        for (tick = 1u; tick <= (last ? remove + 4u : request + 4u); ++tick) {
+            uint8_t expected = 11u;
+            if (tick > request && tick <= request + 3u) expected = 13u;
+            if (last && tick > remove + 1u) expected = 14u;
+            tune_output = reward_output = 0xffu;
+            tune_reset = 0u;
+            frame(DK_RIGHT | (jump && tick == 1u ? DK_JUMP : 0u), 0u, 0u);
+            check_display();
+            assert(tune_output == expected && !reward_output);
+            assert(tune_reset == (last && tick == remove + 1u));
+            if (tick == request) assert(dk_game.tune == 13u && dk_game.tune_ticks == 3u);
+            if (last && tick == remove + 1u)
+                assert(dk_game.tune == 14u && dk_game.tune_ticks == 3u);
+        }
+    }
+}
+
 /* $2DDB, $34B9. Rivets schedule new opponents from the frame clock.
  * Sweep all request gates, both sides of the player and every idle
  * counter. A reused slot keeps its bob, facing and animation timing. */
@@ -2186,6 +2224,7 @@ int main(int argc, char **argv)
     test_first_level();
     record = 0;
     test_rivets();
+    test_rivet_pulses();
     test_rivet_fireballs();
     test_rivet_clear();
     test_foreground();

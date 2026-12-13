@@ -85,7 +85,6 @@ static void tick(uint8_t controls, uint8_t switches)
     /* $011C clears the music latch without emitting a new song. */
     if (mixer.song && !dk_game.music) {
         mixer.song = 0;
-        mixer.reward_left = 0;
         sweep.count = 0;
         music_reset();
     }
@@ -370,9 +369,11 @@ static int check_lives(void)
            capture("restart.bmp") && player_visible();
 }
 
+#include "check_audio.h"
+
 /* Start immediately after the practice ascent reaches the top of the
  * girders. Cross each beam once, alternating the outside ladders. */
-static int check_rivet_route(void)
+static int check_rivet_route(int sound)
 {
     static const uint16_t route[][2] = {
         {DK_LEFT, 54},   {DK_UP, 97}, {DK_RIGHT, 286}, {DK_UP, 96},
@@ -380,9 +381,22 @@ static int check_rivet_route(void)
         {DK_LEFT, 192}
     };
     static const uint16_t removed[8] = {223, 379, 593, 749, 939, 1095, 1261, 1417};
-    unsigned frame = 0, count = 0;
+    unsigned frame = 0, count = 0, calls = 0;
+    int16_t pcm[AUDIO_FRAME];
     for (unsigned i = 1; i <= 505; ++i) {
         play_step(0);
+        if (sound) {
+            static const unsigned onsets[] = {108, 151, 194};
+            int active = sampled_busy();
+            audio_render(pcm);
+            if (sampled_busy() && !active) {
+                if (calls >= 3 || i != onsets[calls] || !pcm_peak(pcm)) return 0;
+                ++calls;
+            }
+            if (i == 105 && (!mixer.sample_cursor || music_busy())) return 0;
+            if (i == 226 && (mixer.sample_cursor || calls != 3)) return 0;
+            if (pcm_peak(pcm) >= 32767) return 0;
+        }
         if (i == 1 && (dk_game.tune != 7 || !capture("heart.bmp"))) return 0;
         if (i == 105 && !capture("separation.bmp")) return 0;
         if (i == 281 && !capture("second-height.bmp")) return 0;
@@ -395,6 +409,12 @@ static int check_rivet_route(void)
             if (dk_game.phase != PLAY) return 0;
             play_step((uint8_t)route[i][0]);
             ++frame;
+            if (sound) {
+                audio_render(pcm);
+                if (sampled_busy() || pcm_peak(pcm) >= 32767) return 0;
+                if (count < 8 && frame == removed[count] && chime.frames != 3) return 0;
+                if (count && frame == removed[count - 1] + 1u && !chime.cursor) return 0;
+            }
             if (count < 8 && frame == removed[count]) ++count;
             if (dk_stage.fixtures[DK_RIVET_COUNT] != 8 - count) return 0;
         }
@@ -403,6 +423,8 @@ static int check_rivet_route(void)
         dk_stage.player.x != 74 || dk_stage.player.y != 80 || count != 8) return 0;
     for (unsigned i = 1; i <= 993; ++i) {
         play_step(0);
+        if (sound && i == 1 && (chime.cursor || chime.frames || music_state.command != 14))
+            return 0;
         if (i == 241 && !capture("collapse.bmp")) return 0;
         if (i == 353 && !capture("reunion.bmp")) return 0;
     }
@@ -412,7 +434,7 @@ static int check_rivet_route(void)
 
 /* The same first barrel kills an unprotected player on tick 198.
  * Walk to each working ladder and climb without touching game state. */
-static int check_practice(void)
+static int check_practice(int sound)
 {
     static const uint8_t route[][2] = {
         {DK_RIGHT, 210}, {DK_UP, 57}, {DK_LEFT, 130}, {DK_UP, 76},
@@ -434,7 +456,7 @@ static int check_practice(void)
     if (stopped() || dk_game.phase != BOARD_CLEAR || dk_game.active.lives != 3 ||
         dk_stage.player.x != 147 || dk_stage.player.y != 48 || !capture("clear.bmp")) return 0;
 
-    if (!check_rivet_route()) return 0;
+    if (!check_rivet_route(sound)) return 0;
 
     /* Exercise a long drop and enable protection just before landing. */
     if (!restart(1)) return 0;
@@ -503,8 +525,6 @@ static int check_attract(void)
     return dk_game.mode == DK_PLAYING && !dk_game.credits && fast_forward();
 }
 
-#include "check_audio.h"
-
 static int check(int sound)
 {
     if (!check_credit_prompt()) {
@@ -525,7 +545,7 @@ static int check(int sound)
                 dk_game.phase, dk_game.active.lives);
         return 0;
     }
-    if (!check_practice()) {
+    if (!check_practice(sound)) {
         fprintf(stderr, "Practice replay failed at (%u,%u), phase %u\n",
                 dk_stage.player.x, dk_stage.player.y, dk_game.phase);
         return 0;

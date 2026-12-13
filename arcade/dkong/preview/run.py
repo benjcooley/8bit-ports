@@ -52,7 +52,7 @@ def assets(path, sound=True):
             # original offsets. All executable regions stay zero.
             bank = read(SOUND[0])
             tables = bytearray(2048)
-            for start, end in ((0x300, 0x4cc), (0x500, 0x533),
+            for start, end in ((0x2c0, 0x4cc), (0x500, 0x533),
                                (0x600, 0x61a), (0x6c0, 0x700)):
                 tables[start:end] = bank[start:end]
             data.extend(tables)

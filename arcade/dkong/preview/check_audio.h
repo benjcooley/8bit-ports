@@ -46,28 +46,36 @@ static int check_samples(void)
     return 1;
 }
 
-/* Timed DAC fingerprints from 3.5 seconds per command, each from a
- * cold start. This checks the note attacks and the held voltages in
- * the gaps. Sample the timer before calling the 48 kHz renderer. */
+/* Compare the supplied program's loop and rivet traces. The mixed
+ * cases drive command 13 for three frames, then restore the song.
+ * Frame 223 is the first pin on the practice route. */
 static int check_music_loops(void)
 {
     static const struct {
-        uint8_t command;
-        unsigned writes;
+        uint8_t command, pin_frame;
+        unsigned frames, writes;
         uint32_t hash;
     } loops[] = {
-        {8, 40423, 0xa22a0cb4u}, {3, 40324, 0xb879df07u},
-        {4, 40386, 0x246481b1u}, {9, 40345, 0xc7d0db50u},
-        {11, 40322, 0x56b08311u}
+        {8, 0, 210, 40423, 0xa22a0cb4u}, {3, 0, 210, 40324, 0xb879df07u},
+        {4, 0, 210, 40386, 0x246481b1u}, {9, 0, 210, 40345, 0xc7d0db50u},
+        {11, 0, 210, 40322, 0x56b08311u},
+        {11, 12, 60, 11494, 0x2075988bu}, {3, 12, 60, 11489, 0x3c31b4a1u},
+        {4, 12, 60, 11489, 0x65eac368u}, {11, 223, 270, 51829, 0x08442707u}
     };
-    const int end = 1400000 * 12;
     for (unsigned i = 0; i < sizeof loops / sizeof loops[0]; ++i) {
         music_reset();
         music_select(loops[i].command);
         unsigned writes = 0;
         uint32_t hash = 2166136261u;
+        int end = loops[i].frames * AUDIO_FRAME * 100;
+        int start = loops[i].pin_frame * AUDIO_FRAME * 100;
         for (int clock = 0; clock <= end; clock += 100) {
-            int due = music_state.duration && music_state.dac_clock <= 0;
+            if (start && clock == start) {
+                chime.rivet = 1;
+                chime.frames = 3;
+            }
+            if (clock == start + 3 * AUDIO_FRAME * 100) chime.frames = 0;
+            int due = music_state.running && music_state.dac_clock <= 0;
             int time = clock + music_state.dac_clock;
             music_sample();
             if (due && time < end) {
@@ -83,6 +91,32 @@ static int check_music_loops(void)
     }
     music_reset();
     return 1;
+}
+
+/* A playlist has one clock across the melody, waits and all three
+ * bursts. Fingerprint raw levels before the host's output filters. */
+static int check_playlist(uint8_t id, unsigned count, uint32_t expected)
+{
+    audio_reset();
+    audio_command(DK_AUDIO_TUNE, id);
+    uint32_t hash = 2166136261u;
+    unsigned writes = 0;
+    for (int time = 0; mixer.sample_cursor; time += 25) {
+        if (time > AUDIO_RATE * 25 * 5) return 0;
+        int melody = music_busy();
+        int delay = melody ? music_state.dac_clock / 4 : sampled.delay;
+        int due = delay <= 0 && (melody ? music_state.running : sampled.address);
+        digital_sample();
+        if (due) {
+            int level = melody ? music_state.level + 96 : sampled.level;
+            hash = (hash ^ (uint32_t)((time + delay) / 3)) * 16777619u;
+            hash = (hash ^ (uint32_t)level) * 16777619u;
+            ++writes;
+        }
+    }
+    if (writes == count && hash == expected) return 1;
+    fprintf(stderr, "Playlist %u failed after %u DAC writes (%08x)\n", id, writes, hash);
+    return 0;
 }
 
 /* Walk right from the first spawn. Silence the music so the pulse
@@ -188,6 +222,8 @@ static int check_audio(void)
         {DK_AUDIO_TUNE, 13}, {DK_AUDIO_TUNE, 14}
     };
     if (!check_samples() || !check_music_loops()) return 0;
+    if (!check_playlist(7, 37358, 0x5912c291u) ||
+        !check_playlist(15, 18171, 0x71e14a47u)) return 0;
     if (!check_bonus_warning()) {
         fputs("Low-bonus warning or practice timeout failed\n", stderr);
         return 0;
@@ -203,7 +239,8 @@ static int check_audio(void)
         audio_render(pcm);
         if (pcm_peak(pcm)) return 0;
         audio_command(cues[i][0], cues[i][1]);
-        if (cues[i][0] == DK_AUDIO_STEP) {
+        if (cues[i][0] == DK_AUDIO_STEP || cues[i][0] == DK_AUDIO_REWARD ||
+            (cues[i][0] == DK_AUDIO_TUNE && (cues[i][1] == 7 || cues[i][1] == 13))) {
             audio_render(pcm);
             if (pcm_peak(pcm)) return 0;
         }
@@ -231,15 +268,16 @@ static int check_audio(void)
     audio_render(pcm);
     if (memcmp(second, pcm, sizeof pcm) || !memcmp(first, pcm, sizeof pcm)) return 0;
 
-    /* A long pickup pulse repeats the reward while a short score pulse
-     * finishes once. The underlying song starts after the final note. */
+    /* The pickup can repeat a chime while the hammer song runs.
+     * A pin reached during the prize chime must not restart it. */
     for (int held = 0; held < 2; ++held) {
         audio_reset();
         audio_command(DK_AUDIO_REWARD, held ? 64 : 3);
         for (int frame = 0; frame < 80; ++frame) {
             if (frame >= 15) audio_command(DK_AUDIO_MUSIC, 4);
+            if (!held && frame == 34) audio_command(DK_AUDIO_TUNE, 13);
             audio_render(pcm);
-            if (frame == 48 && music_state.phrase != (held ? 8 : 6)) return 0;
+            if (frame == 48 && (!!chime.cursor != held || music_state.command != 4)) return 0;
         }
         if (music_state.command != 4) return 0;
     }

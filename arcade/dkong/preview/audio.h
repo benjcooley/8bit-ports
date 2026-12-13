@@ -23,7 +23,8 @@ typedef struct {
 static sweep_t sweep;
 static struct {
     uint8_t song, sample_cursor;
-    int delay, reward_left;
+    int playlist_time;  /* thirds of a machine cycle since the cue */
+    int next_token;     /* cycle at which the next token is dispatched */
     double x1, x2, y1, y2;
     uint32_t noise;
     unsigned divider, counter, jump, stomp;
@@ -142,8 +143,8 @@ static void audio_command(uint8_t command, uint8_t value)
         if (!sweep.count) start_sweep(command);
         break;
     case DK_AUDIO_REWARD:
-        mixer.reward_left = value * AUDIO_FRAME;
-        music_phrase(8);
+        chime.pending = value;
+        chime.rivet = 0;
         break;
     case DK_AUDIO_DEATH:
         audio_reset();
@@ -153,15 +154,23 @@ static void audio_command(uint8_t command, uint8_t value)
         /* A board exit clears the music latch before issuing its tune.
          * Remove the old loop here so the tick cannot cancel the new cue. */
         if (!dk_game.music) mixer.song = 0;
-        if (value == 13) {
-            sampled_start(music_data[0x50d]);
+        if (value == 7 || value == 15) {
+            /* $019F resets the delta accumulator once per playlist.
+             * The girder exit starts with a duet, the opening with a
+             * sample. Both have three bursts with different waits. */
+            sampled_reset();
+            music_select(value);
+            mixer.sample_cursor = music_data[0x500 + value];
+            mixer.playlist_time = 0;
+            mixer.next_token = 81; /* direct sample dispatch */
+            if (value == 7) ++mixer.sample_cursor; /* melody in progress */
+        } else if (value == 13) {
+            /* $0568 branches on bit 7 of $50D. The $FA here selects
+             * the same five-note chime as the prize switch. */
+            chime.pending = 3;
+            chime.rivet = 1;
         } else if (value == 6) {
             start_sweep(command);
-        } else if (value == 15) {
-            music_reset();
-            sampled_reset();
-            mixer.delay = 0;
-            mixer.sample_cursor = music_data[0x50f];
         } else {
             music_select(value);
         }
@@ -175,37 +184,57 @@ static void audio_command(uint8_t command, uint8_t value)
         /* The hammer writes the same music latch every frame. */
         if (mixer.song != value) {
             mixer.song = value;
-            if (music_state.phrase != 8) music_select(value);
+            music_select(value);
         }
         break;
     }
 }
 
-/* $0595. The laugh alternates compressed bursts with waits of four
- * timer ticks per unit. Its first byte is selected by the tune table. */
+/* $0595..05B8. Each delay unit waits for four timer overflows.
+ * The first reload takes nine cycles. The last four-cycle poll exits
+ * 16..19 cycles after overflow, depending on the starting phase. */
+static int playlist_sample(void)
+{
+    int now = mixer.playlist_time;
+    mixer.playlist_time += 25;
+    if (music_busy()) {
+        int out = music_sample();
+        if (!music_busy()) {
+            /* The first wait begins 67 cycles after the final write.
+             * dac_clock already includes the next 34-cycle interval. */
+            mixer.next_token = (mixer.playlist_time + music_state.dac_clock / 4) / 3 + 33;
+        }
+        return out;
+    }
+    if (!sampled_busy()) {
+        if (now < mixer.next_token * 3) return 0;
+        uint8_t op = music_data[0x500 + mixer.sample_cursor++];
+        if (!op) {
+            mixer.sample_cursor = 0;
+            return 0;
+        }
+        if (!(op & 0x40)) {
+            int start = mixer.next_token;
+            int overflow = ((start + 9) / 32) * 32 + (op & 0x3f) * 4 * 4096;
+            mixer.next_token = overflow + 16 + ((start + 3) & 3);
+            return 0;
+        }
+        sampled_start(op);
+        sampled.delay += (mixer.next_token + 4) * 3 - now;
+    }
+    int out = sampled_sample();
+    if (!sampled_busy()) {
+        /* Keep the DAC level and sub-sample timing between calls. */
+        mixer.next_token = (mixer.playlist_time + sampled.delay) / 3 + 12;
+    }
+    return out;
+}
+
 static int digital_sample(void)
 {
     if (sweep.count) return sweep_sample();
-    if (sampled_busy()) return sampled_sample();
-    if (mixer.delay > 0) {
-        mixer.delay -= 100;
-        return 0;
-    }
-    if (mixer.sample_cursor) {
-        uint8_t op = music_data[0x500 + mixer.sample_cursor++];
-        if (!op) mixer.sample_cursor = 0;
-        else if (op & 0x40) {
-            sampled_start(op);
-            return sampled_sample();
-        } else {
-            mixer.delay += (op & 0x3f) * 4 * TICK_UNITS - 100;
-            return 0;
-        }
-    }
-    if (!music_busy()) {
-        if (mixer.reward_left) music_phrase(8);
-        else if (mixer.song) music_select(mixer.song);
-    }
+    if (mixer.sample_cursor) return playlist_sample();
+    if (!music_busy() && mixer.song) music_select(mixer.song);
     return music_sample();
 }
 
@@ -251,7 +280,6 @@ static void audio_render(int16_t out[AUDIO_FRAME])
         /* Second-order DAC low-pass at 1916 Hz, Q = 0.74, followed by
          * the analog mix and a DC blocker at the output. */
         double x = digital_sample();
-        if (mixer.reward_left) --mixer.reward_left;
         double y = 0.01339685 * (x + 2 * mixer.x1 + mixer.x2)
                  + 1.65919448 * mixer.y1 - 0.71278187 * mixer.y2;
         mixer.x2 = mixer.x1;
@@ -263,8 +291,13 @@ static void audio_render(int16_t out[AUDIO_FRAME])
         mix -= mixer.bass;
         out[i] = (int16_t)(mix > 32767 ? 32767 : mix < -32768 ? -32768 : mix);
     }
-    /* $00F5 drives the switch before movement can request a new step.
-     * The next frame is the first one to hear the countdown at $6080. */
+    /* $00F5 drives the switches and $010B writes the tune latch
+     * before movement. New requests take effect on the next frame. */
+    if (chime.frames) --chime.frames;
+    if (chime.pending) {
+        chime.frames = chime.pending;
+        chime.pending = 0;
+    }
     if (walk.gate) --walk.gate;
     if (walk.pending) {
         walk.gate = walk.pending;

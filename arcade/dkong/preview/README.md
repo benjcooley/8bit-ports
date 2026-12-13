@@ -61,6 +61,17 @@ last voltage. The output filter lets that voltage decay, giving each
 new note a distinct attack. Repeated music writes keep the beat, and a
 held hammer pickup can repeat the reward phrase.
 
+At the girder exit the heart appears on frame 1 with an eight-note
+duet. The heart splits on frame 105 and Kong's three calls start on
+frames 108, 151 and 194. The last call ends on frame 225, before the
+height display on frame 281. The opening uses the same recording with
+shorter pauses.
+
+Each rivet triggers a five-note chime. Walking over a rivet requests
+the chime immediately. Jumping over one delays the request until landing.
+After three frames the backing tune restarts under the chime. On the
+last rivet the board-clear tune takes priority.
+
 The [footstep circuit](footsteps.h) uses the component values on page 5
 of the [TKG-4 schematic](https://arcarc.xmission.com/PDF_Arcade_Nintendo/Donkey_Kong_Schematics/Donkey_Kong_Schematics_%28TKG-4%29.pdf#page=5).
 The game closes the switch for three frames starting one tick after each
@@ -71,7 +82,7 @@ spawn, then climb the first full ladder to hear the slower cadence.
 
 The [sound board reference](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/dkong_a.cpp)
 also describes the analog mixer. Component tolerances, output levels,
-jumps, stomps, duet timing and transitions between tracks remain approximate.
+jumps, stomps and timing for other duets remain approximate.
 
 Display timing uses 60 updates per second with one idle pass per update.
 Colors and sprite composition are approximate.
@@ -110,6 +121,11 @@ The [audio checks](check_audio.h) run without speakers. They cover 20 cues,
 music latch repetition, pickup duration, the opening and the death
 sequence. Five traces check the timing and level of 201,800 DAC writes
 across the first 3.5 seconds of each looping command from a fresh start.
+Four more traces check 86,301 writes with the rivet chime mixed into the
+board, hammer and warning music. The heart duet and all three calls
+account for 37,358 writes, and the opening laugh accounts for 18,171.
+The practice replay checks the calls against the heart animation and
+follows the chime through all eight rivets.
 A separate check measures the second and fourth accents after filtering
 during girder play. Four more traces check 24,324 DAC writes across the
 three sample selectors and a repeated laugh burst. A walk from spawn
