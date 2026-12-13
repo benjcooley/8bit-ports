@@ -7,6 +7,7 @@ enum { AUDIO_RATE = 48000, AUDIO_FRAME = AUDIO_RATE / HZ };
 static uint8_t music_data[2048], sample_data[2048];
 #include "music.h"
 #include "sampled.h"
+#include "footsteps.h"
 
 /* The sound board has a DAC and three independent analog effects.
  * Time in the DAC routines uses 12 units per 400 kHz machine cycle,
@@ -25,8 +26,8 @@ static struct {
     int delay, reward_left;
     double x1, x2, y1, y2;
     uint32_t noise;
-    unsigned divider, counter, walk, jump, stomp;
-    double walk_phase, jump_phase, walk_filter, jump_filter, stomp_filter;
+    unsigned divider, counter, jump, stomp;
+    double jump_phase, jump_filter, stomp_filter;
     double bass;
 } mixer;
 
@@ -34,6 +35,7 @@ static void audio_reset(void)
 {
     memset(&mixer, 0, sizeof mixer);
     memset(&sweep, 0, sizeof sweep);
+    memset(&walk, 0, sizeof walk);
     music_reset();
     sampled_reset();
 }
@@ -132,7 +134,7 @@ static int sweep_sample(void)
 static void audio_command(uint8_t command, uint8_t value)
 {
     switch (command) {
-    case DK_AUDIO_STEP: mixer.walk = 1; break;
+    case DK_AUDIO_STEP: walk.pending = value; break;
     case DK_AUDIO_JUMP: mixer.jump = 1; break;
     case DK_AUDIO_IMPACT: mixer.stomp = 1; break;
     case DK_AUDIO_COIN: start_sweep(command); break;
@@ -213,13 +215,7 @@ static double pulse(double *phase, double hz)
 
 static double analog_sample(void)
 {
-    double walk = 0, jump = 0, stomp = 0;
-    if (mixer.walk) {
-        double t = (double)mixer.walk / 4800;
-        double gain = (1 - t) * (1 - t);
-        walk = 3850 * gain * pulse(&mixer.walk_phase, 390 + 510 * t);
-        if (++mixer.walk > 4800) mixer.walk = 0;
-    }
+    double jump = 0, stomp = 0;
     if (mixer.jump) {
         double t = (double)mixer.jump / 16800;
         double gain = (1 - t) * (1 - t);
@@ -239,10 +235,9 @@ static double analog_sample(void)
         stomp = (mixer.counter & 4 ? 8200 : -8200) * (1 - t) * (1 - t);
         if (++mixer.stomp > 15840) mixer.stomp = 0;
     }
-    mixer.walk_filter += 0.19 * (walk - mixer.walk_filter);
     mixer.jump_filter += 0.12 * (jump - mixer.jump_filter);
     mixer.stomp_filter += 0.035 * (stomp - mixer.stomp_filter);
-    return mixer.walk_filter + mixer.jump_filter + mixer.stomp_filter;
+    return walk_sample() + mixer.jump_filter + mixer.stomp_filter;
 }
 
 static void audio_render(int16_t out[AUDIO_FRAME])
@@ -262,6 +257,13 @@ static void audio_render(int16_t out[AUDIO_FRAME])
         mixer.bass += 0.003 * (mix - mixer.bass);
         mix -= mixer.bass;
         out[i] = (int16_t)(mix > 32767 ? 32767 : mix < -32768 ? -32768 : mix);
+    }
+    /* $00F5 drives the switch before movement can request a new step.
+     * The next frame is the first one to hear the countdown at $6080. */
+    if (walk.gate) --walk.gate;
+    if (walk.pending) {
+        walk.gate = walk.pending;
+        walk.pending = 0;
     }
 }
 

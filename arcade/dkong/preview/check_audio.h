@@ -85,6 +85,49 @@ static int check_music_loops(void)
     return 1;
 }
 
+/* Walk right from the first spawn. Silence the music so the pulse
+ * count and attack energy come from the rendered footsteps alone. */
+static int check_footsteps(void)
+{
+    static const unsigned cycles[] = {21, 23, 19, 22};
+    int16_t pcm[AUDIO_FRAME];
+    double attack[4] = {0};
+    if (!restart(1)) return 0;
+    audio_command(DK_AUDIO_MUSIC, 0);
+    for (int frame = 1; frame <= 8; ++frame) {
+        play_step(DK_RIGHT);
+        audio_render(pcm);
+        if (pcm_peak(pcm)) return 0;
+    }
+    for (int step = 0; step < 4; ++step) {
+        unsigned pulses = 0;
+        /* Count only crossings within the gate. It can open halfway
+         * through a positive pulse from the running oscillator. */
+        int previous = 1;
+        for (int frame = 0; frame < 12; ++frame) {
+            if (walk.gate != (frame < 3 ? 3 - frame : 0)) return 0;
+            play_step(DK_RIGHT);
+            audio_render(pcm);
+            if (frame < 3) {
+                for (int i = 0; i < AUDIO_FRAME; ++i) {
+                    if (previous <= 0 && pcm[i] > 0) ++pulses;
+                    previous = pcm[i];
+                    if (!frame) attack[step] += (double)pcm[i] * pcm[i];
+                }
+            }
+            /* The release is audible and then fades before the next step. */
+            if (frame == 3 && pcm_peak(pcm) < 500) return 0;
+            if (frame == 11 && pcm_peak(pcm) > 100) return 0;
+        }
+        if (pulses != cycles[step]) {
+            fprintf(stderr, "Step %d had %u pulses, expected %u\n",
+                    step + 1, pulses, cycles[step]);
+            return 0;
+        }
+    }
+    return attack[1] > 1.2 * attack[0] && attack[1] > 1.1 * attack[3];
+}
+
 static int check_audio(void)
 {
     static const uint8_t cues[][2] = {
@@ -97,6 +140,10 @@ static int check_audio(void)
         {DK_AUDIO_TUNE, 13}, {DK_AUDIO_TUNE, 14}
     };
     if (!check_samples() || !check_music_loops()) return 0;
+    if (!check_footsteps()) {
+        fputs("Footstep timing, pitch or level failed\n", stderr);
+        return 0;
+    }
     int16_t pcm[AUDIO_FRAME], first[AUDIO_FRAME];
     const unsigned count = sizeof cues / sizeof cues[0];
     for (unsigned i = 0; i < count; ++i) {
@@ -104,6 +151,10 @@ static int check_audio(void)
         audio_render(pcm);
         if (pcm_peak(pcm)) return 0;
         audio_command(cues[i][0], cues[i][1]);
+        if (cues[i][0] == DK_AUDIO_STEP) {
+            audio_render(pcm);
+            if (pcm_peak(pcm)) return 0;
+        }
         audio_render(pcm);
         int peak = pcm_peak(pcm);
         if (peak < 100 || peak >= 32767) {
@@ -189,7 +240,7 @@ static int check_audio(void)
                 attack[0], attack[1], attack[2], attack[3], attack[4]);
         return 0;
     }
-    printf("Audio passed: %u cues, %u laugh bursts, pickup gates, girder accents and death\n",
+    printf("Audio passed: %u cues, %u laugh bursts, pickup gates, girder accents, steps and death\n",
            count, bursts);
     return 1;
 }

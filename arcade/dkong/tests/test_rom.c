@@ -7,6 +7,7 @@
 
 static z80_t cpu;
 static uint8_t in0, in1, in2, dip;
+static uint8_t step_output;
 static unsigned frames, comparisons, score_calls;
 static FILE *trace;
 static int record;
@@ -183,6 +184,8 @@ static void execute(uint16_t start, uint16_t stop)
     cpu.pc = start;
     for (count = 0u; cpu.pc != stop; ++count) {
         assert(count < 100000u);
+        /* Capture the write before the next input read reuses $7D00. */
+        if (cpu.pc == 0x00f5u && z80_de(&cpu) == 0x7d00u) step_output = cpu.a;
         if (cpu.memory[cpu.pc] == 0x3au) {
             cpu.memory[0x7c00] = in0;
             cpu.memory[0x7c80] = in1;
@@ -621,6 +624,33 @@ static void start_board(void)
         frame(0u, 0u, 0u);
     }
     check_display();
+}
+
+/* $00E0 precedes movement. The sound board sees a three-frame pulse
+ * starting one tick after $1D91 writes the countdown. */
+static void test_step_pulses(void)
+{
+    unsigned tick;
+    start_board();
+    for (tick = 1u; tick <= 316u; ++tick) {
+        uint8_t input = tick <= 210u ? DK_RIGHT : tick <= 267u ? DK_UP : DK_DOWN;
+        uint8_t request = tick <= 210u ? tick % 12u == 8u :
+                          tick <= 267u ? tick % 20u == 2u : tick % 16u == 8u;
+        uint8_t pending = dk_game.footstep;
+        step_output = 0xffu;
+        frame(input, 0u, 0u);
+        assert(step_output == (pending != 0u));
+        check(0x6080u, dk_game.footstep);
+        assert(dk_game.footstep == (request ? 3u : pending ? pending - 1u : 0u));
+    }
+    start_board();
+    for (tick = 1u; tick <= 24u; ++tick) {
+        step_output = 0xffu;
+        frame(((tick - 1u) / 3u) & 1u ? DK_RIGHT : DK_LEFT, 0u, 0u);
+        assert(step_output == (tick % 6u >= 3u));
+        check(0x6080u, dk_game.footstep);
+        assert((dk_game.footstep == 3u) == (tick % 6u == 2u));
+    }
 }
 
 /* Start each probe with the verified spawn record and original board.
@@ -2143,6 +2173,7 @@ int main(int argc, char **argv)
     test_cabinet();
     test_board_timer();
     test_movement();
+    test_step_pulses();
     test_hammer();
     test_popup();
     test_smash_popup();

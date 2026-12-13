@@ -58,11 +58,17 @@ last voltage. The output filter lets that voltage decay, giving each
 new note a distinct attack. Repeated music writes keep the beat, and a
 held hammer pickup can repeat the reward phrase.
 
-Footsteps, jumps, stomps and the output filters approximate the board's
-analog circuitry. The
-[hardware reference](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/dkong_a.cpp)
-documents the wiring and filter components. Analog timbre, duet timing
-and transitions between tracks remain approximate.
+The [footstep circuit](footsteps.h) uses the component values on page 5
+of the [TKG-4 schematic](https://arcarc.xmission.com/PDF_Arcade_Nintendo/Donkey_Kong_Schematics/Donkey_Kong_Schematics_%28TKG-4%29.pdf#page=5).
+The game closes the switch for three frames starting one tick after each
+request. The two oscillators run continuously, so each step catches a
+different pitch and pulse width. The sound also changes in volume as
+the switch opens and the capacitors discharge. Try holding **Right** from
+spawn, then climb the first full ladder to hear the slower cadence.
+
+The [sound board reference](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/dkong_a.cpp)
+also describes the analog mixer. Component tolerances, output levels,
+jumps, stomps, duet timing and transitions between tracks remain approximate.
 
 Display timing uses 60 updates per second with one idle pass per update.
 Colors and sprite composition are approximate.
@@ -103,5 +109,7 @@ sequence. Five traces check the timing and level of 201,800 DAC writes
 across the first 3.5 seconds of each looping command from a fresh start.
 A separate check measures the second and fourth accents after filtering
 during girder play. Four more traces check 24,324 DAC writes across the
-three sample selectors and a repeated laugh burst.
+three sample selectors and a repeated laugh burst. A walk from spawn
+checks the one-frame delay, pulse counts, attack levels and release
+of four footsteps with the music silenced.
 `--check --mute` runs the graphics and gameplay checks alone.

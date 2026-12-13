@@ -32,6 +32,11 @@ order, including those issued while draining the foreground task queue.
 | `DK_AUDIO_REWARD` | Hammer pickup or award display | Initial counter 64 or 3 |
 | `DK_AUDIO_DEATH` | Start of death spin | Initial counter 3 |
 
+The footstep switch turns on one tick after `DK_AUDIO_STEP` and stays
+on for three ticks. The walk oscillator keeps running between triggers.
+Regular walking requests a step every 12 ticks, climbing up every 20
+and climbing down every 16.
+
 Holding a coin input, polling a counter, decrementing a timer and clearing
 state produce no commands. The counters run even without a binding. The
 tests check these requests and their order. The [desktop mixer](preview/README.md#audio)
@@ -56,7 +61,7 @@ python3 -B ports/arcade/dkong/tests/run.py ~/Downloads/dkong.zip --native
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
-The host comparison covers 1,353,106 frames and 1,600 score cases. Each
+The host comparison covers 1,355,452 frames and 1,600 score cases. Each
 linked processor replays 20,743 frames. The [size and timing table](README.md#size-and-frame-cost)
 separates clock costs from instruction counts. The desktop renderer has
 separate checks for the sprite layout, facing, hazards and both respawns.
