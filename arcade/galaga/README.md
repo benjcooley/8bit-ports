@@ -1,6 +1,6 @@
 # Galaga
 
-[Play on the Wildbits K2](k2/README.md) · [Desktop preview](preview/README.md) · [C source](galaga_arcade.c) · [Unfinished work](UNFINISHED.md)
+[Play on Commander X16](x16/README.md) · [Wildbits K2](k2/README.md) · [Desktop preview](preview/README.md) · [C source](galaga_arcade.c) · [Unfinished work](UNFINISHED.md)
 
 Insert a credit at any point during the score card, flight demonstrations
 or rankings. Clear two formations to reach the first challenge on stage 3.
@@ -115,9 +115,9 @@ credit increment. Command 25 triggers an approximation of the separate
 fighter explosion circuit. [The sequencer](sound.h) tracks music, effects
 and credits separately and combines them into three voices. Coins queue
 behind earlier credits. Music keeps its place while a higher-priority cue
-uses a voice. Both adapters suppress demo effects while allowing credit
+uses a voice. The adapters suppress demo effects while allowing credit
 sounds. The desktop advances the supplied waveforms on the SDL audio
-clock. K2 updates its square-wave PSG twice per refresh. Some overlapping
+clock. K2 and X16 update their PSGs twice per refresh. Some overlapping
 effects still use approximate priorities.
 
 [Star controls](starfield.h) select two of four banks, change one bank
@@ -268,7 +268,7 @@ each session, excluding input polling, display transfer and sound output.
 | 6502, idle | 6,065.2 | 17,215.4 | 29,786 |
 | 6502, moving and firing | 7,500.8 | 21,109.2 | 35,713 |
 
-At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
-room to investigate an X16 adapter. These two timing windows end before
-the capture. A full X16 measurement would also include the beam, drawing
-and audio.
+These two core timing windows end before the capture. The
+[Commander X16 replays](x16/README.md#checks) also cover full games
+with graphics, sound and input. Their peak was 128,816 of 134,400 clocks
+with waits included.
