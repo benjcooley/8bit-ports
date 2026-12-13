@@ -8,12 +8,12 @@ its own graphics, sound, input and timing code.
 
 | Title | Current checkpoint | Inspect |
 | --- | --- | --- |
-| [Pac-Man](arcade/pacman/README.md) | Playable on desktop and Commander X16 | [Source](arcade/pacman/pacman_arcade.c) · [K2 core check](arcade/pacman/tests/VERIFICATION.md#wildbits-k2-core-regression) |
-| [Donkey Kong](arcade/dkong/README.md) | Playable on [Commander X16](arcade/dkong/x16/README.md) and [desktop](arcade/dkong/preview/README.md). All four boards, alternating two-player games and high-score entry. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) · [K2 core check](arcade/dkong/tests/README.md) |
-| [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Inputs, sound commands, spawn and the first active-play interrupt. Movement remains open. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
-| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop](arcade/galaga/preview/README.md) and [Wildbits K2](arcade/galaga/k2/README.md) builds loop through attract mode, accept coins during demos and continue after challenges. Capture and alternating turns remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
-| [Street Fighter](arcade/street_fighter/UNFINISHED.md) | Unfinished. Cabinet inputs, task timers, sound queue and FM reset verified on 6502, Z80 and 65816. No playable build yet. | [Source](arcade/street_fighter/street_fighter_arcade.c) · [Tests](arcade/street_fighter/README.md#reproduce-the-checks) |
-| [Asteroids](arcade/asteroids/UNFINISHED.md) | Unfinished. [Wildbits K2](arcade/asteroids/k2/README.md), [Commander X16](arcade/asteroids/x16/README.md) and [desktop](arcade/asteroids/preview/README.md) one-player builds with saucers, sirens, initials and attract mode. Saucer gunfire and the second player remain open. | [Source](arcade/asteroids/asteroids_arcade.c) · [Tests](arcade/asteroids/README.md#checks) |
+| [Pac-Man](arcade/pacman/README.md) | Playable on desktop, Commander X16 and [Wildbits K2](arcade/pacman/k2/README.md). | [Source](arcade/pacman/pacman_arcade.c) · [K2 core check](arcade/pacman/tests/VERIFICATION.md#wildbits-k2-core-regression) |
+| [Donkey Kong](arcade/dkong/README.md) | Playable on [Commander X16](arcade/dkong/x16/README.md), [desktop](arcade/dkong/preview/README.md) and [Wildbits K2](arcade/dkong/k2/README.md). All four boards, alternating two-player games and high-score entry. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) · [K2 core check](arcade/dkong/tests/README.md) |
+| [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. A prepared stage supports walking, turning and jump takeoff. Flight and landing are still missing. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
+| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop](arcade/galaga/preview/README.md) and [Wildbits K2](arcade/galaga/k2/README.md) builds support capture, rescue and paired fire. Play continues after challenges. Alternating turns remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
+| [Street Fighter](arcade/street_fighter/UNFINISHED.md) | Unfinished. The [SDL menu](arcade/street_fighter/README.md#try-the-menu) accepts credits and both Start buttons. It stops at country confirmation, before the first fight. | [Source](arcade/street_fighter/street_fighter_arcade.c) · [Tests](arcade/street_fighter/README.md#reproduce-the-checks) |
+| [Asteroids](arcade/asteroids/UNFINISHED.md) | Unfinished. [Wildbits K2](arcade/asteroids/k2/README.md), [Commander X16](arcade/asteroids/x16/README.md) and [desktop](arcade/asteroids/preview/README.md) builds support saucer fire, alternating turns, separate fields and initials for both players. | [Source](arcade/asteroids/asteroids_arcade.c) · [Tests](arcade/asteroids/README.md#checks) |
 | [Space Invaders](arcade/space_invaders/UNFINISHED.md) | Unfinished. [Desktop](arcade/space_invaders/preview/README.md) one-player preview with destructible shields, enemy shots, saucers and successive waves. | [Source](arcade/space_invaders/space_invaders_arcade.c) · [Tests](arcade/space_invaders/README.md#checks) |
 
 ## Pac-Man · Arcade to Commander X16
@@ -26,11 +26,11 @@ its own graphics, sound, input and timing code.
 
 Insert a credit and play solo, or take turns with a second player. The port
 includes the attract sequence, all three intermissions and the original
-upward-targeting quirk for Pinky and Inky. The desktop and X16 builds share
-[one C file](arcade/pacman/pacman_arcade.c). Both run without an arcade ROM.
+upward-targeting quirk for Pinky and Inky. The desktop, X16 and K2 builds share
+[one C file](arcade/pacman/pacman_arcade.c) and run without an arcade ROM.
 
 [Game guide](arcade/pacman/README.md) · [X16 hardware guide](arcade/pacman/X16.md) ·
-[Original routines](arcade/pacman/ARCADE.md) · [Accuracy and limits](arcade/pacman/README.md#arcade-quirks)
+[K2 guide](arcade/pacman/k2/README.md) · [Original routines](arcade/pacman/ARCADE.md) · [Accuracy and limits](arcade/pacman/README.md#arcade-quirks)
 
 ## Bind a target to an arcade core
 
@@ -95,6 +95,17 @@ make emulator
 make -C ports/arcade/pacman x16-play
 ```
 
+### Play on Wildbits K2
+
+Build the Rust emulator and launch the native 65816 program from the cc8b
+checkout. The [K2 guide](arcade/pacman/k2/README.md) also covers creating
+a standalone PGZ and verifying its video and audio.
+
+```sh
+make cc8b k2emu
+python3 -B ports/arcade/pacman/k2/run.py
+```
+
 ## Controls
 
 Press **5**, then **1** to start. For two players, insert two credits and
@@ -109,7 +120,8 @@ press **2**. Both players use the same controls on their turns.
 | Quit | **Esc** | Hold **Start + Select** for one second |
 
 On the X16, quitting returns you to BASIC. On the desktop, **R** restarts
-the attract sequence.
+the attract sequence. On K2, **R** resets the cabinet and **I** toggles
+invincibility. It starts turned off.
 
 ## Explore the code
 
