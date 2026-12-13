@@ -295,8 +295,9 @@ static void im_host_sync_vic(c64_vic_view_t *view)
     view->screen = im_screen;
     view->color = im_color;
     if (im_state.charset_sel == 1u) {
-        if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu) {
-            /* $A500..$A550: Simon-Says music rooms overlay tiles $00..$11 ($5000..$508F). */
+        if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu ||
+            im_state.search_popup != 0u) {
+            /* $5000..$508F: Simon-Says rooms AND search popup box overlay tiles $00..$11. */
             memcpy(room_charset, im_simon_buf, sizeof(im_simon_buf));
             view->charset = room_charset;
         } else {

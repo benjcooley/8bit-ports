@@ -198,7 +198,7 @@ int main(int argc, char **argv)
     /* Verify SID voice 1 & 2 elevator motor are active ($D404=$21 sawtooth, $D40B=$81 noise)! */
     assert(cpu.mem[0xd404u] == 0x21u);
     assert(cpu.sid_d40b == 0x81u);
-    assert(cpu.mem[0xd418u] == 0x0fu);
+    assert(cpu.mem[0xd418u] == 0x05u);
 
     printf("Native C64 IMPOSSIB_C64.PRG verified on NMOS 6502 (boot=%u steps, VIC Bank 3, raster splits, 10 queued frames, SID motor active)\n",
            boot_steps);

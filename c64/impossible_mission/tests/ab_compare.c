@@ -602,6 +602,98 @@ int main(int argc, char **argv)
                y_start, im_sprites.y[1]);
     }
 
+    /* 5e. Scene 8: Furniture Search popup UI + Simon-Says Keyboard Minigame */
+    {
+        int f;
+        uint8_t prev_codes;
+        /* Furniture search in Room 0 at fi=0 (row 4 col 2..5) */
+        im_build_room(0u, 0u);
+        im_room_curtain_finish();
+        im_state.agent_x_lo[0] = 0x2cu;
+        im_state.agent_x_lo[1] = 0x2cu;
+        im_state.agent_x_lo[2] = 0x2cu;
+        im_state.agent_x_msb = 0u;
+        im_state.agent_y[0] = 0x3cu;
+        im_state.agent_y[1] = 0x30u;
+        im_state.agent_y[2] = 0x45u;
+        im_agent_sync_sprites();
+        im_state.agent_pose = 0x0eu;
+        im_state.frame = 1u; /* next frame is EVEN -> im_room_step runs */
+        im_step_frame(IM_JOY_UP, 0u, 0x10u);
+        assert(im_state.search_popup == 1u && im_state.agent_pose == 0x0fu);
+        for (f = 0; f < 130 && im_state.search_popup == 1u; ++f) {
+            im_step_frame(IM_JOY_UP, 0u, (uint8_t)(0x11u + f));
+        }
+        assert(im_state.search_popup == 2u); /* result shown while Up held */
+        im_step_frame(0u, 0u, 0x99u);        /* release Up -> closes & erases */
+        assert(im_state.search_popup == 0u && im_state.agent_pose == 0x0eu);
+
+        /* Simon-Says Keyboard Room ($11): activate with Up, play demo, solve round */
+        im_build_room(0x11u, 0u);
+        im_room_curtain_finish();
+        im_state.agent_x_lo[0] = 0xa8u;
+        im_state.agent_x_lo[1] = 0xa8u;
+        im_state.agent_x_lo[2] = 0xa8u;
+        im_state.agent_x_msb = 0u;
+        im_agent_sync_sprites();
+        im_state.agent_pose = 0x0eu;
+        im_state.frame = 1u;
+        prev_codes = im_state.codes_found;
+        im_step_frame(IM_JOY_UP, 0u, 0x20u);
+        assert(im_state.simon_req == 1u);
+        /* Demo plays 3 notes (3 * 33 frames) with SID chime, then enters cursor mode */
+        {
+            int heard_chime = 0;
+            for (f = 0; f < 150 && im_state.simon_state != 2u; ++f) {
+                im_step_frame(0u, 0u, (uint8_t)(0x21u + f));
+                if (im_state.simon_freq != 0u) {
+                    im_hw_stage_audio();
+                    c64_sid_render(&ab_sid, ab_sid_regs, pcm, 800);
+                    if (calc_rms(pcm, 800) > 100.0) heard_chime = 1;
+                }
+            }
+            assert(im_state.simon_state == 2u && heard_chime == 1);
+        }
+        /* Find the 3 active cells sorted by ascending pitch and click each with Fire */
+        {
+            uint8_t cells[16], pitches[16], cnt = 0u, a, b;
+            for (a = 0u; a < 32u; ++a) {
+                if (im_pair_used[64u + a] != 0xffu) {
+                    cells[cnt] = a;
+                    pitches[cnt] = im_pair_used[64u + a];
+                    ++cnt;
+                }
+            }
+            assert(cnt == 3u);
+            for (a = 0u; a < cnt; ++a) {
+                for (b = (uint8_t)(a + 1u); b < cnt; ++b) {
+                    if (pitches[b] < pitches[a]) {
+                        uint8_t t = pitches[a]; pitches[a] = pitches[b]; pitches[b] = t;
+                        t = cells[a]; cells[a] = cells[b]; cells[b] = t;
+                    }
+                }
+            }
+            for (a = 0u; a < cnt; ++a) {
+                uint16_t cx = (uint16_t)((((uint16_t)(cells[a] & 7u) << 4) + 0x25u) << 1);
+                uint8_t cy = (uint8_t)((uint8_t)((cells[a] >> 3) * 24u) + 0x5cu);
+                im_spr_set_x(4u, cx);
+                im_sprites.y[4] = cy;
+                im_step_frame(0u, 0u, 0x50u); /* release fire */
+                im_step_frame(IM_JOY_FIRE, 0u, 0x51u); /* click cell */
+                assert(im_state.simon_state == 3u);
+                for (f = 0; f < 40 && im_state.simon_state == 3u; ++f) {
+                    im_step_frame(0u, 0u, (uint8_t)(0x52u + f));
+                }
+            }
+            assert(im_state.simon_state == 4u && im_state.codes_found == (uint8_t)(prev_codes + 1u));
+            for (f = 0; f < 120 && im_state.simon_state != 0u; ++f) {
+                im_step_frame(0u, 0u, (uint8_t)(0x80u + f));
+            }
+            assert(im_state.simon_state == 0u && im_state.cursor_col_init == 3u);
+        }
+        printf("Scene 8 (Search popup + Simon-Says keyboard): verified end-to-end!\n");
+    }
+
     /* 6. Verify ESS speech phrases 2, 3, 1, 7 synthesize to audible PCM */
     {
         static const uint8_t phrases[4] = { 2u, 3u, 1u, 7u };

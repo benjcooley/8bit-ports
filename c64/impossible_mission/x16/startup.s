@@ -20,6 +20,8 @@
 .import x16_audio_init, x16_audio_update, x16_audio_silence
 .import __BSS_RUN__, __BSS_SIZE__
 .import __HIRAM_BSS_RUN__, __HIRAM_BSS_SIZE__
+.import __GOLDEN_BSS_RUN__, __GOLDEN_BSS_SIZE__
+.import __BANK5_BSS_RUN__, __BANK5_BSS_SIZE__
 .export x16_entry, x16_loop, x16_irq
 .export x16_status, x16_frame_count, x16_pending_ticks
 
@@ -81,6 +83,7 @@ x16_entry:
     load_bank name_bank2,  11, 2
     load_bank name_bank3,  11, 3
     load_bank name_bank4,  11, 4
+    load_bank name_bank5,  11, 5
 
     sei
     lda #1
@@ -136,6 +139,60 @@ x16_entry:
     sta (s_ptr),y
     bne @hbss_tail
 @hbss_done:
+    ; Zero GOLDEN_BSS ($0400..$06FF)
+    lda #<__GOLDEN_BSS_RUN__
+    sta s_ptr
+    lda #>__GOLDEN_BSS_RUN__
+    sta s_ptr+1
+    ldy #0
+    ldx #>__GOLDEN_BSS_SIZE__
+    lda #0
+    cpx #0
+    beq @gbss_rem
+@gbss_page:
+    sta (s_ptr),y
+    iny
+    bne @gbss_page
+    inc s_ptr+1
+    dex
+    bne @gbss_page
+@gbss_rem:
+    ldy #<__GOLDEN_BSS_SIZE__
+    beq @gbss_done
+@gbss_tail:
+    dey
+    sta (s_ptr),y
+    bne @gbss_tail
+@gbss_done:
+    ; Zero BANK5_BSS in Bank 5, then restore Bank 1
+    lda #5
+    sta RAM_BANK
+    lda #<__BANK5_BSS_RUN__
+    sta s_ptr
+    lda #>__BANK5_BSS_RUN__
+    sta s_ptr+1
+    ldy #0
+    ldx #>__BANK5_BSS_SIZE__
+    lda #0
+    cpx #0
+    beq @b5_rem
+@b5_page:
+    sta (s_ptr),y
+    iny
+    bne @b5_page
+    inc s_ptr+1
+    dex
+    bne @b5_page
+@b5_rem:
+    ldy #<__BANK5_BSS_SIZE__
+    beq @b5_done
+@b5_tail:
+    dey
+    sta (s_ptr),y
+    bne @b5_tail
+@b5_done:
+    lda #1
+    sta RAM_BANK
 
     lda #2
     sta x16_status
@@ -382,3 +439,4 @@ name_rodata: .byte "IMRODATA.BIN"
 name_bank2:  .byte "IMBANK2.BIN"
 name_bank3:  .byte "IMBANK3.BIN"
 name_bank4:  .byte "IMBANK4.BIN"
+name_bank5:  .byte "IMBANK5.BIN"

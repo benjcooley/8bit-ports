@@ -91,13 +91,13 @@ c64_entry:
     lda CIA2_ICR
 
     ; Bank out BASIC, KERNAL, and I/O ($01 = $34) to copy 15,360 B ($3C pages)
-    ; of VIC Bank 3 assets top-down from $9600..$D1FF -> $C400..$FFFF.
+    ; of VIC Bank 3 assets top-down from $AD00..$E8FF -> $C400..$FFFF.
     lda #$34
     sta CPU_PORT
 
     lda #$00
     sta c_src
-    lda #$D1
+    lda #$E8
     sta c_src+1
     lda #$00
     sta c_dst
@@ -292,32 +292,9 @@ c64_playfield:
     rts
 
 ; =========================================================================
-; c64_present: flush im_screen -> $C000, im_color -> $D800, sprites -> VIC-II
+; c64_present: sync sprites & minimap (im_screen=$C000 & im_color=$D800 direct!)
 ; =========================================================================
 c64_present:
-    ; Copy 1000 bytes (4 x 250) of im_screen -> $C000 and im_color -> $D800
-    ldx #250
-@cp1:
-    dex
-    lda im_screen,x
-    sta C64_SCREEN,x
-    lda im_color,x
-    sta COLOR_RAM,x
-    lda im_screen+250,x
-    sta C64_SCREEN+250,x
-    lda im_color+250,x
-    sta COLOR_RAM+250,x
-    lda im_screen+500,x
-    sta C64_SCREEN+500,x
-    lda im_color+500,x
-    sta COLOR_RAM+500,x
-    lda im_screen+750,x
-    sta C64_SCREEN+750,x
-    lda im_color+750,x
-    sta COLOR_RAM+750,x
-    cpx #$00
-    bne @cp1
-
     ; The sprite colors apply to both regions.
     lda IM_SPR_SHARED_COL
     sta VIC_SMC1

@@ -170,12 +170,21 @@ typedef struct {
     uint8_t codes_found;    /* $D7: collected snooze/lift codes count */
     uint8_t search_idx;     /* Active im_room_furn index ($FF if not searching) */
     uint8_t search_heap_off;/* Offset in room furn list for erasing searched item */
+    uint8_t search_popup;   /* 0=none, 1=SEARCHING bar, 2=result shown (hold Up) */
+    uint16_t search_box_off;/* Top-left 40-col screen offset of 8x4 search popup */
     uint8_t terminal_req;   /* Nonzero when room computer terminal triggered */
     uint8_t term_ui_open;   /* Nonzero while CRT security terminal UI is active */
     uint8_t term_cursor;    /* $8A: active terminal menu option (0=lifts, 1=snooze, 2=logoff) */
     uint8_t term_msg_timer; /* Countdown frames for PASSWORD ACCEPTED/REQUIRED banner */
     uint8_t term_joy_lock;  /* $83: terminal up/down edge debounce */
     uint8_t simon_req;      /* Nonzero when Simon-Says terminal triggered */
+    uint8_t simon_state;    /* 0=off, 1=demo, 2=cursor, 3=play note, 4=win flash */
+    uint8_t simon_level;    /* $74: active round note count minus 1 (2..13) */
+    uint8_t simon_step_idx; /* Demo note index or win flash countdown */
+    uint8_t simon_timer;    /* Frame timer for 32f note playback / 3f win flash */
+    uint8_t simon_match;    /* $77: player ascending match counter ($FF=none) */
+    uint8_t simon_prev_note;/* $78: previous clicked pitch in ascending run */
+    uint16_t simon_freq;    /* Active Simon-Says SID Voice 2 base frequency */
     uint8_t control_req;    /* Nonzero when Elvin control-room door triggered */
     uint8_t speech_req;     /* Pending ESS request, 0 = none, otherwise phrase + 1 */
     uint8_t footstep_sfx;   /* Logical footstep/jump SFX gate */
@@ -265,6 +274,84 @@ static CC8B_BSS uint8_t im_pocket_screen[400];         /* $3313..$34A2 (mutable 
 static CC8B_BSS uint8_t im_term_color_bak[IM_SCREEN_BYTES / 2u]; /* Nibble-packed room color backup */
 static CC8B_BSS im_sprites_t im_term_spr_bak;          /* Saved room sprites during terminal */
 static CC8B_BSS uint8_t im_term_pal_bak[6];            /* Saved bg/bg1/bg2/smc1/smc2/charset */
+
+/* $99F1..$9A50: Three 8x4 search popup tile templates (item / NOTHING / SEARCHING). */
+static const uint8_t im_search_box_tpl[96] = {
+    0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x05u, 0x04u, 0x03u,
+    0x02u, 0x01u, 0x00u, 0x52u, 0x52u, 0x0bu, 0x0au, 0x09u, 0x08u, 0x07u, 0x06u, 0x52u,
+    0x52u, 0x11u, 0x10u, 0x0fu, 0x0eu, 0x0du, 0x0cu, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u,
+    0x52u, 0x52u, 0x52u, 0x52u, 0x06u, 0x05u, 0x04u, 0x03u, 0x02u, 0x01u, 0x00u, 0x52u,
+    0x0cu, 0x0bu, 0x0au, 0x09u, 0x08u, 0x07u, 0x52u, 0x52u, 0x52u, 0x11u, 0x10u, 0x0fu,
+    0x0eu, 0x0du, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u,
+    0x07u, 0x06u, 0x05u, 0x04u, 0x03u, 0x02u, 0x01u, 0x00u, 0x0fu, 0x0eu, 0x0du, 0x0cu,
+    0x0bu, 0x0au, 0x09u, 0x08u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u, 0x52u,
+};
+
+/* $9A51..$9A93: "SEARCHING" header bitmap (64B) + "g" descender tail (3B). */
+static const uint8_t im_search_hdr_tiles[67] = {
+    0xc3u, 0x9fu, 0x9fu, 0xc7u, 0xf3u, 0xf3u, 0xf3u, 0x87u, 0xffu, 0xffu, 0xffu, 0x87u,
+    0x33u, 0x03u, 0x3fu, 0x87u, 0xffu, 0xffu, 0xffu, 0x87u, 0xf3u, 0x83u, 0x33u, 0x83u,
+    0xffu, 0xffu, 0xffu, 0x27u, 0x1eu, 0x3eu, 0x3eu, 0x3fu, 0xf9u, 0xf9u, 0xf9u, 0x18u,
+    0x79u, 0x79u, 0x79u, 0x19u, 0xffu, 0xf9u, 0xffu, 0x39u, 0x99u, 0x99u, 0x99u, 0x99u,
+    0xffu, 0xffu, 0xffu, 0x83u, 0x99u, 0x99u, 0x99u, 0x99u, 0xffu, 0xffu, 0xffu, 0xc1u,
+    0x99u, 0x99u, 0x99u, 0xc1u, 0xf9u, 0x99u, 0xc3u,
+};
+
+/* $9A94..$9B23: "NOTHING HERE" 18-tile popup bitmap (144 bytes). */
+static const uint8_t im_search_nothing_tiles[144] = {
+    0x3eu, 0x1eu, 0x0eu, 0x26u, 0x32u, 0x38u, 0x3cu, 0x3eu, 0x7fu, 0x7fu, 0x7fu, 0x70u,
+    0x66u, 0x66u, 0x66u, 0x70u, 0xffu, 0xf3u, 0xf3u, 0xe1u, 0x73u, 0x73u, 0x73u, 0xf9u,
+    0x9fu, 0x9fu, 0x9fu, 0x83u, 0x99u, 0x99u, 0x99u, 0x99u, 0xffu, 0x9fu, 0xffu, 0x98u,
+    0x99u, 0x99u, 0x99u, 0x99u, 0xffu, 0xffu, 0xffu, 0x3cu, 0x99u, 0x99u, 0x99u, 0x9cu,
+    0xffu, 0xffu, 0xffu, 0x1fu, 0x9fu, 0x9fu, 0x9fu, 0x1fu, 0xffu, 0xffu, 0xffu, 0xcfu,
+    0xcfu, 0xcfu, 0xc1u, 0xccu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xe1u, 0xccu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xc9u, 0xc7u, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xc3u, 0x99u, 0xffu, 0xf9u, 0xfcu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0x9fu, 0x9fu, 0x3fu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xccu, 0xccu, 0xccu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xc0u, 0xcfu, 0xe1u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xcfu, 0xcfu, 0xcfu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x81u, 0x9fu, 0xc3u, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x9fu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+};
+
+/* $31F3..$3282: Snooze-robot password icon (144 bytes, inverted on draw). */
+static const uint8_t im_search_snooze_tiles[144] = {
+    0x0cu, 0x0cu, 0x3fu, 0xffu, 0xffu, 0x3fu, 0x03u, 0x0fu, 0x00u, 0x00u, 0x0cu, 0x3cu,
+    0xfcu, 0x3cu, 0x0cu, 0xc0u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf8u, 0x3eu, 0x1fu, 0x1fu,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x3fu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0xfeu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xe0u, 0xf8u,
+    0x33u, 0xffu, 0xf3u, 0xfcu, 0xffu, 0xf0u, 0xf0u, 0xf0u, 0x30u, 0xfcu, 0x3cu, 0xfcu,
+    0xfcu, 0x3cu, 0x3cu, 0x3cu, 0x18u, 0x3fu, 0x3fu, 0x7eu, 0x7cu, 0x78u, 0x7fu, 0x7fu,
+    0x0fu, 0x9fu, 0x38u, 0x7fu, 0xffu, 0x0eu, 0xfcu, 0xf8u, 0xffu, 0xffu, 0x0fu, 0x9fu,
+    0x3fu, 0x78u, 0xffu, 0x0fu, 0xfcu, 0xfeu, 0xfeu, 0xffu, 0xffu, 0x0fu, 0x9fu, 0x3fu,
+    0xffu, 0x33u, 0x0fu, 0x0fu, 0x03u, 0x00u, 0x00u, 0x00u, 0xfcu, 0x30u, 0xc0u, 0xc0u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x3fu, 0x3fu, 0x1fu, 0x0fu, 0x03u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x3fu, 0x00u, 0x00u, 0xfeu, 0xfcu, 0xf8u, 0xffu,
+    0xffu, 0xfeu, 0x00u, 0x00u, 0x7eu, 0xfeu, 0x0cu, 0xf8u, 0xe0u, 0x00u, 0x00u, 0x00u,
+};
+
+/* $3283..$3312: Lift-reset password icon (144 bytes, inverted on draw). */
+static const uint8_t im_search_lift_tiles[144] = {
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x07u, 0x07u, 0x07u, 0x07u, 0x7fu, 0x3fu, 0x1fu, 0x0fu,
+    0xe0u, 0xe0u, 0xe0u, 0xe0u, 0xfeu, 0xfcu, 0xf8u, 0xf0u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x3fu, 0x30u, 0x30u, 0x07u, 0x03u, 0x01u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u,
+    0xe0u, 0xc0u, 0x80u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0xfcu, 0x0cu, 0x0cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x30u, 0x3fu, 0x33u, 0x30u,
+    0x30u, 0x3cu, 0x3fu, 0x00u, 0x00u, 0xc0u, 0xf0u, 0xfcu, 0x3fu, 0x0fu, 0xffu, 0x00u,
+    0x00u, 0xfcu, 0x3fu, 0x0fu, 0x03u, 0xc0u, 0xffu, 0x00u, 0x0cu, 0x0cu, 0x0cu, 0xccu,
+    0xfcu, 0xfcu, 0xfcu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+};
+
+/* $A9F8..$AA0F: Simon-Says musical scale frequencies and rainbow flash colors. */
+static const uint16_t im_simon_scale[8] = {
+    0x430fu, 0x4b45u, 0x547du, 0x5983u, 0x6479u, 0x70c7u, 0x7e97u, 0x861eu
+};
+static const uint8_t im_simon_note_col[8] = {
+    0x02u, 0x08u, 0x07u, 0x0du, 0x0eu, 0x06u, 0x04u, 0x02u
+};
 
 /* $208E..$20D5: Eight 9-letter passwords in game charset ($66='A'..$7F='Z'):
  * SWORDFISH, ASPARAGUS, ARTICHOKE, CROCODILE,
@@ -2662,6 +2749,11 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
     im_state.jump_state = 0x00u;
     im_state.footstep_sfx = 0u;
     im_state.lift_anim_dir = 0u;
+    im_state.search_idx = 0xffu;
+    im_state.search_popup = 0u;
+    im_state.simon_req = 0u;
+    im_state.simon_state = 0u;
+    im_state.simon_freq = 0u;
     for (r = 0u; r < IM_SPRITE_COUNT; ++r) {
         im_sprites.y[r] = 0u;
     }
@@ -2943,6 +3035,11 @@ void im_return_to_elevator(uint8_t raster)
     im_state.robot_turn_sfx = 0u;
     im_state.footstep_sfx = 0u;
     im_state.lift_anim_dir = 0u;
+    im_state.search_idx = 0xffu;
+    im_state.search_popup = 0u;
+    im_state.simon_req = 0u;
+    im_state.simon_state = 0u;
+    im_state.simon_freq = 0u;
 }
 
 /* $85B3..$85C7: Ramp logical elevator motor pitch parameters ($25, $26). */
@@ -3786,6 +3883,10 @@ void im_agent_respawn(void)
     im_state.fall_timer = 0u;
     im_state.fall_wall_hit = 0u;
     im_state.search_idx = 0xffu;
+    im_state.search_popup = 0u;
+    im_state.simon_req = 0u;
+    im_state.simon_state = 0u;
+    im_state.simon_freq = 0u;
     im_sprite_defaults();
     im_agent_sync_sprites();
     im_state.timeout = 0u;
@@ -4018,16 +4119,380 @@ uint8_t im_lift_step(uint8_t joy_mask)
     return 0u;
 }
 
-/* $9296 + $97F1..$99EE: Furniture search probe and frame-by-frame progress.
- * Returns 1 while actively searching or when a search finishes. */
+void im_compose_puzzle_piece(uint8_t piece_id, uint8_t *out);
+
+/* $9BBB..$9C39: Save (restore=0) or restore (restore=1) the 8x4 tiles & colors
+ * behind the search popup using im_pair_used[0..63] ($C100..$C13F). */
+static void im_search_box_io(uint8_t restore)
+{
+    uint16_t off;
+    uint8_t *sp;
+    uint8_t *cp;
+    uint8_t *bs = im_pair_used;
+    uint8_t *bc = im_pair_used + 32u;
+    uint8_t r;
+
+    if (restore == 0u) {
+        uint8_t col = (uint8_t)(im_agent_left() >> 3);
+        uint8_t by = im_agent_bottom();
+        uint8_t row = (by >= 0x60u) ? (uint8_t)((uint8_t)(by - 0x60u) >> 3) : 0u;
+        if (col >= 31u) col = (uint8_t)(col - 13u);
+        col = (uint8_t)(col + 1u);
+        if (row > 21u) row = 21u;
+        im_state.search_box_off = im_rowcol_off(row, col);
+    }
+    off = im_state.search_box_off;
+    sp = im_screen + off;
+    cp = im_color + off;
+    for (r = 0u; r < 4u; ++r) {
+        uint8_t c;
+        for (c = 0u; c < 8u; ++c) {
+            if (restore != 0u) {
+                sp[c] = *bs++;
+                cp[c] = *bc++;
+            } else {
+                *bs++ = sp[c];
+                *bc++ = cp[c];
+            }
+        }
+        sp += IM_SCREEN_STRIDE;
+        cp += IM_SCREEN_STRIDE;
+    }
+}
+
+/* $9B96..$9BBA: Stamp 8x4 search popup template (0=item, 32=NOTHING, 64=SEARCHING). */
+static void im_search_draw_box(uint8_t tpl_off)
+{
+    uint16_t off = im_state.search_box_off;
+    uint8_t *sp = im_screen + off;
+    uint8_t *cp = im_color + off;
+    const uint8_t *t = im_search_box_tpl + tpl_off;
+    uint8_t r;
+    for (r = 0u; r < 4u; ++r) {
+        uint8_t c = 8u;
+        while (c > 0u) {
+            --c;
+            sp[c] = *t++;
+            cp[c] = 0x01u;
+        }
+        sp += IM_SCREEN_STRIDE;
+        cp += IM_SCREEN_STRIDE;
+    }
+}
+
+/* Copy 144 bytes into im_simon_buf with optional XOR inversion (0 or $FF). */
+static void im_load_simon144(const uint8_t *src, uint8_t xmask)
+{
+    uint8_t i;
+    for (i = 0u; i < 144u; ++i) {
+        im_simon_buf[i] = (uint8_t)(src[i] ^ xmask);
+    }
+}
+
+/* $9869..$98EE: Render shrinking black progress bar for remaining ticks rem (0..255). */
+static void im_search_draw_bar(uint8_t rem)
+{
+    static const uint8_t bar_mask[4] = { 0xffu, 0x3fu, 0x0fu, 0x03u };
+    uint8_t units = (uint8_t)(rem >> 3);
+    uint8_t full = (uint8_t)(units >> 2);
+    uint8_t part = (uint8_t)(units & 0x03u);
+    uint8_t *p = im_simon_buf + 0x45u;
+    uint8_t t;
+    for (t = 0u; t < 8u; ++t) {
+        uint8_t v = (t < full) ? 0x00u : (t == full) ? bar_mask[part] : 0xffu;
+        p[0] = v;
+        p[1] = v;
+        p[2] = v;
+        p += 8u;
+    }
+}
+
+/* Close any open search popup, restore tiles/pose, and erase furniture if completed. */
+static void im_search_close(void)
+{
+    if (im_state.search_popup != 0u) {
+        im_search_box_io(1u);
+        if (im_state.search_popup == 2u && im_state.search_idx != 0xffu) {
+            uint8_t idx = im_state.search_idx;
+            uint8_t *hp = im_room_heap + im_state.furn_desc_off;
+            uint8_t seen = 0u;
+            im_room_furn[idx + 5u] = 0xf0u;
+            while ((*hp & 0x80u) == 0u) {
+                uint8_t fid = hp[2];
+                if (fid != 0x18u && fid != 0x19u) {
+                    if (seen == idx) {
+                        hp[3] = 0xf0u;
+                        (void)im_stamp_furniture(im_screen, hp[0], hp[1], fid, 1u, 0u);
+                        break;
+                    }
+                    seen = (uint8_t)(seen + 6u);
+                }
+                hp += 4u;
+            }
+        }
+        im_state.search_popup = 0u;
+    }
+    if (im_state.agent_pose == 0x0fu) {
+        im_state.agent_pose = 0x0eu;
+        im_agent_sync_sprites();
+    }
+    im_state.search_idx = 0xffu;
+}
+
+/* $A73D..$A770: Blinking multicolor lights in Simon-Says keyboard rooms ($11/$1B). */
+static void im_simon_ambient_tick(uint8_t raster)
+{
+    uint8_t f = (uint8_t)(im_state.frame & 0x0fu);
+    if (f == 0u) {
+        im_state.spr_shared_col = (uint8_t)(im_prng(raster) & 0x0fu);
+        im_state.spr_mc2_color = (uint8_t)(im_prng(raster) & 0x0fu);
+        im_color[0x0381u] = (uint8_t)((im_prng(raster) & 0x07u) | 0x08u);
+        im_color[0x0385u] = (uint8_t)((im_prng(raster) & 0x07u) | 0x08u);
+    } else if (f == 8u) {
+        im_color[0x0382u] = (uint8_t)((im_prng(raster) & 0x07u) | 0x08u);
+        im_color[0x0386u] = (uint8_t)((im_prng(raster) & 0x07u) | 0x08u);
+    }
+}
+
+/* $AA10..$AA3F: Fill the 8x4 Simon-Says checkerboard with alternating 0/1 colors. */
+static void im_simon_fill_board(uint8_t c0)
+{
+    uint8_t *cp = im_color + 0x00a4u;
+    uint8_t br;
+    for (br = 0u; br < 4u; ++br) {
+        uint8_t sub;
+        for (sub = 0u; sub < 3u; ++sub) {
+            uint8_t col = c0;
+            uint8_t i;
+            for (i = 0u; i < 32u; ++i) {
+                cp[i] = col;
+                if ((i & 3u) == 3u) col ^= 0x01u;
+            }
+            cp += IM_SCREEN_STRIDE;
+        }
+        c0 ^= 0x01u;
+    }
+}
+
+/* $A8DE..$A920: Highlight active Simon-Says cell (0..31) in light green ($0D). */
+static void im_simon_light_cell(uint8_t cell)
+{
+    uint8_t row = (uint8_t)(cell >> 3);
+    uint8_t *cp = im_color + 0x00a4u + (uint16_t)((cell & 0x07u) << 2);
+    uint8_t r;
+    while (row > 0u) {
+        cp += 120u;
+        --row;
+    }
+    for (r = 0u; r < 3u; ++r) {
+        cp[0] = 0x0du;
+        cp[1] = 0x0du;
+        cp[2] = 0x0du;
+        cp[3] = 0x0du;
+        cp += IM_SCREEN_STRIDE;
+    }
+}
+
+/* $A950..$A9F7: Flash sprite 0 over cell (0..31) and start 32-frame 3-voice chime. */
+static void im_simon_start_note(uint8_t cell, uint8_t pitch)
+{
+    uint16_t sx = (uint16_t)(((uint16_t)(cell & 0x07u) << 5) + 0x003cu);
+    uint8_t sy = (uint8_t)((uint8_t)((cell >> 3) * 24u) + 0x53u);
+    uint16_t freq = im_simon_scale[pitch & 0x07u];
+    if ((pitch & 0x08u) == 0u) {
+        freq >>= 1;
+    }
+    im_spr_set_x(0u, sx);
+    im_sprites.y[0] = sy;
+    im_sprites.color[0] = im_simon_note_col[pitch & 0x07u];
+    im_sprites.enabled |= 0x01u;
+    im_state.simon_freq = freq;
+    im_state.simon_timer = 32u;
+}
+
+/* $3E08..$3E59: Move Simon-Says hand cursor (sprite 4) inside board bounds. */
+static void im_simon_move_cursor(uint8_t joy_mask)
+{
+    uint16_t hx = (uint16_t)(im_spr_get_x(4u) >> 1);
+    uint8_t y = im_sprites.y[4];
+    if ((joy_mask & IM_JOY_UP) != 0u && y > 0x53u) --y;
+    if ((joy_mask & IM_JOY_DOWN) != 0u && y < 0xb6u) ++y;
+    if ((joy_mask & IM_JOY_LEFT) != 0u && hx > 0x1du) --hx;
+    if ((joy_mask & IM_JOY_RIGHT) != 0u && hx < 0x9au) ++hx;
+    im_spr_set_x(4u, (uint16_t)(hx << 1));
+    im_sprites.y[4] = y;
+}
+
+/* $A771..$A7D1: Start interactive Simon-Says keyboard puzzle (reuses im_pair_used[64..111]). */
+static void im_simon_open(uint8_t raster)
+{
+    uint8_t i;
+    im_state.agent_pose = 0x0fu;
+    im_agent_sync_sprites();
+    im_state.simon_level = (im_state.room_mode == 0x11u) ? im_state.cursor_col_init : im_state.cursor_row_init;
+    for (i = 0u; i < 8u; ++i) {
+        im_pair_used[96u + i] = i;
+        im_pair_used[104u + i] = (uint8_t)(i + 9u);
+    }
+    for (i = 0u; i < 32u; ++i) {
+        uint8_t pick;
+        uint8_t tmp;
+        do {
+            pick = (uint8_t)(im_prng(raster) & 0x0fu);
+        } while (pick == 15u);
+        tmp = im_pair_used[96u + pick];
+        im_pair_used[96u + pick] = im_pair_used[96u];
+        im_pair_used[96u] = tmp;
+    }
+    for (i = 0u; i < 32u; ++i) {
+        im_pair_used[64u + i] = 0xffu;
+    }
+    im_simon_fill_board(1u);
+    im_state.simon_state = 1u;
+    im_state.simon_step_idx = im_state.simon_level;
+    im_state.simon_timer = 0u;
+    im_state.simon_match = 0xffu;
+    im_state.simon_prev_note = 0u;
+    im_state.simon_freq = 0u;
+    im_state.fire_held = 1u;
+}
+
+static void im_simon_close(void)
+{
+    im_sprites.enabled &= 0xeeu; /* hide cursor (4) & flash square (0) */
+    im_state.simon_state = 0u;
+    im_state.simon_req = 0u;
+    im_state.simon_freq = 0u;
+    im_state.agent_pose = 0x0eu;
+    im_agent_sync_sprites();
+}
+
+/* $A771..$AA3F: Per-frame (60 Hz) interactive Simon-Says keyboard step. */
+static void im_simon_step(uint8_t joy_mask, uint8_t raster)
+{
+    if (im_state.simon_state == 0u) {
+        im_simon_open(raster);
+    }
+    if (im_state.simon_state == 1u) {
+        if (im_state.simon_timer == 0u) {
+            uint8_t cell;
+            uint8_t pitch = im_pair_used[96u + im_state.simon_step_idx];
+            do {
+                cell = (uint8_t)(im_prng(raster) & 0x1fu);
+            } while (im_pair_used[64u + cell] != 0xffu);
+            im_pair_used[64u + cell] = pitch;
+            im_simon_light_cell(cell);
+            im_simon_start_note(cell, pitch);
+        } else {
+            im_state.simon_timer = (uint8_t)(im_state.simon_timer - 1u);
+            if (im_state.simon_timer == 1u) {
+                im_state.simon_freq = 0u;
+            } else if (im_state.simon_timer == 0u) {
+                im_sprites.enabled &= 0xfeu;
+                if (im_state.simon_step_idx > 0u) {
+                    im_state.simon_step_idx = (uint8_t)(im_state.simon_step_idx - 1u);
+                } else {
+                    im_spr_set_x(4u, 0x009eu);
+                    im_sprites.y[4] = 0x6du;
+                    im_sprites.enabled = (uint8_t)((im_sprites.enabled & 0xfeu) | 0x10u);
+                    im_state.simon_match = 0xffu;
+                    im_state.simon_state = 2u;
+                }
+            }
+        }
+    } else if (im_state.simon_state == 2u) {
+        im_simon_move_cursor(joy_mask);
+        if ((joy_mask & IM_JOY_FIRE) == 0u) {
+            im_state.fire_held = 0u;
+        } else if (im_state.fire_held == 0u) {
+            uint8_t cx = (uint8_t)(((uint8_t)((im_spr_get_x(4u) >> 1) + 1u - 0x1du)) >> 4);
+            uint8_t cy = (uint8_t)((uint8_t)(im_sprites.y[4] + 1u) - 0x53u);
+            uint8_t row;
+            im_state.fire_held = 1u;
+            if (cy >= 0x5eu) {
+                /* Clicked bottom bar -> exit keyboard */
+                im_simon_fill_board(1u);
+                im_simon_close();
+                return;
+            }
+            row = (cy < 0x16u) ? 0u : (cy < 0x2eu) ? 1u : (cy < 0x46u) ? 2u : 3u;
+            if (cx < 8u) {
+                uint8_t cell = (uint8_t)((uint8_t)(row << 3) + cx);
+                uint8_t pitch = im_pair_used[64u + cell];
+                if (pitch != 0xffu) {
+                    im_simon_start_note(cell, pitch);
+                    im_state.simon_match = (uint8_t)(im_state.simon_match + 1u);
+                    if (im_state.simon_match == 0u || pitch > im_state.simon_prev_note) {
+                        im_state.simon_prev_note = pitch;
+                    } else {
+                        im_state.simon_match = 0u;
+                        im_state.simon_prev_note = pitch;
+                    }
+                    im_state.simon_state = 3u;
+                }
+            }
+        }
+    } else if (im_state.simon_state == 3u) {
+        im_simon_move_cursor(joy_mask);
+        if (im_state.simon_timer > 0u) {
+            im_state.simon_timer = (uint8_t)(im_state.simon_timer - 1u);
+            if (im_state.simon_timer == 1u) {
+                im_state.simon_freq = 0u;
+            }
+        }
+        if (im_state.simon_timer == 0u) {
+            im_sprites.enabled &= 0xfeu;
+            if (im_state.simon_match == im_state.simon_level) {
+                /* Round solved! Award alternating Snooze / Lift code ($A86C..$A880). */
+                uint16_t slot = ((im_state.simon_level & 1u) == 0u) ? 0x0126u : 0x0133u;
+                im_state.codes_found = (uint8_t)(im_state.codes_found + 1u);
+                if (im_pocket_screen[slot] < 0x89u) {
+                    im_pocket_screen[slot] = (uint8_t)(im_pocket_screen[slot] + 1u);
+                }
+                im_state.simon_step_idx = 24u;
+                im_state.simon_timer = 0u;
+                im_state.simon_state = 4u;
+            } else {
+                im_state.simon_state = 2u;
+            }
+        }
+    } else if (im_state.simon_state == 4u) {
+        if (im_state.simon_timer > 0u) {
+            im_state.simon_timer = (uint8_t)(im_state.simon_timer - 1u);
+        } else if (im_state.simon_step_idx > 0u) {
+            im_state.simon_step_idx = (uint8_t)(im_state.simon_step_idx - 1u);
+            im_simon_fill_board((uint8_t)(im_state.simon_step_idx & 1u));
+            im_state.simon_timer = 3u;
+        } else {
+            if (im_state.simon_level < 13u) {
+                im_state.simon_level = (uint8_t)(im_state.simon_level + 1u);
+            }
+            if (im_state.room_mode == 0x11u) {
+                im_state.cursor_col_init = im_state.simon_level;
+            } else {
+                im_state.cursor_row_init = im_state.simon_level;
+            }
+            im_simon_fill_board(1u);
+            im_simon_close();
+        }
+    }
+}
+
+/* $9296 + $97F1..$9C39: Furniture search probe, live SEARCHING popup bar,
+ * and found-item / NOTHING HERE reveal. Runs at 60 Hz once active. */
 uint8_t im_search_step(uint8_t joy_mask)
 {
     uint8_t idx;
     uint8_t *fp;
+    uint8_t i;
 
     if ((joy_mask & IM_JOY_UP) == 0u) {
-        im_state.search_idx = 0xffu;
+        im_search_close();
         return 0u;
+    }
+
+    if (im_state.search_popup == 2u) {
+        return 1u; /* Keep showing found item / NOTHING HERE while Up is held */
     }
 
     if (im_state.search_idx == 0xffu) {
@@ -4043,7 +4508,7 @@ uint8_t im_search_step(uint8_t joy_mask)
             return 0u;
         }
         fp = im_room_furn;
-        while (fp[0] != 0xffu) {
+        while (fi < im_state.room_furn_len) {
             uint16_t bl = (uint16_t)(fp[0] | ((uint16_t)fp[1] << 8));
             uint16_t br = (uint16_t)(fp[2] | ((uint16_t)fp[3] << 8));
             if (off >= bl && off <= br) {
@@ -4054,8 +4519,30 @@ uint8_t im_search_step(uint8_t joy_mask)
                 if (fp[5] == 0xf0u) {
                     return 0u; /* already searched */
                 }
+                if (fp[5] == 0xfbu) {
+                    im_state.simon_req = 1u;
+                    return 1u;
+                }
+                if (fp[5] == 0xfeu) {
+                    im_state.control_req = 1u;
+                    return 1u;
+                }
                 im_state.search_idx = fi;
                 im_state.search_heap_off = heap_i;
+                /* Turn agent away from camera & open SEARCHING popup ($9832..$98A0) */
+                im_state.agent_pose = 0x0fu;
+                im_agent_sync_sprites();
+                im_search_box_io(0u);
+                for (i = 0u; i < 64u; ++i) {
+                    im_simon_buf[i] = im_search_hdr_tiles[i];
+                    im_simon_buf[64u + i] = 0xffu;
+                }
+                im_simon_buf[0x78u] = im_search_hdr_tiles[64u];
+                im_simon_buf[0x79u] = im_search_hdr_tiles[65u];
+                im_simon_buf[0x7au] = im_search_hdr_tiles[66u];
+                im_search_draw_bar(fp[4]);
+                im_search_draw_box(64u);
+                im_state.search_popup = 1u;
                 break;
             }
             fp += 6u;
@@ -4072,52 +4559,30 @@ uint8_t im_search_step(uint8_t joy_mask)
     if (fp[4] > 0u) {
         fp[4] = (uint8_t)(fp[4] - 1u);
         if (fp[4] > 0u) {
+            if ((fp[4] & 0x07u) == 0u) {
+                im_search_draw_bar(fp[4]);
+            }
             return 1u;
         }
     }
 
-    /* Search completed ($98F1..$99EE)! */
+    /* Search completed ($98F1..$99EE)! Display item / NOTHING HERE while Up is held. */
     {
         uint8_t item = fp[5];
-        im_state.search_idx = 0xffu;
-        if (item == 0xfeu) {
-            im_state.control_req = 1u;
-            return 1u;
-        }
-        if (item == 0xfbu) {
-            im_state.simon_req = 1u;
-            return 1u;
-        }
-
-        /* Mark furniture searched ($F0) in room table and heap */
-        fp[5] = 0xf0u;
-        {
-            uint8_t *hp = im_room_heap + im_state.furn_desc_off;
-            uint8_t seen = 0u;
-            while ((*hp & 0x80u) == 0u) {
-                uint8_t fid = hp[2];
-                if (fid != 0x18u && fid != 0x19u) {
-                    if (seen == idx) {
-                        hp[3] = 0xf0u;
-                        (void)im_stamp_furniture(im_screen, hp[0], hp[1], fid, 1u, 0u);
-                        break;
-                    }
-                    seen = (uint8_t)(seen + 6u);
-                }
-                hp += 4u;
-            }
-        }
-
+        uint8_t tpl = 0u;
+        im_state.search_popup = 2u;
         if (item == IM_ITEM_SNOOZE) {
             im_state.codes_found = (uint8_t)(im_state.codes_found + 1u);
             if (im_pocket_screen[0x0126u] < 0x89u) {
                 im_pocket_screen[0x0126u] = (uint8_t)(im_pocket_screen[0x0126u] + 1u);
             }
+            im_load_simon144(im_search_snooze_tiles, 0xffu);
         } else if (item == IM_ITEM_LIFT) {
             im_state.codes_found = (uint8_t)(im_state.codes_found + 1u);
             if (im_pocket_screen[0x0133u] < 0x89u) {
                 im_pocket_screen[0x0133u] = (uint8_t)(im_pocket_screen[0x0133u] + 1u);
             }
+            im_load_simon144(im_search_lift_tiles, 0xffu);
         } else if (item < IM_PIECE_COUNT) {
             uint8_t n = 0u;
             im_state.pieces_found = (uint8_t)(im_state.pieces_found + 1u);
@@ -4127,7 +4592,13 @@ uint8_t im_search_step(uint8_t joy_mask)
             im_found_pieces[n] = item;
             im_found_colors[n] = im_state.bg_color;
             im_found_pieces[n + 1u] = 0xffu;
+            im_compose_puzzle_piece(item, im_simon_buf);
+            im_load_simon144(im_simon_buf, 0xffu);
+        } else {
+            im_load_simon144(im_search_nothing_tiles, 0x00u);
+            tpl = 32u;
         }
+        im_search_draw_box(tpl);
     }
     return 1u;
 }
@@ -4149,7 +4620,7 @@ void im_room_step(uint8_t joy_mask, uint8_t raster)
                 return;
             }
         } else {
-            im_state.search_idx = 0xffu;
+            im_search_close();
         }
 
         if ((joy_mask & IM_JOY_FIRE) != 0u) {
@@ -4525,6 +4996,11 @@ void im_orb_ai_tick(void)
     }
 }
 
+static uint16_t im_mul144(uint8_t idx)
+{
+    return (uint16_t)(((uint16_t)idx << 7) + ((uint16_t)idx << 4));
+}
+
 /* $9C3A..$9D08: Compose puzzle piece (0..35) from its punchcard + two cutout
  * masks, apply border ($B12D), and apply initial V/H orientation flips ($9C7D). */
 void im_compose_puzzle_piece(uint8_t piece_id, uint8_t *out)
@@ -4536,9 +5012,9 @@ void im_compose_puzzle_piece(uint8_t piece_id, uint8_t *out)
     uint8_t flags = im_pieces[off + 3u];
     uint8_t inv_b = ((flags & 0x01u) != 0u) ? 0xffu : 0x00u;
     uint8_t inv_a = ((flags & 0x02u) != 0u) ? 0xffu : 0x00u;
-    const uint8_t *card = &im_cards[(uint16_t)card_idx * IM_CARD_BYTES];
-    const uint8_t *ma = &im_cutout_masks[(uint16_t)mask_a_idx * IM_CARD_BYTES];
-    const uint8_t *mb = &im_cutout_masks[(uint16_t)mask_b_idx * IM_CARD_BYTES];
+    const uint8_t *card = im_cards + im_mul144(card_idx);
+    const uint8_t *ma = im_cutout_masks + im_mul144(mask_a_idx);
+    const uint8_t *mb = im_cutout_masks + im_mul144(mask_b_idx);
     uint8_t i;
 
     for (i = 0u; i < IM_CARD_BYTES; ++i) {
@@ -5159,8 +5635,16 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
             }
         }
     } else if (im_state.terminal_req == 0u) {
+        if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu) {
+            im_simon_ambient_tick(raster);
+        }
+        if (im_state.simon_req != 0u || im_state.simon_state != 0u) {
+            im_simon_step(joy_mask, raster);
+            return;
+        }
         if (im_state.timeout != 0u && im_state.timeout != 0xffu) {
             if (im_state.death_timer == 0u) {
+                im_search_close();
                 im_state.robot_plasma = 0u;
                 im_state.robot_turn_sfx = 0u;
                 im_state.footstep_sfx = 0u;
@@ -5207,8 +5691,13 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
         im_robot_ai_tick(raster);
         im_orb_ai_tick();
         im_check_room_collision(overlap_mask);
-        if (im_state.timeout == 0u && (im_state.frame & 1u) == 0u) {
-            im_room_step(joy_mask, raster);
+        if (im_state.timeout == 0u) {
+            if (im_state.search_popup != 0u) {
+                /* Active furniture search runs at 60 Hz ($98A3: jsr sub_7f6b). */
+                (void)im_search_step(joy_mask);
+            } else if ((im_state.frame & 1u) == 0u) {
+                im_room_step(joy_mask, raster);
+            }
         }
     } else {
         im_terminal_step(joy_mask);
@@ -5384,6 +5873,28 @@ void im_hw_stage_audio(void)
         return;
     }
     EB_HW_AUDIO_VOLUME(5u);
+    if (im_state.simon_freq != 0u) {
+        /* $A929..$A9F7: Simon-Says 3-octave shimmering pulse chime. */
+        uint16_t f = im_state.simon_freq;
+        uint16_t pw = (uint16_t)((uint16_t)((im_state.frame & 0x0fu) | 0x08u) << 8);
+        g0 = 1u;
+        g1 = 1u;
+        g2 = 1u;
+        EB_HW_VOICE_WRITE(2u, EB_WAVE_PULSE, f, 15u);
+        EB_HW_VOICE_PULSE(2u, pw);
+        EB_HW_VOICE_ENVELOPE(2u, 5u, 8u, 0u, 0u);
+        EB_HW_VOICE_WRITE(1u, EB_WAVE_PULSE, (uint16_t)(f >> 1), 15u);
+        EB_HW_VOICE_PULSE(1u, pw);
+        EB_HW_VOICE_ENVELOPE(1u, 5u, 10u, 0u, 0u);
+        EB_HW_VOICE_WRITE(0u, EB_WAVE_PULSE, (uint16_t)(f >> 2), 15u);
+        EB_HW_VOICE_PULSE(0u, pw);
+        EB_HW_VOICE_ENVELOPE(0u, 5u, 10u, 0u, 0u);
+        im_hw_emit_gate(0u, g0);
+        im_hw_emit_gate(1u, g1);
+        im_hw_emit_gate(2u, g2);
+        EB_HW_AUDIO_COMMIT();
+        return;
+    }
     if (im_state.elev_motor_on != 0u) {
         uint8_t jitter = (uint8_t)(im_state.lfsr_a >> 2);
         uint16_t lo = (im_state.lfsr_a & 1u) ? 0x0080u : 0x0000u;

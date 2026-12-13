@@ -74,6 +74,27 @@ def main() -> None:
         str(source_path), str(core_s),
     ])
     print(stats.strip())
+    # Map im_screen directly to VIC Bank 3 Screen RAM ($C000) and im_color
+    # directly to C64 hardware Color RAM ($D800), plus place scratch BSS tables
+    # in unused $0400, $0334, and $CD80 regions so the full 1984 game fits cleanly.
+    s_txt = core_s.read_text()
+    c64_seg_map = {
+        "im_screen": "VIC_SCREEN",
+        "im_color": "VIC_COLOR",
+        "im_room_screen": "LOW_BSS",
+        "im_term_color_bak": "CHAR_BSS",
+        "im_room_furn": "CHAR_BSS",
+        "im_furniture": "TAPE_BSS",
+        "im_room_grid": "TAPE_BSS",
+    }
+    for sym, seg_name in c64_seg_map.items():
+        s_txt = re.sub(
+            rf"^((?:__eb_obj_)?{sym}:\n\s+\.res\s+\d+)$",
+            rf'.segment "{seg_name}"\n\1\n.segment "BSS"',
+            s_txt,
+            flags=re.M,
+        )
+    core_s.write_text(s_txt)
 
     print("4. Assembling with ca65 (--cpu 6502, stock NMOS 6502/6510)...")
     objs = []
@@ -98,17 +119,17 @@ def main() -> None:
     raw_bytes = raw_prg.read_bytes()
     load_addr = struct.unpack_from("<H", raw_bytes, 0)[0]
     code_end = load_addr + (len(raw_bytes) - 2)
-    if code_end > 0x9600:
-        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $9600!")
+    if code_end > 0xAD00:
+        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $AD00!")
 
-    # Pad from code_end to $9600 and append 15,360-byte VIC Bank 3 assets ($9600..$D1FF)
-    pad = bytes(0x9600 - code_end)
+    # Pad from code_end to $AD00 and append 15,360-byte VIC Bank 3 assets ($AD00..$E8FF)
+    pad = bytes(0xAD00 - code_end)
     final_prg = out_dir / "IMPOSSIB_C64.PRG"
     final_prg.write_bytes(raw_bytes + pad + bytes(vic_assets))
 
     print(
         f"Built {final_prg} ({final_prg.stat().st_size} bytes: "
-        f"$0801..${code_end - 1:04X} core + $9600..$D1FF VIC Bank 3 assets)"
+        f"$0801..${code_end - 1:04X} core + $AD00..$E8FF VIC Bank 3 assets)"
     )
     mtxt = map_path.read_text()
     seg = re.search(r"Segment list:.*?\n\n", mtxt, re.S)
