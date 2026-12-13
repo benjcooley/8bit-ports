@@ -36,6 +36,11 @@ static void im_host_volume(uint8_t level);
 #include "../shared/c64_chargen_alnum.h"
 #include "epyx_art.h"
 
+/* Compile-time switch for desktop testing cheat hotkeys (set -DIM_CHEATS=0 to disable). */
+#ifndef IM_CHEATS
+#define IM_CHEATS 1
+#endif
+
 #ifdef IM_SDL
 #include <SDL.h>
 #endif
@@ -63,6 +68,235 @@ static uint8_t host_intro_active;
 static uint8_t host_elvin_active;
 static uint8_t host_death_stage_timer;
 static uint32_t host_erode_rng = 0x12345678u;
+
+#if IM_CHEATS
+static uint8_t host_cheat_immune;
+static uint8_t host_cheat_special_idx;
+
+/* Cleanly close any room/terminal/pocket state and warp into elevator shaft
+ * (0..7) at its top, optionally scrolling down to an exact floor & doorway
+ * side (target_floor < 0 = stop at top; target_side: 0=right, 1=left). */
+static void host_cheat_warp_elevator(uint8_t shaft, int8_t target_floor, uint8_t target_side, uint8_t raster)
+{
+    uint8_t top_y = 0xb8u;
+    uint8_t y;
+    uint16_t step;
+
+    shaft &= 7u;
+    im_search_close();
+    im_state.in_room = 0u;
+    im_state.terminal_req = 0u;
+    im_state.term_ui_open = 0u;
+    im_state.simon_req = 0u;
+    im_state.simon_state = 0u;
+    im_state.simon_freq = 0u;
+    im_state.pocket_ui = 0u;
+    im_state.pocket_mode = 0u;
+    im_state.pocket_req = 0u;
+    im_state.pocket_drag = 0xffu;
+    im_state.clock_paused = 0u;
+    im_state.timeout = 0u;
+    im_state.death_timer = 0u;
+    im_state.agent_dying = 0u;
+    im_state.control_req = 0u;
+    im_state.game_over = 0u;
+    im_state.elev_moving = 0u;
+    im_state.top_cap = 0u;
+    im_state.bot_cap = 0u;
+
+    im_state.elev_x = (uint8_t)(0x6bu + (uint8_t)(shaft << 4));
+    for (y = 0xb8u; y < 0xe8u; ++y) {
+        im_state.elev_y = y;
+        if (im_map_probe_bot() != 0xffu) {
+            top_y = y;
+            break;
+        }
+    }
+    im_state.elev_y = top_y;
+    im_return_to_elevator(raster);
+    im_room_curtain_finish();
+
+    if (target_floor >= 0) {
+        uint8_t want_row = (uint8_t)target_floor;
+        for (step = 0u; step < 320u; ++step) {
+            uint8_t cur_row = im_state.elev_y >= 0xb8u
+                ? (uint8_t)((uint8_t)(im_state.elev_y - 0xb8u) >> 3) : 0u;
+            if (im_state.corr_row[target_side] == 0x0bu && cur_row == want_row) {
+                break;
+            }
+            if (im_elevator_move_down(raster) == 0u) {
+                break;
+            }
+        }
+    }
+
+    im_state.elev_moving = 0u;
+    im_state.elev_pitch_a = 0u;
+    im_state.elev_pitch_b = 0u;
+    im_state.elev_motor_on = 0u;
+    im_state.agent_pose = 0x0eu;
+    im_state.elev_dir = (target_floor >= 0 && target_side == 0u) ? 0x01u : 0x80u;
+    im_state.agent_x_lo[0] = 0xacu;
+    im_state.agent_x_lo[1] = 0xacu;
+    im_state.agent_x_lo[2] = 0xacu;
+    im_state.agent_y[0] = 0x6au;
+    im_state.agent_y[1] = 0x5eu;
+    im_state.agent_y[2] = 0x73u;
+    im_state.agent_x_msb = 0x00u;
+    im_agent_sync_sprites();
+    im_sprites.enabled = 0xcfu;
+    im_minimap_cursor_tick();
+}
+
+static void host_cheat_step_elevator(int8_t delta, uint8_t raster)
+{
+    uint8_t cur_shaft = (uint8_t)((uint8_t)(im_state.elev_x - 0x6bu) >> 4);
+    uint8_t next_shaft = (uint8_t)((cur_shaft + 8 + delta) & 7u);
+    host_cheat_warp_elevator(next_shaft, -1, 0u, raster);
+    printf("[CHEAT] Warped to top of elevator shaft %u/8\n", (unsigned)(next_shaft + 1u));
+    fflush(stdout);
+}
+
+static uint8_t host_cheat_has_piece(uint8_t piece_id)
+{
+    uint8_t i;
+    for (i = 0u; i < 47u && (im_found_pieces[i] & 0x80u) == 0u; ++i) {
+        if ((im_found_pieces[i] & 0x3fu) == piece_id) return 1u;
+    }
+    return 0u;
+}
+
+/* Give all 4 pieces of the first unsolved puzzle that still lacks pieces. */
+static void host_cheat_give_puzzle_pieces(void)
+{
+    static const uint8_t pcols[3] = { 0x05u, 0x07u, 0x03u };
+    uint8_t card;
+    for (card = 0u; card < IM_CARD_COUNT; ++card) {
+        uint8_t p, missing = 0u;
+        if (im_state.solved_cards[card] != 0u) continue;
+        for (p = 0u; p < 4u; ++p) {
+            if (!host_cheat_has_piece((uint8_t)((uint8_t)(card << 2) + p))) missing = 1u;
+        }
+        if (!missing) continue;
+        for (p = 0u; p < 4u; ++p) {
+            uint8_t pid = (uint8_t)((uint8_t)(card << 2) + p);
+            if (!host_cheat_has_piece(pid)) {
+                uint8_t n = 0u;
+                while (n < 46u && (im_found_pieces[n] & 0x80u) == 0u) ++n;
+                if (n < 46u) {
+                    im_found_pieces[n] = pid;
+                    im_found_colors[n] = pcols[card % 3u];
+                    im_found_pieces[n + 1u] = 0xffu;
+                    im_state.pieces_found = (uint8_t)(im_state.pieces_found + 1u);
+                }
+            }
+        }
+        if (im_state.pocket_ui != 0u) {
+            im_pocket_refresh_tray();
+            im_pocket_sync_frame();
+            im_pocket_beep(0x6479u);
+        }
+        printf("[CHEAT] Collected all 4 pieces for puzzle #%u/9\n", (unsigned)(card + 1u));
+        fflush(stdout);
+        return;
+    }
+    printf("[CHEAT] All remaining puzzles already have all 4 pieces (or are solved)\n");
+    fflush(stdout);
+}
+
+/* Align all 4 pieces of the next unsolved puzzle (unflipping H/V) and combine
+ * them via the real pocket-computer solver to reveal the next password letter. */
+static void host_cheat_solve_one_puzzle(void)
+{
+    uint8_t card = 0xffu;
+    uint8_t c, p;
+    /* Prefer an unsolved puzzle that already has pieces collected, else first unsolved. */
+    for (c = 0u; c < IM_CARD_COUNT; ++c) {
+        if (im_state.solved_cards[c] != 0u) continue;
+        if (card == 0xffu) card = c;
+        if (host_cheat_has_piece((uint8_t)(c << 2))) {
+            card = c;
+            break;
+        }
+    }
+    if (card == 0xffu) {
+        printf("[CHEAT] All 9 puzzles already solved! Warp to Control Room (K) and press UP at the door.\n");
+        fflush(stdout);
+        return;
+    }
+
+    /* Clear work slots 1 & 2, align each piece (undoing H/V flip flags), and
+     * combine sequentially through im_pocket_combine_slots -> im_check_puzzle_solved. */
+    im_zero144(im_piece_work + im_mul144(1u));
+    im_zero144(im_piece_work + im_mul144(2u));
+    im_state.slot_occupied[1] = 0u;
+    im_state.slot_occupied[2] = 0u;
+    im_state.slot_color[1] = 0x05u;
+    im_state.slot_color[2] = 0x05u;
+    for (p = 0u; p < 4u; ++p) {
+        uint8_t pid = (uint8_t)((uint8_t)(card << 2) + p);
+        uint8_t flags = im_pieces[(uint8_t)(pid << 2) + 3u];
+        uint8_t *slot2 = im_piece_work + im_mul144(2u);
+        im_compose_puzzle_piece(pid, slot2);
+        if ((flags & 0x04u) != 0u) im_flip_piece_h(2u);
+        if ((flags & 0x08u) != 0u) im_flip_piece_v(2u);
+        im_state.slot_occupied[2] = 1u;
+        (void)im_pocket_combine_slots(1u, 2u);
+    }
+    im_zero144(im_piece_work + im_mul144(2u));
+    im_state.slot_occupied[2] = 0u;
+    if (im_state.pocket_ui != 0u) {
+        im_state.selected_slot = 0xffu;
+        im_state.pocket_scroll = 0u;
+        im_pocket_refresh_tray();
+        im_pocket_sync_frame();
+        im_pocket_beep(0xc8f3u);
+    } else if (im_state.in_room == 0u && im_state.pocket_mode == 0u) {
+        im_draw_minimap();
+    }
+    printf("[CHEAT] Aligned & solved puzzle #%u/9 (total solved: %u/9%s)\n",
+           (unsigned)(card + 1u), (unsigned)im_state.puzzles_solved,
+           (im_state.puzzles_solved >= IM_CARD_COUNT) ? " - PASSWORD COMPLETE!" : "");
+    fflush(stdout);
+}
+
+/* Warp to the hallway directly beside the next special room:
+ *   0: Elvin Atombender's Control Room (room 0x05, giant blue door 0xFE)
+ *   1: Simon-Says Musical Checkerboard Room #1 (room 0x11, terminal 0xFB)
+ *   2: Simon-Says Musical Checkerboard Room #2 (room 0x1B, terminal 0xFB) */
+static void host_cheat_warp_special_room(uint8_t raster)
+{
+    static const uint8_t special_ids[3] = { 0x05u, 0x11u, 0x1bu };
+    static const char *const special_names[3] = {
+        "Elvin's Control Room (0x05)",
+        "Simon-Says Music Room #1 (0x11)",
+        "Simon-Says Music Room #2 (0x1B)"
+    };
+    uint8_t pick = (uint8_t)(host_cheat_special_idx % 3u);
+    uint8_t rid = special_ids[pick];
+    uint8_t row, col;
+    host_cheat_special_idx = (uint8_t)((pick + 1u) % 3u);
+
+    for (row = 0u; row < 6u; ++row) {
+        for (col = 0u; col < 9u; ++col) {
+            if (im_room_grid[im_grid_row_off[row] + col] == rid) {
+                /* Rooms 0..15 have both doors; 16..23 open left (from shaft col-1 -> walk RIGHT);
+                 * 24..31 open right (from shaft col -> walk LEFT). */
+                uint8_t side = (rid >= 24u) ? 1u : 0u;
+                uint8_t shaft = (side == 0u) ? (uint8_t)(col - 1u) : col;
+                host_cheat_warp_elevator(shaft, (int8_t)row, side, raster);
+                printf("[CHEAT] Hallway beside %s -> shaft %u, floor %u (walk %s)\n",
+                       special_names[pick], (unsigned)(shaft + 1u), (unsigned)(row + 1u),
+                       (side == 0u) ? "RIGHT" : "LEFT");
+                fflush(stdout);
+                return;
+            }
+        }
+    }
+    printf("[CHEAT] Special room 0x%02x not found on grid\n", (unsigned)rid);
+    fflush(stdout);
+}
+#endif
 
 /* Blended 1984 US Epyx title screen + generated multi-screen hallway attract mode.
  * Rows 0..16 keep the verbatim 1984 Epyx PRESENTS / IMPOSSIBLE MISSION header
@@ -1235,6 +1469,15 @@ int main(int argc, char **argv)
         /* Boot onto the 1984 Epyx Impossible Mission title screen. */
         host_title_open();
     }
+#if IM_CHEATS
+    printf("Cheats enabled (IM_CHEATS=1):\n"
+           "  [ / ]  Warp to top of prev / next elevator shaft\n"
+           "  G      Toggle immunity to robots, plasma, and orbs\n"
+           "  P      Collect all 4 puzzle pieces for one puzzle\n"
+           "  O      Align & solve one puzzle (reveals password letter)\n"
+           "  K      Warp to hallway beside special room (Control Room / Simon #1 / Simon #2)\n");
+    fflush(stdout);
+#endif
 
     start_tick = SDL_GetTicks();
     {
@@ -1273,6 +1516,29 @@ int main(int argc, char **argv)
                         intro_stage = 4u;
                         host_ess.active = 0u;
                     }
+#if IM_CHEATS
+                    if (host_title_active == 0u && intro_stage == 0u) {
+                        uint8_t rseed = (uint8_t)(im_state.frame ^ (SDL_GetTicks() & 0xffu));
+                        if (ev.key.keysym.sym == SDLK_LEFTBRACKET) {
+                            host_cheat_step_elevator(-1, rseed);
+                        } else if (ev.key.keysym.sym == SDLK_RIGHTBRACKET) {
+                            host_cheat_step_elevator(1, rseed);
+                        } else if (ev.key.keysym.sym == SDLK_g) {
+                            host_cheat_immune ^= 1u;
+                            SDL_SetWindowTitle(win, host_cheat_immune
+                                ? "Impossible Mission (cc8b C64/X16 core) [IMMUNE]"
+                                : "Impossible Mission (cc8b C64/X16 core)");
+                            printf("[CHEAT] Robot/orb immunity: %s\n", host_cheat_immune ? "ON" : "OFF");
+                            fflush(stdout);
+                        } else if (ev.key.keysym.sym == SDLK_p) {
+                            host_cheat_give_puzzle_pieces();
+                        } else if (ev.key.keysym.sym == SDLK_o) {
+                            host_cheat_solve_one_puzzle();
+                        } else if (ev.key.keysym.sym == SDLK_k) {
+                            host_cheat_warp_special_room(rseed);
+                        }
+                    }
+#endif
                 }
             }
             ks = SDL_GetKeyboardState(NULL);
@@ -1308,7 +1574,12 @@ int main(int argc, char **argv)
                     im_sprites.enabled |= 0x40u;
                 }
             } else {
-                im_step_frame(joy, im_host_sprite_overlap(), im_state.frame);
+#if IM_CHEATS
+                uint8_t ov = host_cheat_immune ? 0u : im_host_sprite_overlap();
+#else
+                uint8_t ov = im_host_sprite_overlap();
+#endif
+                im_step_frame(joy, ov, im_state.frame);
                 im_hw_stage_audio();
             }
 
@@ -1383,6 +1654,28 @@ int main(int argc, char **argv)
     SDL_DestroyWindow(win);
     SDL_Quit();
 #else
+#if IM_CHEATS
+    if (argc >= 3 && strcmp(argv[2], "--test-cheats") == 0) {
+        uint8_t k;
+        host_cheat_immune = 1u;
+        host_cheat_step_elevator(1, 0x37u);
+        host_cheat_step_elevator(-1, 0x37u);
+        for (k = 0u; k < 3u; ++k) {
+            host_cheat_warp_special_room(0x37u);
+        }
+        host_cheat_warp_special_room(0x37u); /* Land back at Elvin's Control Room hallway */
+        for (k = 0u; k < 9u; ++k) {
+            host_cheat_give_puzzle_pieces();
+            host_cheat_solve_one_puzzle();
+        }
+        if (im_state.puzzles_solved != 9u || im_check_control_room() == 0u) {
+            fprintf(stderr, "Cheat test failed: solved=%u\n", (unsigned)im_state.puzzles_solved);
+            return 1;
+        }
+        printf("Cheat self-test passed (9/9 puzzles solved, Control Room unlocked, immune=%u)\n",
+               (unsigned)host_cheat_immune);
+    } else
+#endif
     if (argc >= 4 && strcmp(argv[2], "--title") == 0) {
         int i;
         int steps = (argc >= 5) ? atoi(argv[4]) : 48;
@@ -1412,8 +1705,10 @@ int main(int argc, char **argv)
             ppm_out = argv[3];
         } else if (argc >= 5 && strcmp(argv[2], "--room") == 0) {
             ppm_out = argv[4];
-        } else if (argc >= 3 && strcmp(argv[2], "--room") != 0) {
+        } else if (argc >= 3 && strcmp(argv[2], "--room") != 0 && strcmp(argv[2], "--test-cheats") != 0) {
             ppm_out = argv[2];
+        } else if (argc >= 4 && strcmp(argv[2], "--test-cheats") == 0) {
+            ppm_out = argv[3];
         }
         c64_ess_start(&host_ess, C64_ESS_FMT_IM, ess_tables, 0xe000u,
                       (uint16_t)sizeof(ess_tables), 0xe000u, 0u);
