@@ -10,6 +10,18 @@ ride the elevators and dodge the springs on level two. Level three adds
 conveyors, pies and retracting ladders. Losing a life plays the death
 animation and returns a solo player to the height screen for another turn.
 
+## Play on Commander X16
+
+From the enclosing cc8b checkout, build and run the [single-file X16 port](x16/README.md).
+
+```sh
+python3 -B ports/arcade/dkong/x16/run.py
+```
+
+Press **5** to insert a coin, **1** to start, **arrows** to move and
+**Space** to jump. Press **R** to restart or **Esc** to return to BASIC.
+Add `--build-only` to create `build/dkong-x16/release/DKONG.PRG` without launching.
+
 ## Play the desktop preview
 
 From the enclosing cc8b checkout, with SDL2 and your local arcade archive
@@ -156,7 +168,7 @@ Kong rides the top belt back to the ladder before climbing away. The
 75 m card now leads to the elevators.
 
 The last life stops at phase 14, before the game-over decision. Player
-handoff, name entry, service mode, hardware DMA and X16 audio remain open.
+handoff, name entry, service mode and hardware DMA remain open.
 
 ## Reference and test boundaries
 

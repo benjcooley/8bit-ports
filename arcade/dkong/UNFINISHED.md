@@ -1,6 +1,7 @@
 # Donkey Kong
 
-**The desktop preview plays all four boards.**
+**The desktop preview plays all four boards. The [Commander X16 build](x16/README.md)
+boots from a single PRG with keyboard input, a gamepad binding and sound.**
 
 Run from the enclosing tools checkout with SDL2 and `~/Downloads/dkong.zip`.
 
@@ -49,7 +50,8 @@ need verification.
 ## Next checkpoint
 
 Continue with the last-life branch at `$130A`, player handoff and
-high-score entry. X16 sound and a bootable X16 build remain unfinished.
+high-score entry. The X16 build still needs a full playthrough on the
+target, physical hardware checks and further audio comparisons.
 
 ## Verification
 
