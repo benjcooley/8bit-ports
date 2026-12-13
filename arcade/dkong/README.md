@@ -23,8 +23,9 @@ Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
 quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio).
 Press **I** to toggle invincibility or launch with `--invincible`.
 Use **A** or `--attract` for the attract loop, then **5** and **1** to play.
-Omit `--fast` to see and hear the opening. The preview stops after your
-last life or at the height card before the elevators on level two.
+Omit `--fast` to see the credit prompt blink twice and hear the opening.
+The preview stops after your last life or at the height card before the
+elevators on level two.
 The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.
 
@@ -33,8 +34,9 @@ graphics, palettes, music tables and samples from the supplied archive.
 Use the [direct adapter test](tests/test_hw.c) as an example. Override
 `EB_HW_TILE_READ` and `EB_HW_TILE_WRITE` together to preserve background reads.
 Bind `EB_HW_SPRITE_WRITE` and `EB_HW_SPRITES_CLEAR` together to replace the
-384-byte sprite plane with 48 bytes of live pose state. Both pairs together
-release 1,360 bytes of presentation storage. Supply `EB_HW_ACTIONS` and
+384-byte sprite plane with 48 bytes of live pose state and one byte for
+flame visibility. Together the two bindings release 1,359 bytes of
+presentation storage. Supply `EB_HW_ACTIONS` and
 `EB_HW_SYSTEM` for `dk_hw_frame(dip)`. The raw `dk_frame` entry remains
 available for original-board input traces. `EB_HW_AUDIO_COMMAND` delivers
 [ordered sound requests](UNFINISHED.md#audio-timing) to a target adapter.
@@ -156,7 +158,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,352,241 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,353,106 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -176,11 +178,13 @@ level starts with 9,600 points and four lives. These measurements use one
 foreground idle pass per tick.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
-replays seven original runs. Four cover the first 600 active ticks with
+replays eight original runs. Four cover the first 600 active ticks with
 both start modes at DIP values 0 and 255. One upright solo run follows
-a stationary player through the first hit, death and respawn. The final
-two runs cover the full first level and two consecutive attract cycles.
-Each linked target executes 19,878 frames, compares 18,513 complete tile and
+a stationary player through the first hit, death and respawn. Two runs
+cover the full first level and two consecutive attract cycles. The last
+inserts a coin after the demo lights the oil drum, checks that the flame
+stays hidden and follows the blinking label through a second coin.
+Each linked target executes 20,743 frames, compares 18,578 complete tile and
 sprite snapshots, and checks 7,076 player and motion records. The archive-free
 self-test also checks takeoff, landing, the first throw and level 22.
 
@@ -192,8 +196,8 @@ were zero.
 
 | CPU | Code bytes | Constant bytes | Total bytes |
 | --- | ---: | ---: | ---: |
-| Z80 | 16,673 | 1,373 | 18,046 |
-| 6502 | 18,410 | 1,475 | 19,885 |
+| Z80 | 16,664 | 1,373 | 18,037 |
+| 6502 | 18,380 | 1,475 | 19,855 |
 
 The linked replay counts instructions and clocks for the 5,483 ticks that
 **begin** in active play. This includes the test entry, interrupt logic,
@@ -203,5 +207,5 @@ the tested routes and this compiler build.
 
 | CPU | Mean instructions | Clock unit | Mean | 95th percentile | Maximum |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Z80 | 2,456 | T-states | 21,991 | 33,398 | 45,979 |
-| 6502 | 3,623 | cycles | 10,881 | 15,213 | 20,301 |
+| Z80 | 2,451 | T-states | 21,948 | 33,267 | 45,979 |
+| 6502 | 3,614 | cycles | 10,853 | 15,197 | 20,295 |

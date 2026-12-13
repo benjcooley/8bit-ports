@@ -115,8 +115,10 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
     );
     // The attract test records two consecutive cycles after the two boot frames.
     let attract = 6_041 - 2;
+    let credit_prompt = 1 + 2 * 32;
     let level_images = 1 + level_play + 505 + 993;
-    assert_eq!(images, 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226 + attract + level_images);
+    let opening_images = 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226;
+    assert_eq!(images, opening_images + attract + credit_prompt + level_images);
     let level_states = 1 + level_play + 232 + 65 + 544 + 65;
     assert_eq!(player_states, 6 * 65 + 4 * 600 + 198 + 296 + level_states);
     println!("{frames} native frames, {images} matching tile and sprite images, {player_states} matching player records");

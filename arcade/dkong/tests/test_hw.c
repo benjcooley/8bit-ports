@@ -130,6 +130,20 @@ int main(void)
     tick(0u);
     assert(sprites[19][1] == 0x8eu && sprites[19][3] < 0xf0u);
     assert(dk_game.jump_sound == 2u);
+
+    /* A direct adapter has no sprite RAM to read back. A prompt clear
+     * must hide the flame even if its animation timer keeps running. */
+    dk_stage.ignite = 3u;
+    dk_stage.oil_delay = 1u;
+    --dk_game.frame;
+    dk_foreground();
+    assert(sprites[74][0] == 0x27u && (sprites[74][1] & 0xfeu) == 0x42u);
+    dk_clear_field();
+    for (i = 0u; i < 8u; ++i) {
+        --dk_game.frame;
+        dk_foreground();
+        assert(sprites[74][0] == 0u);
+    }
     dk_reset();
     assert(commands == OPENING_COMMANDS + 4u);
     return 0;

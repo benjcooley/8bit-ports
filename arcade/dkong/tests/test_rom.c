@@ -901,6 +901,29 @@ static void test_demo(void)
     assert(longest == 18u);
 }
 
+/* Interrupt the first demo just after the blue barrel lights the drum.
+ * $03F2 updates the hidden flame at tick 805, after $0874 cleared X.
+ * Watch two full label cycles, including a second coin and prompt change. */
+static void test_credit_animation(void)
+{
+    unsigned tick;
+    record = trace != NULL;
+    boot(0x80u);
+    for (tick = 3u; tick <= 800u; ++tick) frame(0u, 0u, 0u);
+    assert(dk_stage.oil_lit && dk_sprites[74u * 4u]);
+    frame(0u, 0u, DK_COIN);
+    check_idle_screen();
+    for (tick = 1u; tick <= 64u; ++tick) {
+        frame(0u, 0u, tick == 32u ? DK_COIN : 0u);
+        check_idle_screen();
+        assert(dk_game.mode == DK_WAIT_START && !dk_sprites[74u * 4u]);
+        if (tick == 4u) assert(dk_sprites[74u * 4u + 1u] != 0u);
+        if (tick == 16u) assert(dk_tiles[0x09fu] == 1u && dk_tiles[0x340u] == 0x10u);
+        if (tick == 64u) assert(dk_tiles[0x09fu] == 2u && dk_tiles[0x340u] == 1u);
+    }
+    record = 0;
+}
+
 /* $073C, $075C. A completed credit preempts the demo before controls
  * or death animation advance. The first prompt frame clears sprites. */
 static void test_demo_credit(void)
@@ -2139,6 +2162,7 @@ int main(int argc, char **argv)
     test_roaming();
     test_firehits();
     test_attract_loop();
+    test_credit_animation();
     if (trace != NULL) assert(fclose(trace) == 0);
     test_intro_clock();
     test_inputs();

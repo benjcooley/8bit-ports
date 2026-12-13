@@ -46,6 +46,45 @@ static int check_samples(void)
     return 1;
 }
 
+/* Timed DAC fingerprints from 3.5 seconds per command, each from a
+ * cold start. This checks the note attacks and the held voltages in
+ * the gaps. Sample the timer before calling the 48 kHz renderer. */
+static int check_music_loops(void)
+{
+    static const struct {
+        uint8_t command;
+        unsigned writes;
+        uint32_t hash;
+    } loops[] = {
+        {8, 40423, 0xa22a0cb4u}, {3, 40324, 0xb879df07u},
+        {4, 40386, 0x246481b1u}, {9, 40345, 0xc7d0db50u},
+        {11, 40322, 0x56b08311u}
+    };
+    const int end = 1400000 * 12;
+    for (unsigned i = 0; i < sizeof loops / sizeof loops[0]; ++i) {
+        music_reset();
+        music_select(loops[i].command);
+        unsigned writes = 0;
+        uint32_t hash = 2166136261u;
+        for (int clock = 0; clock <= end; clock += 100) {
+            int due = music_state.duration && music_state.dac_clock <= 0;
+            int time = clock + music_state.dac_clock;
+            music_sample();
+            if (due && time < end) {
+                hash = (hash ^ (uint32_t)(time / 12)) * 16777619u;
+                hash = (hash ^ (uint32_t)(music_state.level + 48)) * 16777619u;
+                ++writes;
+            }
+        }
+        if (writes != loops[i].writes || hash != loops[i].hash) {
+            fprintf(stderr, "Music %u failed after %u DAC writes\n", loops[i].command, writes);
+            return 0;
+        }
+    }
+    music_reset();
+    return 1;
+}
+
 static int check_audio(void)
 {
     static const uint8_t cues[][2] = {
@@ -57,7 +96,7 @@ static int check_audio(void)
         {DK_AUDIO_TUNE, 5}, {DK_AUDIO_TUNE, 7}, {DK_AUDIO_TUNE, 12},
         {DK_AUDIO_TUNE, 13}, {DK_AUDIO_TUNE, 14}
     };
-    if (!check_samples()) return 0;
+    if (!check_samples() || !check_music_loops()) return 0;
     int16_t pcm[AUDIO_FRAME], first[AUDIO_FRAME];
     const unsigned count = sizeof cues / sizeof cues[0];
     for (unsigned i = 0; i < count; ++i) {
@@ -124,16 +163,33 @@ static int check_audio(void)
     if (!mixer.jump) return 0;
     audio_render(pcm);
     if (pcm_peak(pcm) < 100) return 0;
+    /* Compare the attacks after filtering during actual girder play.
+     * The second and fourth notes should stand out even if the pitch
+     * table, beat and overall mixer gain are all unchanged. */
+    int attack[5] = {0};
+    static const int onset[] = {1, 26, 44, 52, 61};
     if (!restart(1)) return 0;
     for (int frame = 1; frame <= 494; ++frame) {
         tick(0, 0);
         audio_render(pcm);
+        for (int i = 0; i < 5; ++i) {
+            if (frame == onset[i] || frame == onset[i] + 1) {
+                int peak = pcm_peak(pcm);
+                if (peak > attack[i]) attack[i] = peak;
+            }
+        }
         if (frame == 198 && (mixer.song || !mixer.stomp)) return 0;
         if (frame == 262 && (!sweep.count || pcm_peak(pcm) < 100)) return 0;
         if (frame == 380 && music_state.phrase != 9) return 0;
         if (pcm_peak(pcm) >= 32767) return 0;
     }
-    printf("Audio passed: %u cues, %u laugh bursts, pickup gates, music and death\n",
+    if (attack[1] * 10 < attack[0] * 13 || attack[1] <= attack[2] ||
+        attack[3] * 10 < attack[2] * 11 || attack[3] <= attack[4]) {
+        fprintf(stderr, "Unexpected girder peaks %d %d %d %d %d\n",
+                attack[0], attack[1], attack[2], attack[3], attack[4]);
+        return 0;
+    }
+    printf("Audio passed: %u cues, %u laugh bursts, pickup gates, girder accents and death\n",
            count, bursts);
     return 1;
 }

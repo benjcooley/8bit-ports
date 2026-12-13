@@ -15,6 +15,8 @@ static void audio_command(uint8_t command, uint8_t value);
 enum { WIDTH = 224, HEIGHT = 256, LEFT = 16, HZ = 60 };
 #include "audio.h"
 enum { PLAY = 12, DEATH = 13, TURN_END = 14, BOARD_CLEAR = 22 };
+enum { CREDIT_FRAMES = 2 * 32 }; /* Two complete 1UP blink cycles. */
+static unsigned start_delay;
 static uint8_t glyphs[2][2048], objects[2][2][2048], colors[3][256];
 static uint32_t palette[256], screen[HEIGHT][WIDTH];
 
@@ -91,19 +93,41 @@ static void tick(uint8_t controls, uint8_t switches)
 
 static void power_on(void)
 {
+    start_delay = 0;
     audio_reset();
     dk_reset();
     tick(0, 0);
 }
 
-/* Use a real coin pulse and hold Start until the core accepts it. */
-static int start(void)
+/* Only the desktop shortcut schedules Start. Manual coin play always
+ * waits for the button, and all credit graphics come from the core. */
+static void insert_credit(void)
 {
     power_on();
     tick(0, DK_COIN);
+    start_delay = CREDIT_FRAMES + 1;
+}
+
+static void credit_step(uint8_t switches)
+{
+    /* Hold Start across any redraw tick on which the cabinet ignores it. */
+    if (start_delay > 1) --start_delay;
+    else if (start_delay) switches |= DK_START_ONE;
+    tick(0, switches);
+    if (dk_game.mode == DK_PLAYING) start_delay = 0;
+}
+
+static int press_start(void)
+{
     for (int i = 0; i < 16 && dk_game.mode != DK_PLAYING; ++i)
-        tick(0, DK_START_ONE);
-    return dk_game.mode == DK_PLAYING && !dk_game.credits;
+        credit_step(DK_START_ONE);
+    return dk_game.mode == DK_PLAYING;
+}
+
+static int start(void)
+{
+    insert_credit();
+    return press_start() && !dk_game.credits;
 }
 
 /* Preserve the first frame of an unfinished board instead of playing it
@@ -117,6 +141,7 @@ static int stopped(void)
 
 static int fast_forward(void)
 {
+    if (start_delay && !press_start()) return 0;
     for (int i = 0; i < 1400 && dk_game.phase < PLAY && !stopped(); ++i) tick(0, 0);
     if (stopped()) return 1;
     /* Drop skipped sounds. Start with the board's current music latch. */
@@ -127,7 +152,8 @@ static int fast_forward(void)
 
 static int restart(int fast)
 {
-    return start() && (!fast || fast_forward());
+    insert_credit();
+    return !fast || fast_forward();
 }
 
 static void play_step(uint8_t controls)
@@ -146,7 +172,9 @@ static void update_title(SDL_Window *window, int muted)
 {
     char title[140];
     if (dk_game.mode != DK_PLAYING) {
-        SDL_SetWindowTitle(window, "Donkey Kong | 5 coin | 1 start | R play now | Esc exit");
+        SDL_SetWindowTitle(window, start_delay
+            ? "Donkey Kong | 1 start now | F skip | A attract | Esc exit"
+            : "Donkey Kong | 5 coin | 1 start | R play now | Esc exit");
         return;
     }
     const char *state = "A attract | F skip";
@@ -426,6 +454,28 @@ static int check_practice(void)
     return dk_game.phase == DEATH;
 }
 
+/* Check the pixels presented by the launcher, including the first and
+ * last frame of each blink. The score itself must stay visible. */
+static int check_credit_prompt(void)
+{
+    for (int frame = 1; frame <= CREDIT_FRAMES; ++frame) {
+        credit_step(0);
+        if (dk_game.mode != DK_WAIT_START || dk_game.credits != 1) return 0;
+        draw();
+        unsigned label = 0, score = 0;
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 24; x < 48; ++x) label += screen[y][x] != 0xff000000u;
+            for (int x = 8; x < 56; ++x) score += screen[y + 8][x] != 0xff000000u;
+        }
+        int blank = (frame >= 14 && frame < 30) || (frame >= 46 && frame < 62);
+        if (!score || (label == 0) != blank) return 0;
+        if (frame == 14 && !capture("credit-off.bmp")) return 0;
+        if (frame == 30 && !capture("credit-on.bmp")) return 0;
+    }
+    credit_step(0);
+    return dk_game.mode == DK_PLAYING && !dk_game.credits && !start_delay;
+}
+
 static int check_attract(void)
 {
     /* Practice mode must never keep the demo alive. */
@@ -440,8 +490,8 @@ static int check_attract(void)
         if (i == 2200 && (dk_game.phase != 7 || !capture("title.bmp"))) return 0;
     }
     if (dk_game.phase != 1 || dk_game.credits) return 0;
-    tick(0, DK_COIN);
-    for (int i = 0; i < 8; ++i) tick(0, 0);
+    credit_step(DK_COIN);
+    for (int i = 0; i < CREDIT_FRAMES + 8; ++i) credit_step(0);
     if (dk_game.mode != DK_WAIT_START || dk_game.credits != 1 || !capture("start.bmp")) return 0;
     for (int i = 0; i < 2 && dk_game.mode != DK_PLAYING; ++i) tick(0, DK_START_ONE);
     invincible = 0;
@@ -452,7 +502,11 @@ static int check_attract(void)
 
 static int check(int sound)
 {
-    if (!check_jump()) {
+    if (!check_credit_prompt()) {
+        fputs("Credit prompt replay failed\n", stderr);
+        return 0;
+    }
+    if (!start() || !check_jump()) {
         fputs("Opening and jump replay failed\n", stderr);
         return 0;
     }
@@ -553,7 +607,7 @@ static int preview(int fast, int sound)
                 else if (!restart(fast)) ok = running = 0;
                 update_title(window, muted);
             }
-            if (key == SDLK_f && dk_game.mode == DK_PLAYING && dk_game.phase < PLAY) {
+            if (key == SDLK_f && (start_delay || (dk_game.mode == DK_PLAYING && dk_game.phase < PLAY))) {
                 flush_audio(device);
                 if (!fast_forward()) ok = running = 0;
                 update_title(window, muted);
@@ -578,7 +632,7 @@ static int preview(int fast, int sound)
             uint8_t switches = 0;
             if (keys[SDL_SCANCODE_5] || keys[SDL_SCANCODE_C]) switches |= DK_COIN;
             if (keys[SDL_SCANCODE_1] || keys[SDL_SCANCODE_RETURN]) switches |= DK_START_ONE;
-            tick(0, switches);
+            credit_step(switches);
             if (dk_game.mode == DK_PLAYING) update_title(window, muted);
         }
         if (device && was_running && !play_audio(device, muted)) {
@@ -626,7 +680,7 @@ int main(int argc, char **argv)
     }
     if (test) invincible = 0;
     if (attract) power_on();
-    else if (!start()) return 1;
+    else insert_credit();
     int ok = test ? check(sound) : preview(fast, sound);
     if (!ok && *SDL_GetError()) fprintf(stderr, "Preview failed: %s\n", SDL_GetError());
     return ok ? 0 : 1;

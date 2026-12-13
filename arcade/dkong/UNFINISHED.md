@@ -35,8 +35,9 @@ order, including those issued while draining the foreground task queue.
 Holding a coin input, polling a counter, decrementing a timer and clearing
 state produce no commands. The counters run even without a binding. The
 tests check these requests and their order. The [desktop mixer](preview/README.md#audio)
-plays the supplied music and samples. The analog effects and some note
-timings are approximate.
+plays the supplied music and samples. The five looping commands have timed
+reference checks from a fresh start. The analog effects, timing of duets
+and transitions between tracks still need verification.
 
 ## Next checkpoint
 
@@ -55,7 +56,7 @@ python3 -B ports/arcade/dkong/tests/run.py ~/Downloads/dkong.zip --native
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
-The host comparison covers 1,352,241 frames and 1,600 score cases. Each
-linked processor replays 19,878 frames. The [size and timing table](README.md#size-and-frame-cost)
+The host comparison covers 1,353,106 frames and 1,600 score cases. Each
+linked processor replays 20,743 frames. The [size and timing table](README.md#size-and-frame-cost)
 separates clock costs from instruction counts. The desktop renderer has
 separate checks for the sprite layout, facing, hazards and both respawns.

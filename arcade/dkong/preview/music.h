@@ -20,7 +20,9 @@ typedef struct {
     music_voice_t lead, harmony;
     uint16_t cursor;
     uint8_t command, phrase, mode, duration, age;
-    int tick_clock, dac_clock, level;
+    int tick_clock, dac_clock;  /* twelfths of a machine cycle */
+    int loop_cycles;            /* time to overflow at the next DAC write */
+    int level;
     double gain;
 } music_state_t;
 
@@ -136,30 +138,79 @@ static void music_select(uint8_t id)
     music_state.command = id;
 }
 
-/* The two triangle tables have a 64-sample period and span 0..96.
- * Center each sounding voice before summing. The adapter filters the
- * mixed signal, so a stopped oscillator contributes no DC offset. */
+/* The triangle has 64 samples spanning 0..96. In the looping tunes
+ * a zero step holds the last voltage. The output filter removes its
+ * steady component, but the next attack depends on that voltage. */
 static int music_voice(music_voice_t *voice)
 {
-    if (!voice->step) return 0;
+    if (!voice->step && music_state.mode != MUSIC_SHORT) return 0;
     voice->phase += voice->step;
     return (int)music_data[0x6c0u + (voice->phase >> 10)] - 48;
+}
+
+/* $0540, $0575, $067B. Count the time between oscillator blocks.
+ * Even one extra DAC write changes the phase held during a rest. */
+static void music_loop_block(void)
+{
+    uint16_t position = music_state.cursor;
+    int previous_pitch_high = music_state.lead.step >> 8;
+    int starting = !music_state.duration;
+    int hold = 68;  /* command poll and pitch slide, in machine cycles */
+    music_tick();
+    if (!music_busy()) return;
+    if (music_state.age == 1u) {
+        uint8_t note = music_data[music_state.cursor - 1u];
+        if (starting || music_state.cursor <= position) {
+            /* Phrase scan takes 18 cycles per byte plus two per separator.
+             * Entering from the previous loop adds 13 cycles. */
+            hold = 255 + (music_state.cursor - 0x303) * 18
+                 + (music_state.phrase - 1) * 2 + (starting ? 0 : 13);
+        } else {
+            hold = 178 + (music_data[position] < 0x80u ? 19 : 0);
+        }
+        hold -= 13 * ((note >> 4) & 3);
+    } else if (music_state.age == 9u) {
+        hold += 10;  /* freeze the phase and start the rest counter */
+    } else {
+        hold += (music_state.lead.step >> 8) - previous_pitch_high; /* slide carry */
+    }
+    music_state.dac_clock += hold * 12;
+    /* The timer counts 128 steps of 32 cycles. Reload starts 34 cycles
+     * before the next DAC write, two cycles earlier modulo 32. A timer
+     * increment during the three-cycle reload gets overwritten. */
+    music_state.loop_cycles += 4096 - hold - (starting ? 0 : 34);
+    if (((unsigned)(-music_state.loop_cycles - 2) & 31u) >= 29u)
+        music_state.loop_cycles += 32;
+}
+
+static int music_loop_sample(void)
+{
+    if (!music_state.duration) music_loop_block();
+    if (music_state.dac_clock <= 0) {
+        music_state.level = music_voice(&music_state.lead);
+        music_state.dac_clock += 34 * 12;
+        /* The timer is tested two cycles after the DAC write. */
+        if (music_state.loop_cycles <= 2) music_loop_block();
+        else music_state.loop_cycles -= 34;
+    }
+    music_state.dac_clock -= 100;
+    return (int)(music_state.level * (8000.0 / 96.0));
 }
 
 static int music_sample(void)
 {
     if (!music_busy()) return 0;
+    if (music_state.mode == MUSIC_SHORT) return music_loop_sample();
     /* 6 MHz / 15 = 400 kHz. A timer tick takes 128 * 32 machine
      * cycles. The DAC loop takes 34. Twelve units per cycle gives
      * exactly 100 units per 48 kHz output sample, without drift. */
     if (music_state.tick_clock <= 0) {
         int hold = 0;
         /* At block boundaries the DAC holds while the sequencer works.
-         * Approximate the extra cycles spent polling a looping command,
-         * retuning two voices during attack, or sustaining a duet. */
+         * Approximate the extra cycles spent retuning two voices
+         * during attack or sustaining a duet. */
         if (music_state.duration) {
-            if (music_state.mode == MUSIC_SHORT) hold = 74;
-            else if (music_state.mode == MUSIC_GATED && music_state.age < 3u) hold = 38;
+            if (music_state.mode == MUSIC_GATED && music_state.age < 3u) hold = 38;
             else hold = 16;
         }
         music_tick();

@@ -161,7 +161,7 @@ static uint8_t dk_tiles[1024]; /* $7400..77FF */
 
 /* Sprite records are x, image, palette, y in the original buffer.
  * The first twelve records hold Kong's group and the captive.
- * A direct adapter needs these 48 bytes to move the group together. */
+ * A direct adapter keeps those 48 bytes plus the flame's visibility. */
 #if defined(EB_HW_SPRITE_WRITE) != defined(EB_HW_SPRITES_CLEAR)
 #error "Provide both EB_HW_SPRITE_WRITE and EB_HW_SPRITES_CLEAR"
 #endif
@@ -170,6 +170,7 @@ static uint8_t dk_sprites[384]; /* $6900..6A7F, 96 four-byte sprites */
 #define dk_pose dk_sprites
 #define DK_COMMIT_POSE(slot)
 #define DK_COMMIT_GROUP()
+#define DK_MARK_OIL_VISIBLE()
 #define EB_HW_SPRITE_WRITE(slot, x, y, image, palette) dk_buffer_sprite(slot, x, y, image, palette)
 #define EB_HW_SPRITES_CLEAR() dk_clear_sprite_buffer()
 #define dk_clear_sprites() EB_HW_SPRITES_CLEAR()
@@ -196,8 +197,25 @@ static void dk_clear_sprite_buffer(void)
     for (i = 0u; i < 384u; ++i) dk_sprites[i] = 0u;
 }
 
+/* $03F2 writes just the image byte at $6A29. A coin can clear the
+ * display while the demo's oil timer is still running. Keep X hidden. */
+static void dk_flame_image(uint8_t image)
+{
+    dk_sprites[74u * 4u + 1u] = image;
+}
+
 #else
 static uint8_t dk_pose[48];
+static uint8_t dk_oil_visible;
+#define DK_MARK_OIL_VISIBLE() (dk_oil_visible = 1u)
+
+static void dk_flame_image(uint8_t image)
+{
+    /* The direct sprite API writes a whole record. A hidden slot
+     * needs no update until the next board places the drum again. */
+    if (dk_oil_visible)
+        EB_HW_SPRITE_WRITE(74u, dk_stage.oil.x, dk_stage.oil.y, image, dk_stage.oil.color);
+}
 
 static void dk_hide_sprite(uint8_t slot)
 {
@@ -223,6 +241,7 @@ static void dk_clear_sprites(void)
 {
     uint8_t i;
     for (i = 0u; i < 48u; ++i) dk_pose[i] = 0u;
+    dk_oil_visible = 0u;
     EB_HW_SPRITES_CLEAR();
 }
 #endif
@@ -1081,6 +1100,7 @@ static void dk_girder_objects(void)
     dk_stage.oil.tile = 0x70u;
     dk_stage.oil.color = 1u;
     dk_stage.oil.y = 0xe0u;
+    DK_MARK_OIL_VISIBLE();
     EB_HW_SPRITE_WRITE(74u, dk_stage.oil.x, dk_stage.oil.y,
                        dk_stage.oil.tile, dk_stage.oil.color);
     EB_HW_SPRITE_WRITE(63u, 0x27u, 0xf0u, 0x49u, 0x0cu);
@@ -3187,7 +3207,7 @@ static void dk_foreground(void)
     dk_stage.oil.height = (uint8_t)(dk_stage.ignite & 2u);
     tile = (uint8_t)(0x40u + dk_stage.oil.height);
     if (!(dk_game.idle_counter & 1u)) ++tile;
-    EB_HW_SPRITE_WRITE(74u, dk_stage.oil.x, dk_stage.oil.y, tile, dk_stage.oil.color);
+    dk_flame_image(tile);
 
     /* Sixteen high flame updates queue one fireball for the interrupt.
      * The lower flame first appears on the next oil update. */

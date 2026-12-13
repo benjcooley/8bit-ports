@@ -24,8 +24,9 @@ and invincibility. Inserting a coin interrupts any part of the demo.
 The rankings stay still for 512 frames. After a credit, the active player
 label alternates between visible and blank every 16 frames.
 
-By default the adapter inserts a coin and presses one-player Start. Use **F** or
-`--fast` to run the opening at full speed until the first spawn. The arrow
+By default the adapter inserts a coin, shows two full **1UP** blink cycles
+and presses one-player Start. Press **1** or **Enter** to start sooner.
+Use **F** or `--fast` to skip to the first spawn. The arrow
 keys walk and climb, **Space** jumps, **R** restarts and **Esc** exits.
 Walk right from spawn to the first full ladder at X = 203 and hold **Up**.
 If you stay still, the opening blue barrel hits you. After the death
@@ -52,22 +53,28 @@ continues silently. Skipping the opening or restarting clears queued sound.
 The [mixer](audio.h) binds `EB_HW_AUDIO_COMMAND` and queues 800 mono samples
 per tick at 48 kHz. The [two-voice sequencer](music.h) uses the supplied
 pitch, note and waveform tables. The [sample decoder](sampled.h) plays
-Kong's laugh. Repeated music writes keep the beat, and a held hammer
-pickup can repeat the reward phrase. Footsteps, jumps, stomps and the
-output filters approximate the board's analog circuitry. The
+Kong's laugh. During rests in the girder music the oscillator holds its
+last voltage. The output filter lets that voltage decay, giving each
+new note a distinct attack. Repeated music writes keep the beat, and a
+held hammer pickup can repeat the reward phrase.
+
+Footsteps, jumps, stomps and the output filters approximate the board's
+analog circuitry. The
 [hardware reference](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/dkong_a.cpp)
-documents the wiring and filter components. Exact analog timbre and
-some note transition times remain unverified.
+documents the wiring and filter components. Analog timbre, duet timing
+and transitions between tracks remain approximate.
 
 Display timing uses 60 updates per second with one idle pass per update.
 Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 33 BMPs and
+`--check` exercises normal play and practice mode. It writes 35 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
+* The credit test checks all 64 frames of the blinking label and steady
+  score, then verifies automatic Start. Manual coin play waits for input.
 * The opening, sprite overlap, height screen, walk and jump check rendered player pixels
   and a return to ground level. At spawn the test samples both elbows
   and both feet of Kong, Pauline's hair and face, and the player facing
@@ -92,6 +99,9 @@ root of the tools checkout. Ticks below count from the first spawn.
 
 The [audio checks](check_audio.h) run without speakers. They cover 20 cues,
 music latch repetition, pickup duration, the opening and the death
-sequence. Four reference traces check the time and level of 24,324 DAC
-writes across the three sample selectors and a repeated laugh burst.
+sequence. Five traces check the timing and level of 201,800 DAC writes
+across the first 3.5 seconds of each looping command from a fresh start.
+A separate check measures the second and fourth accents after filtering
+during girder play. Four more traces check 24,324 DAC writes across the
+three sample selectors and a repeated laugh burst.
 `--check --mute` runs the graphics and gameplay checks alone.
