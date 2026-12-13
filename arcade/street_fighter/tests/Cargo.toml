@@ -14,3 +14,7 @@ path = "music.rs"
 
 [dependencies]
 m65c816 = "0.2.4"
+
+[[bin]]
+name = "front"
+path = "front.rs"

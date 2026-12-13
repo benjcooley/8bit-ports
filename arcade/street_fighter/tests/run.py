@@ -86,13 +86,13 @@ class Board:
         self.cpu.mem_write(self.stack - 4, struct.pack(">I", 0x3a794))
         self.execute(0x3a7f0, 0x3a794)
 
-    def tick(self, inputs, sticks):
+    def tick(self, inputs, sticks, panel=0):
         p, q, r, s, mode, side, coins, inhibit = inputs
         self.cpu.mem_write(RAM + 0x728, bytes([mode]))
         self.cpu.mem_write(RAM + 0x722, bytes([side]))
         switches = 0xffff ^ ((coins & 3) | ((coins & 12) << 6))
         self.cpu.mem_write(IO, struct.pack(">HH4B", switches, sticks, r, p, s, q))
-        self.cpu.mem_write(IO + 12, bytes([0, 128 if inhibit else 0]))
+        self.cpu.mem_write(IO + 12, bytes([0, panel | (128 if inhibit else 0)]))
         self.outputs.clear()
         self.execute(self.irq, 0x3a1cc)  # stop just before RTE
         latch = int.from_bytes(self.cpu.mem_read(IO + 28, 2), "big")
@@ -217,14 +217,14 @@ def host(compiler, temp, data):
     print(f"{compiler}: {number} cabinet snapshots match", flush=True)
 
 
-def native(compiler, temp, data, debug):
+def native(compiler, temp, data, debug, runner_name="cabinet", entries=ENTRIES):
     target = temp / "target"
-    subprocess.run(["cargo", "build", "--release", "--locked", "--bin", "cabinet",
+    subprocess.run(["cargo", "build", "--release", "--locked", "--bin", runner_name,
                     "--manifest-path",
                     HERE / "Cargo.toml", "--target-dir", target], check=True)
-    runner = target / "release" / "cabinet"
+    runner = target / "release" / runner_name
     options = ["-O0", "--debug-contracts"] if debug else ["-O1"]
-    for entry in ENTRIES:
+    for entry in entries:
         options.extend(["--entry", entry])
     for cpu in ("6502", "z80", "65816"):
         binary = temp / f"{cpu}.bin"

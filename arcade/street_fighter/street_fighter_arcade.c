@@ -2,8 +2,8 @@
  * interrupt with the cabinet inputs sampled. The adapter handles polarity,
  * device addresses and routing the two bytes of the sound latch.
  *
- * This first slice covers cabinet inputs, task wakeups and sound commands.
- * The 68000 program is only needed by the comparison tests.
+ * The front end currently runs through country confirmation. The adapter
+ * draws the menu from the local tile data without executing any ROM code.
  */
 #include <stdint.h>
 #include <cc8b.h>
@@ -199,6 +199,204 @@ uint8_t sf_cabinet_tick(void)
         if (sf_tasks.state[i] != SF_TASK_WAITING) continue;
         if (!--sf_tasks.delay[i]) sf_tasks.state[i] = SF_TASK_RESUME;
     }
+    return 1u;
+}
+
+/* Foreground tasks started at $3b23c and $3bc80. The active tasks run
+ * in ascending order. A new task below the current slot starts on the
+ * next tick. The original 68000 trap frames become named resume points. */
+enum {
+    SF_MENU_TASK = 1, SF_INSERT_TASK = 3, SF_CREDIT_TASK = 7,
+    SF_TASK_START = 1,
+    SF_INSERT_COIN = 0, SF_PUSH_START, SF_COUNTRY_INTRO, SF_COUNTRY_SELECT,
+    SF_COUNTRY_CHOSEN,
+    SF_CREDIT_LIMIT = 9,
+    SF_SCAN_COINS = 0, SF_METER_BEGIN, SF_METER_END, SF_METER_IDLE
+};
+
+typedef struct {
+    uint8_t credits;             /* $65a..65d, one digit suffices up to 9 */
+    uint8_t partial[SF_COIN_COUNT];
+    uint8_t meters[SF_COIN_COUNT];
+    uint8_t meter_slot, resume;
+} sf_credit_t;
+
+typedef struct {
+    uint8_t phase;
+    uint8_t insert_timer, blink;
+    uint8_t choices;             /* visible start choices, zero while blank */
+    uint8_t shown_credits;       /* display task runs before credit accounting */
+    uint8_t country, column, row;
+} sf_front_t;
+
+CC8B_BSS sf_credit_t sf_credit;
+CC8B_BSS sf_front_t sf_front;
+CC8B_BSS uint16_t sf_coin_lines;
+
+/* $3a28e. Sleep until the interrupt decrements this slot's delay to zero. */
+static void sf_sleep(uint8_t slot, uint8_t delay)
+{
+    sf_tasks.state[slot] = SF_TASK_WAITING;
+    sf_tasks.delay[slot] = delay;
+}
+
+/* $47282. Each scan processes at most one pulse per chute. A partially
+ * paid credit stays with its own chute. Stop accepting at nine credits
+ * even in the middle of an award for a multiple-credit coin. */
+static void sf_count_coin(uint8_t chute)
+{
+    if (sf_credit.credits >= SF_CREDIT_LIMIT) return;
+    if (!(sf_coin_lines & 0x1e0u)) sf_coin_lines |= 0x7070u;
+    if (!sf_coins.pulses[chute]) return;
+    --sf_coins.pulses[chute];
+    ++sf_credit.meters[chute];
+    sf_queue_sound(15u);
+    if (++sf_credit.partial[chute] != sf_coins.coins[chute]) return;
+    sf_credit.partial[chute] = 0u;
+    sf_credit.credits += sf_coins.credits[chute];
+    if (sf_credit.credits >= SF_CREDIT_LIMIT) {
+        sf_credit.credits = SF_CREDIT_LIMIT;
+        sf_coin_lines &= 0x8f8fu;
+    }
+}
+
+/* $471a4..47280 and $4732c. Drive each mechanical counter for six
+ * interrupts before visiting the next one. Coin input continues in the
+ * interrupt while the foreground sleeps. Service credit is separate. */
+static void sf_credit_task(void)
+{
+    static const uint16_t lines[4] = {1u, 2u, 0x100u, 0x200u};
+    uint8_t slot;
+    if (sf_credit.resume == SF_SCAN_COINS) {
+        for (slot = 0u; slot < SF_COIN_COUNT; ++slot) sf_count_coin(slot);
+        if (sf_credit.credits >= SF_CREDIT_LIMIT) sf_coin_lines &= 0x8f8fu;
+        sf_credit.meter_slot = 0u;
+        if (sf_front.phase == SF_INSERT_COIN && sf_credit.credits) {
+            sf_tasks.state[SF_MENU_TASK] = SF_TASK_START;
+            sf_credit.resume = SF_METER_BEGIN;
+            sf_sleep(SF_CREDIT_TASK, 1u);
+            return;
+        }
+    } else if (sf_credit.resume == SF_METER_IDLE) {
+        /* $47148 updates the random sequence, then yields for one tick. */
+        sf_credit.resume = SF_SCAN_COINS;
+        sf_sleep(SF_CREDIT_TASK, 1u);
+        return;
+    } else if (sf_credit.resume == SF_METER_END) {
+        sf_coin_lines &= (uint16_t)~lines[sf_credit.meter_slot];
+        ++sf_credit.meter_slot;
+    }
+    for (slot = sf_credit.meter_slot; slot < SF_COIN_COUNT; ++slot) {
+        if (!sf_credit.meters[slot]) continue;
+        --sf_credit.meters[slot];
+        sf_coin_lines |= lines[slot];
+        sf_credit.meter_slot = slot;
+        sf_credit.resume = SF_METER_END;
+        sf_sleep(SF_CREDIT_TASK, 6u);
+        return;
+    }
+    sf_credit.resume = SF_METER_IDLE;
+    sf_sleep(SF_CREDIT_TASK, 6u);
+}
+
+/* $3ce90..3d01a. A second coin changes the flashing message only
+ * when it is redrawn. Both start switches together request two players. */
+static void sf_start_poll(uint8_t starts)
+{
+    uint8_t cost;
+    if (sf_front.phase == SF_INSERT_COIN) {
+        sf_queue_sound(0x3fu);
+        sf_queue_sound(0x80u);
+        sf_front.phase = SF_PUSH_START;
+        sf_front.choices = sf_credit.credits > 1u ? 2u : 1u;
+    }
+    ++sf_front.blink;
+    if (sf_front.blink == 15u) sf_front.choices = 0u;
+    if (sf_front.blink == 30u) {
+        sf_front.blink = 0u;
+        sf_front.choices = sf_credit.credits > 1u ? 2u : 1u;
+    }
+    sf_front.shown_credits = sf_credit.credits;
+    if (!starts) return;
+    cost = starts == 1u ? 1u : 2u;
+    if (sf_credit.credits < cost) return;
+    sf_credit.credits -= cost;
+    sf_cabinet.active_side = cost == 1u ? 2u : 1u;
+    sf_front.phase = SF_COUNTRY_INTRO;
+    sf_front.choices = sf_front.shown_credits = 0u;
+    sf_queue_sound(0x34u);
+}
+
+/* $3d1a6..3d334. The four-country setting uses the low stick nibble.
+ * Single directions change one axis. Diagonals leave the cursor alone.
+ * Either pressure pad confirms the highlighted country. */
+static void sf_country_poll(void)
+{
+    static const uint8_t countries[4] = {0,2,3,1};
+    uint8_t i, direction;
+    if (sf_front.phase == SF_COUNTRY_INTRO) {
+        for (i = 0u; i < SF_PAD_COUNT; ++i) {
+            sf_pads.armed[i] = sf_pads.measuring[i] = 0u;
+            sf_pads.below_peak[i] = sf_pads.age[i] = sf_pads.peak[i] = 0u;
+        }
+        sf_pads.strength[0] = sf_pads.strength[1] = 0u;
+        sf_cabinet.selection = 2u;
+        sf_front.phase = SF_COUNTRY_SELECT;
+        return;
+    }
+    if (sf_pads.strength[0] || sf_pads.strength[1]) {
+        sf_queue_sound(0x3fu);
+        sf_cabinet.selection = 0u;
+        sf_front.phase = SF_COUNTRY_CHOSEN;
+        return;
+    }
+    direction = (uint8_t)(~sf_latched_sticks & 15u);
+    if (direction == 8u) sf_front.row = 0u;
+    if (direction == 4u) sf_front.row = 1u;
+    if (direction == 2u) sf_front.column = 0u;
+    if (direction == 1u) sf_front.column = 1u;
+    sf_front.country = countries[(sf_front.row << 1) | sf_front.column];
+}
+
+/* Begin with the credit and insert-coin tasks active. The preceding
+ * operator checks, background sequence and title animation are pending. */
+void sf_front_reset(uint8_t switches)
+{
+    uint8_t slot;
+    sf_cabinet_reset(switches);
+    sf_cabinet.selection = sf_cabinet.active_side = 0u;
+    sf_cabinet.coin_down = sf_cabinet.inhibit = 0u;
+    sf_sticks = 0xffffu;
+    sf_coin_lines = 0x7070u;
+    for (slot = 0u; slot < SF_COIN_COUNT; ++slot) {
+        sf_credit.partial[slot] = sf_credit.meters[slot] = 0u;
+    }
+    sf_credit.credits = sf_credit.meter_slot = sf_credit.resume = 0u;
+    sf_front.phase = SF_INSERT_COIN;
+    sf_front.insert_timer = 40u;
+    sf_front.blink = sf_front.choices = sf_front.shown_credits = 0u;
+    sf_front.country = sf_front.row = sf_front.column = 0u;
+    sf_sleep(SF_INSERT_TASK, 1u);
+    sf_sleep(SF_CREDIT_TASK, 1u);
+}
+
+/* Return the sound latch strobe. A confirmed country hands control to
+ * the next task at $3d334. This translation stops at that boundary. */
+uint8_t sf_front_tick(uint8_t starts)
+{
+    if (!sf_cabinet_tick()) return 0u;
+    if (sf_tasks.state[SF_MENU_TASK] == SF_TASK_START ||
+        sf_tasks.state[SF_MENU_TASK] == SF_TASK_RESUME) {
+        if (sf_front.phase <= SF_PUSH_START) sf_start_poll(starts & 3u);
+        else sf_country_poll();
+        if (sf_front.phase == SF_COUNTRY_CHOSEN) sf_tasks.state[SF_MENU_TASK] = 0u;
+        else sf_sleep(SF_MENU_TASK, 1u);
+    }
+    /* $3e380..3e3d0. The insert message is visible for half a cycle. */
+    if (sf_front.phase == SF_INSERT_COIN && !--sf_front.insert_timer)
+        sf_front.insert_timer = 40u;
+    sf_sleep(SF_INSERT_TASK, 1u);
+    if (sf_tasks.state[SF_CREDIT_TASK] == SF_TASK_RESUME) sf_credit_task();
     return 1u;
 }
 

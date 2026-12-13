@@ -12,9 +12,17 @@ from music import DIGEST as MUSIC_DIGEST
 from run import CORE, ROOT, main_image
 
 TOOLS = ROOT / "compiler/target/release"
-# Keep the PC-relative switch mask table at $3a114 out of the instruction stream.
-RANGES = ((0x3a000, 0x3a114), (0x3a11c, 0x3a1ce), (0x3a318, 0x3a378),
-          (0x3a3c4, 0x3a510), (0x3a768, 0x3a816), (0x3a902, 0x3a91e))
+# Keep PC-relative data and selector jump tables out of the instruction stream.
+RANGES = (
+    (0x3a000, 0x3a114), (0x3a11c, 0x3a2c0), (0x3a2cc, 0x3a378),
+    (0x3a3c4, 0x3a5b6), (0x3a632, 0x3a6a2), (0x3a6b4, 0x3a718),
+    (0x3a768, 0x3a816), (0x3a902, 0x3a91e), (0x3a9aa, 0x3a9de),
+    (0x3ab36, 0x3adbc), (0x3ae78, 0x3ae96),
+    (0x3b0b2, 0x3b158), (0x3b160, 0x3b176), (0x3b17e, 0x3b26c),
+    (0x3bc7c, 0x3bd96), (0x3ce90, 0x3cff2),
+    (0x3d01a, 0x3d2ac), (0x3d2b0, 0x3d2d8), (0x3d2e8, 0x3d334),
+    (0x3e336, 0x3e438), (0x47144, 0x4727a), (0x47282, 0x47354),
+)
 NOTES = {
     0x141ea: "Coin ratios, two bytes per setting",
     0x3a000: "Reset and service mode check",
@@ -35,6 +43,14 @@ NOTES = {
     0x3a796: "Queue three startup commands",
     0x3a7f0: "Append a sound command unconditionally",
     0x3a902: "Fill sixteen words",
+    0x3a1ce: "Foreground task scheduler",
+    0x3ab8e: "Draw menu text from a descriptor",
+    0x3ac2c: "Draw double-size text in four quadrants",
+    0x3b0b2: "Start the title and credit tasks",
+    0x3bc7c: "Title sequence and insert-coin task setup",
+    0x3d1a6: "Four-country selector",
+    0x3e336: "Blink insert-coin prompt until a credit arrives",
+    0x47144: "Apply coin ratios and time meter pulses",
 }
 
 

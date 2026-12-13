@@ -2,10 +2,32 @@
 
 [Portable C](street_fighter_arcade.c) · [Remaining work](UNFINISHED.md)
 
-This first checkpoint handles pressure-sensitive controls, coin pulses,
-task wakeups and the sound command queue in the SFE arcade set. The Z80
-music code handles FM initialization and command filtering. **There is
-no playable build yet.**
+The SDL2 preview accepts coins, starts a one- or two-player game and
+lets you move and confirm the country selector. **It stops before the
+first fight.** The portable C core handles the cabinet inputs, foreground
+tasks and sound queue. The Z80 music port covers FM initialization and
+command filtering.
+
+## Try the menu
+
+From the cc8b checkout, use a C99 compiler, SDL2 with `sdl2-config` and
+the local SFE archive. The launcher extracts the menu data, characters and
+palette into memory. The game runs as C.
+
+```sh
+python3 -B ports/arcade/street_fighter/preview/run.py ~/Downloads/sf.zip
+```
+
+Press **5** or **6** for a coin. Use **1** for one player or **2** for two
+players with at least two credits. Move with the **arrow keys** and press
+**Space** for a pressure pulse. **R** resets and **Esc** exits. The preview
+holds a static logo during the insert prompt and shows the country cursor
+over an empty background. The window title marks the end of the test and
+the last cursor position stays visible. There is no audio playback.
+
+Add `--check` to run both Start paths, insufficient credit, selection,
+confirmation and reset without opening a window. The adapter writes
+captures to `build/street-fighter-preview/`.
 
 ## What runs
 
@@ -16,7 +38,11 @@ arms a pad. A later reading above 15 starts a hit. The peak survives until
 two consecutive readings fall below it. On the next poll the game accepts
 the peak if the press lasted fewer than 15 samples.
 
-Call `sf_cabinet_reset(dips)` with the low six board switch bits, then
+Call `sf_front_reset(dips)` and then `sf_front_tick(starts)` once per tick
+for the complete menu test. Set bit 0 for one player or bit 1 for two
+players. The foreground tick calls the cabinet interrupt internally.
+
+For the cabinet alone call `sf_cabinet_reset(dips)` with the low six board switch bits, then
 `sf_cabinet_tick()` once per interrupt. A return value of one requests a
 sound latch write, including the idle word `$FFFF`. An inhibited tick
 samples pressure and coins and leaves the sound queue and task timers
@@ -30,6 +56,9 @@ producer can wrap onto an unread command.
 | 68000 `$3A0F2`, `$3A330` | Count releases after 1–99 active ticks |
 | 68000 `$3A778`, `$3A7F0`, `$3A160` | Initialize, enqueue and publish 16-bit commands |
 | 68000 `$3A19E` | Wake sleeping tasks when their byte delays reach zero |
+| 68000 `$47144` | Apply coin ratios and time the four meter outputs |
+| 68000 `$3E336`, `$3CE90` | Blink insert and start prompts, check and debit credits |
+| 68000 `$3D1A6` | Choose and confirm one of four countries |
 | Music Z80 `$0070`, `$019D` | Reset the FM device and decide when to dispatch a new cue |
 
 ## Reproduce the checks
@@ -46,12 +75,43 @@ py=build/sf-checks/bin/python
 "$py" -m pip install unicorn==2.1.4 capstone==5.0.9
 "$py" -B "$game/tests/run.py" ~/Downloads/sf.zip --cc clang --cc gcc-16 --native
 "$py" -B "$game/tests/run.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
+"$py" -B "$game/tests/front.py" ~/Downloads/sf.zip --cc clang --cc gcc-16 --native
+"$py" -B "$game/tests/front.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
 "$py" -B "$game/tests/listings.py" ~/Downloads/sf.zip
 ```
 
 The host-only comparison works without `--native`. Pass only the **--cc**
 options for compilers installed on your machine. Capstone is needed only
 to generate local listings.
+
+### Menu and credit tasks
+
+The [foreground test](tests/front.py) starts at the insert and credit
+tasks with a ready board, initialized control table and blank text plane.
+It runs the SFE interrupt and original task instructions. A test scheduler
+handles the create, cancel and sleep traps, preserving CPU contexts and
+resuming slots 1, 3 and 7 in order. Execution stops at `$3D334` after
+confirmation. This skips the boot sequence and attract animation.
+
+Clang and GCC 16 matched the checked cabinet, credit and selection state
+and all 2,048 text cells on **21,644 ticks**. All 64 DIP pairs were tried
+on each chute. The 18 start scenarios cover one to three credits, all
+three Start masks, all 16 direction masks and both pressure pads. Four
+starts failed for insufficient credit and 14 reached country confirmation.
+The comparison covers tile words before the preview adds its static logo
+or holds its last frame. Pixel colors still need a display reference.
+
+The [native replay](tests/front.rs) matched the host state on each tick
+with optimization and again with debug contracts. Each row includes
+the cabinet, menu and credit logic linked together at `-O1` with only
+`sf_front_reset` and `sf_front_tick` exported. Rendering, device I/O
+and music playback are excluded.
+
+| Target | Code bytes | Constants | BSS | Fast storage including scratch | Mean tick instructions | Mean clocks | Peak clocks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6502 | 2,433 | 28 | 101 | 120 | 485.9 | 1,457.2 | 2,497 |
+| Z80 | 1,971 | 28 | 190 | — | 527.3 | 4,611.2 | 7,288 |
+| 65816 | 2,382 | 28 | 101 | 120 | 485.1 | 1,462.5 | 2,498 |
 
 ### Cabinet processor
 
@@ -89,7 +149,7 @@ Video traffic, foreground tasks, music work and device access are excluded.
 | 65816 | 1,267 | 16 | 81 | 108 | 596.4 | 1,744.6 | 2,570 |
 
 The [listing generator](tests/listings.py) writes private raw and annotated
-listings beside the C file. It decodes 268 verified 68000 instructions
+listings beside the C file. It decodes 1,287 aligned 68000 instructions
 as comments on byte directives and checks the complete 393,216-byte
 image by reading those bytes back. The toolchain lacks a 68000 backend,
 so this checks data preservation only. The Z80 music listings assemble

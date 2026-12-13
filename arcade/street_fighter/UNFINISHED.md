@@ -2,24 +2,26 @@
 
 [Run the reference and native checks](README.md#reproduce-the-checks).
 
-The SFE cabinet and music tests cover the interrupt inputs, task delays,
-sound queue and the FM reset and command gate. There is no title screen,
-fight loop, playable adapter or audio playback.
+[Try the SDL2 menu](README.md#try-the-menu). The SFE port accepts coins,
+checks credits for both Start buttons and confirms a country. Clang, GCC
+and linked 6502, Z80 and 65816 code agreed on 21,644 foreground ticks.
+The host matched the original text plane each tick. The cabinet and
+FM command checks still pass separately.
 
 ## Next checkpoint
 
-Trace the initial foreground task at `$3B0B2` and the scheduler at
-`$3A1CE`. Follow the pulse counters into credit accounting, then carry a
-coin and a Start press through the first visible transition. Check both
-players on the supplied revision. Keep pressure measurements separate
-from any mapping to a digital controller.
+Trace the country branch at `$3D334` through opponent selection and the
+first round setup. Decode the scrolling map and compare both the selected
+country and its background against the supplied revision. Add the selector
+timeout, remaining DIP modes and player-two input checks.
 
-Remaining work includes task scheduling, player and opponent state,
-motion, collisions, rounds, scoring, stage data, graphics and sound.
-The music test ends at command dispatch. Sample processor operation,
-FM timing, service mode and interactions between processors are open.
-The cabinet comparisons cover selected original paths, with injected
-state for boundary cases. A complete original-machine replay is pending.
+The SDL preview holds a logo during the missing attract animation, draws
+only the text plane and stops at confirmation. Its keyboard pressure pulse
+and 60 Hz pacing are provisional. The reference test substitutes a task
+scheduler and skips cold boot and service mode. Combat, motion, collisions,
+scoring, stage rendering and playable target builds remain open. The
+music test ends at dispatch. Sample playback, FM timing and scheduling
+between processors still need verification.
 
 ## Destination fit
 
