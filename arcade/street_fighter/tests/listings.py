@@ -21,7 +21,13 @@ RANGES = (
     (0x3b0b2, 0x3b158), (0x3b160, 0x3b176), (0x3b17e, 0x3b26c),
     (0x3bc7c, 0x3bd96), (0x3ce90, 0x3cff2),
     (0x3d01a, 0x3d2ac), (0x3d2b0, 0x3d2d8), (0x3d2e8, 0x3d334),
-    (0x3e336, 0x3e438), (0x47144, 0x4727a), (0x47282, 0x47354),
+    (0x3d334, 0x3d34c), (0x3d35c, 0x3d7e2), (0x3d7fe, 0x3d878),
+    (0x3d922, 0x3da00), (0x3e336, 0x3e438), (0x3e772, 0x3e79a),
+    (0x3e7ca, 0x3e7e4), (0x3e7f4, 0x3e866), (0x3e8a6, 0x3e8bc),
+    (0x3e8cc, 0x3e940), (0x3e9ae, 0x3ea28), (0x3eaa8, 0x3eb14),
+    (0x3eb64, 0x3ec24), (0x41334, 0x41350), (0x426f2, 0x42722),
+    (0x42782, 0x427b2), (0x42812, 0x42828), (0x42848, 0x42884),
+    (0x4389a, 0x438ba), (0x47144, 0x4727a), (0x47282, 0x47354),
 )
 NOTES = {
     0x141ea: "Coin ratios, two bytes per setting",
@@ -50,6 +56,16 @@ NOTES = {
     0x3bc7c: "Title sequence and insert-coin task setup",
     0x3d1a6: "Four-country selector",
     0x3e336: "Blink insert-coin prompt until a credit arrives",
+    0x3d334: "Select fifteen route tables from the confirmed country",
+    0x3d548: "Create slot two for the presentation sequence",
+    0x3d598: "Bind player and opponent control records",
+    0x3d922: "First round setup handoff",
+    0x3e772: "Wait for a presentation request",
+    0x3e8a6: "Draw the country name and queue the announcement",
+    0x3e9ae: "Select the matchup presentation",
+    0x3eb64: "Announce the round and clear its text",
+    0x41334: "Request a presentation, wait for acknowledgement",
+    0x4389a: "Load the opponent descriptor from the current route",
     0x47144: "Apply coin ratios and time meter pulses",
 }
 

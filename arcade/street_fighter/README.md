@@ -77,6 +77,7 @@ py=build/sf-checks/bin/python
 "$py" -B "$game/tests/run.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
 "$py" -B "$game/tests/front.py" ~/Downloads/sf.zip --cc clang --cc gcc-16 --native
 "$py" -B "$game/tests/front.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
+"$py" -B "$game/tests/handoff.py" ~/Downloads/sf.zip
 "$py" -B "$game/tests/listings.py" ~/Downloads/sf.zip
 ```
 
@@ -112,6 +113,49 @@ and music playback are excluded.
 | 6502 | 2,433 | 28 | 101 | 120 | 485.9 | 1,457.2 | 2,497 |
 | Z80 | 1,971 | 28 | 190 | — | 527.3 | 4,611.2 | 7,288 |
 | 65816 | 2,382 | 28 | 101 | 120 | 485.1 | 1,462.5 | 2,498 |
+
+### First round handoff in the original program
+
+[The reference replay](tests/handoff.py) follows all four country choices
+for both one and two players. Only the original SFE code runs after
+confirmation. The C port still stops at `$3D334`. The test resumes the
+presentation task in slot 2 between slots 1 and 3. It uses the same ready
+board, one coin per player, Start, two single-direction inputs and a first
+pad sequence of 15, 16, 180, 180, 50, 0, 0. All controls are then released.
+
+With the four-country setting, the route byte at `A5+$726` loads fifteen
+tables at `A5+$748`. The first encounter starts with `+$723` and `+$724`
+both zero. The opponent lookup at `$4389A` uses the first table and entry
+`2 * country_progress + opponent_in_country`. For one player it writes
+the descriptor to `A5+$716`. For two players it skips the CPU opponent.
+
+| Route | Direction | Country | Cue | First CPU descriptor | Layer offsets at handoff |
+| ---: | --- | --- | ---: | ---: | --- |
+| 0 | Up, left | Japan | `$8F` | `$169CE` | `$1D40`, `$1800` |
+| 1 | Down, right | China | `$92` | `$1711E` | `$2C40`, `$3E00` |
+| 2 | Up, right | U.S.A. | `$90` | `$16EAE` | `$24C0`, `$2B00` |
+| 3 | Down, left | England | `$91` | `$175FE` | `$33C0`, `$5100` |
+
+Count the entry to `$3D334` as tick zero. The menu requests each sequence
+through `$41334` and waits for slot 2 to clear bit 5 of `A5+$728`.
+The cue ticks below record calls at `$3A7B6` before latch delivery.
+
+| Tick | Event |
+| ---: | --- |
+| 1–2 | Request 2, then the country cue |
+| 93 | Request 4 and matchup cue `$33` |
+| 245 | Request 5 for the round announcement |
+| 251 | Cue `$97`, then `$0B` |
+| 409, 411 | Cue `$27`, then `$3F` |
+| 414 | Both actors and HUD initialized at `$3D922` |
+
+At this boundary A4 is `$FFE000` and A5 is `$FF8000`. Actors at
+`A4+$400` and `A4+$A00` point at their own and opposing control records
+at offsets `+$38` and `+$3C`. Player one uses `A5+$6B0`. Side mode 2
+selects the CPU record at `A5+$704` and mode 1 selects player two at
+`A5+$6DA`. The test stops before the call at `$3D922`. It checks the
+handoff and command order only. Fighter names, presentation pixels,
+audible timing, the full scheduler and the fight loop still need checks.
 
 ### Cabinet processor
 
@@ -149,7 +193,7 @@ Video traffic, foreground tasks, music work and device access are excluded.
 | 65816 | 1,267 | 16 | 81 | 108 | 596.4 | 1,744.6 | 2,570 |
 
 The [listing generator](tests/listings.py) writes private raw and annotated
-listings beside the C file. It decodes 1,287 aligned 68000 instructions
+listings beside the C file. It decodes 1,793 aligned 68000 instructions
 as comments on byte directives and checks the complete 393,216-byte
 image by reading those bytes back. The toolchain lacks a 68000 backend,
 so this checks data preservation only. The Z80 music listings assemble

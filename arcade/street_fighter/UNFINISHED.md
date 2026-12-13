@@ -10,9 +10,10 @@ FM command checks still pass separately.
 
 ## Next checkpoint
 
-Trace the country branch at `$3D334` through opponent selection and the
-first round setup. Decode the scrolling map and compare both the selected
-country and its background against the supplied revision. Add the selector
+Translate the [original first-round handoff](README.md#first-round-handoff-in-the-original-program)
+from `$3D334` through `$3D922`. The reference test reaches that point 414
+ticks after confirmation in eight cases. Bind both actors, decode the
+scrolling map and compare the presentation requests and layer offsets. Add the selector
 timeout, remaining DIP modes and player-two input checks.
 
 The SDL preview holds a logo during the missing attract animation, draws

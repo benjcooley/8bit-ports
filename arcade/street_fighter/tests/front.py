@@ -27,6 +27,9 @@ class Foreground(Board):
     the first country-specific branch. No title-animation task is run.
     """
 
+    slots = (MENU, INSERT, COIN)
+    stop_at = 0x3d334
+
     def __init__(self, image):
         super().__init__(image)
         self.image = image
@@ -54,7 +57,7 @@ class Foreground(Board):
 
     def dispatch(self):
         cabinet = self.cpu.context_save()
-        for self.slot in (MENU, INSERT, COIN):
+        for self.slot in self.slots:
             task = RAM + 6 + self.slot * 16
             if self.cpu.mem_read(task, 1)[0] not in (1, 2):
                 continue
@@ -66,9 +69,9 @@ class Foreground(Board):
             else:
                 self.cpu.context_restore(source)
                 pc = self.cpu.reg_read(UC_M68K_REG_PC)
-            self.cpu.emu_start(pc, 0x3d334, count=30000)
+            self.cpu.emu_start(pc, self.stop_at, count=30000)
             end = self.cpu.reg_read(UC_M68K_REG_PC)
-            if end == 0x3d334:
+            if end == self.stop_at:
                 self.cpu.mem_write(task, bytes(2))
             elif end != 0x3a288:
                 raise AssertionError(f"Task {self.slot} stalled at {end:#x}")
