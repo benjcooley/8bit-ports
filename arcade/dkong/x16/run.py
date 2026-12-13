@@ -7,7 +7,6 @@ import subprocess
 
 import audio
 import video
-import walk
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -88,8 +87,7 @@ def build(archive=ARCHIVE, out=BUILD):
         subprocess.run(["cargo", "build", "--release", "--manifest-path",
                         ROOT / "compiler/Cargo.toml", "--bin", "cc8b"], check=True)
     layout(out)
-    audio.generate(archive, out / "music.inc")
-    walk.generate(out / "walk.bin")
+    audio.generate(archive, out)
     [(base, graphics)] = video.assets(archive)
     if base != 0 or len(graphics) != 0x6000:
         raise ValueError("Expected one 24 KiB VERA block at address zero")
@@ -105,7 +103,7 @@ def build(archive=ARCHIVE, out=BUILD):
                         "-o", obj], cwd=out, check=True)
         return obj
 
-    objects = [assemble(n) for n in ("main", "input", "audio", "walk", "video")]
+    objects = [assemble(n) for n in ("main", "input", "audio", "pcm", "video")]
     subprocess.run(["ld65", "-C", HERE / "game.cfg", "-o", "game.bin", "-Ln", "game.lbl",
                     "-m", "game.map", *objects, "core.o"], cwd=out, check=True)
     game = (out / "game.bin").read_bytes()

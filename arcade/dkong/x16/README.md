@@ -36,15 +36,15 @@ high-score entry and two-player handoff are still in progress.
 at bank 1. It expands the artwork into fixed RAM, copies it into VERA,
 then expands the resident program over the same temporary buffer.
 The bank window returns to bank 0 before the first KERNAL input call.
-The 34,708-byte build uses the following layout.
+The 37,683-byte build uses the following layout.
 
 | Region | Use |
 | --- | --- |
 | CPU `$22–$3F` | Adapter scratch, shared with the loader at boot |
 | CPU `$40–$D3` | cc8b temporaries and static call frames |
 | CPU `$0801–$09FF` | BASIC stub and loader |
-| CPU `$0A00–$87D2` | 32,211 bytes of resident code and constants |
-| CPU `$87D3–$9145` | 2,419 bytes of zero-initialized state |
+| CPU `$0A00–$9485` | 35,462 bytes of resident code and constants |
+| CPU `$9486–$9DF8` | 2,419 bytes of zero-initialized state |
 | VERA `$00000–$05FFF` | Characters, sprites, tile map and palette banks |
 | VERA `$1F9C0–$1FFFF` | PSG, active palette and sprite registers |
 
@@ -58,12 +58,18 @@ immediately during the spawn countdown.
 
 [The sound driver](audio.s) uses six PSG channels with short volume ramps
 at note boundaries. The impact sound uses a low, irregular triangle.
-[The walking sound](walk.py) comes from the desktop analog circuit model.
+[The walking sound](pcm.py) comes from the desktop analog circuit model.
 The builder renders four footfalls, filters them and converts them to
 signed mono samples at 12,207 Hz. The PCM FIFO plays each attack and
 release. The four samples repeat in order, so long walks differ from
-the continuously running desktop oscillators. Music, calls and analog
-effects are approximations.
+the continuously running desktop oscillators.
+
+The builder uses the [desktop mixer](../preview/audio.h) to decode the
+`$FE` call from the supplied sound bank. The opening and broken-heart
+sequences share one 3,328-byte sample at 6,103.5 Hz. Each sequence keeps
+its own spacing, rounded to the nearest frame. The first ten frames of
+each call are quiet. The [PCM driver](pcm.s) loads the entire call in
+one pass. Music and other analog effects remain approximations.
 
 ## Checks
 
@@ -77,13 +83,14 @@ done
 ```
 
 The input test stubs the KERNAL calls. The sound test checks the PSG
-ramps and PCM uploads. The display test compares 30 full frames against
+ramps, footfall uploads, both call sequences, the 47 Hz peak and restart
+during a call. The display test compares 30 full frames against
 the desktop renderer at RGB444 precision. The package test executes the
 actual decompressor, checks both expanded blocks and compares 1,270
 snapshots of the game, actors, tiles and sprites against C through the
 first ladder climb. It supplies the two input bytes after device polling.
-The measured peak after input was 59,741 cycles in active play and
-212,695 cycles for the initial board draw.
+The measured peak after input was 59,357 cycles in active play and
+212,698 cycles for the initial board draw.
 
 A separate emulator run with R48 firmware verified the credit prompt,
 opening, first board, walking, jumping, restart, another start and exit

@@ -1,10 +1,10 @@
-; Native 60 Hz VERA PSG adapter. The game owns the sound latches.
+; Native 60 Hz VERA sound adapter. The game owns the sound latches.
 ; The first two voices form a duet. Independent sweeps, prizes,
-; jumps and impacts use one channel each. A/X/Y and $30..31 are scratch.
+; jumps and impacts use one channel each. A/X/Y and $30..33 are scratch.
 .setcpu "65C02"
 .include "layout.inc"
 .export dk_audio_init, dk_audio_tick, dk_audio_stop
-.import dk_walk_init, dk_walk_play, dk_walk_stop
+.import dk_pcm_init, dk_pcm_stop, dk_walk_play, dk_call_play
 
 stream = $30
 addr_l = $9f20
@@ -69,7 +69,7 @@ attenuation:
     dex
     bpl :-
     jsr present
-    jsr dk_walk_stop
+    jsr dk_pcm_stop
     jsr select_psg
     ldx #64
 clear:
@@ -85,7 +85,7 @@ clear:
     stz state,x
     dex
     bpl clear
-    jsr dk_walk_init
+    jsr dk_pcm_init
     jmp dk_audio_stop
 .endproc
 
@@ -241,6 +241,18 @@ event:
     sta remaining,x
     iny
     lda (stream),y
+    cmp #play_call
+    bne pitch
+    ; The usual track timer spaces the three calls. Leave the duet
+    ; silent while VERA drains the sample independently of this loop.
+    iny
+    iny
+    tya
+    sta cursor,x
+    jsr dk_call_play
+    ldx #music
+    bra mute
+pitch:
     phy
     tay
     lda pitch_lo,y

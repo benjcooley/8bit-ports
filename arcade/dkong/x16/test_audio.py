@@ -4,6 +4,7 @@ Requires ca65, ld65, py65==1.2.0 and the local archive used by the build.
 """
 
 import argparse
+from cmath import exp, pi
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,7 +12,6 @@ import tempfile
 from py65.devices.mpu65c02 import MPU
 
 import audio
-import walk
 
 HERE = Path(__file__).resolve().parent
 FIELDS = ("mode", "music", "tune", "tune_ticks", "coin_sound", "footstep",
@@ -43,35 +43,35 @@ class PSG:
             if value == 0x80:
                 self.fifo.clear()
             else:
-                assert value == 7 and self.ram[0x9f3c] == 32 and len(self.fifo) == 1024
+                rate = self.ram[0x9f3c]
+                assert (rate, value, len(self.fifo)) in ((32, 7, 1024), (16, 5, 3328))
                 self.uploads.append(bytes(self.fifo))
             self.ram[address] = value
         elif address == 0x9f3c:
             if value:
-                assert value == 32 and len(self.fifo) == 1024 and self.ram[0x9f3b] == 0x80
+                assert self.fifo and self.ram[0x9f3b] == 0x80
             self.ram[address] = value
         elif address == 0x9f3d:
-            assert not self.ram[0x9f3c]
+            assert not self.ram[0x9f3c] and len(self.fifo) < 4095
             self.fifo.append(value)
         else:
             assert address in (0x30, 0x31, 0x32, 0x33, 0x9f20, 0x9f21, 0x9f22, 0x9f25) or \
-                   0x100 <= address < 0x200 or 0x4000 <= address < 0x4100
+                   0x100 <= address < 0x200 or 0x5000 <= address < 0x5100
             self.ram[address] = value
 
 
 def check(archive, work):
-    audio.generate(archive, work / "music.inc")
-    walk.generate(work / "walk.bin")
+    audio.generate(archive, work)
     (work / "layout.inc").write_text("".join(
         f"DK_{name.upper()} = ${0x400 + index:04x}\n" for index, name in enumerate(FIELDS)))
     (work / "test.cfg").write_text("""
-        MEMORY { ROM: start=$2000, size=$2000, file=%O;
-                 RAM: start=$4000, size=$100, file=""; }
+        MEMORY { ROM: start=$2000, size=$3000, file=%O;
+                 RAM: start=$5000, size=$100, file=""; }
         SEGMENTS { CODE: load=ROM; RODATA: load=ROM; BSS: load=RAM, type=bss; }
     """)
     subprocess.run(["ca65", "-I", work, HERE / "audio.s", "-o", "audio.o"], cwd=work, check=True)
-    subprocess.run(["ca65", HERE / "walk.s", "-o", "walk.o"], cwd=work, check=True)
-    subprocess.run(["ld65", "-C", "test.cfg", "audio.o", "walk.o", "-o", "audio.bin",
+    subprocess.run(["ca65", HERE / "pcm.s", "-o", "pcm.o"], cwd=work, check=True)
+    subprocess.run(["ld65", "-C", "test.cfg", "audio.o", "pcm.o", "-o", "audio.bin",
                     "-Ln", "audio.lbl"], cwd=work, check=True)
     labels = {name: int(addr, 16) for _, addr, name in
               (line.split() for line in (work / "audio.lbl").read_text().splitlines())}
@@ -88,9 +88,13 @@ def check(archive, work):
         psg.ram[0x9f25] = 1
         for channel, levels in enumerate(psg.levels):
             levels[:] = [psg.regs[4*channel + 2] & 63]
+        uploads = len(psg.uploads)
         before = cpu.processorCycles
         while cpu.pc != 0xffff:
             cpu.step()
+            assert cpu.processorCycles - before < 60000
+        # Only the single 13-page call upload needs a larger budget.
+        if uploads == len(psg.uploads) or len(psg.uploads[-1]) == 1024:
             assert cpu.processorCycles - before < 34000
         assert cpu.sp == 0xff and psg.ram[0x9f25] == 0
         if name == "tick":
@@ -155,16 +159,47 @@ def check(archive, work):
     assert not tick(music=11, tune=13, tune_ticks=1)[0]
     state = tick(music=11)
     assert state[0] and state[3]
+    # The opening and broken-heart playlists share one recorded sound.
+    # Keep the short quiet lead-in, two voiced sections and silent release.
+    burst = (work / "call.bin").read_bytes()
+    signed = memoryview(burst).cast("b")
+    assert signed[0] == 0 and not any(signed[-32:])
+    # At the actual FIFO clock the low peak of the desktop call is 47 Hz.
+    # Check its strength as well as the much faster voiced oscillations.
+    phase = 2j * pi * 47 / (25000000 / 512 * 16 / 128)
+    low_peak = 2 * abs(sum(v * exp(i * phase) for i, v in enumerate(signed))) / len(signed)
+    assert 12 < low_peak < 14
+    quiet = sum(v*v for v in signed[:1000])
+    for start in (1050, 2100):
+        body = signed[start:start+1000]
+        assert sum(v*v for v in body) > 30 * quiet > 0
+        assert 290 <= sum((a < 0) != (b < 0) for a, b in zip(body, body[1:])) <= 310
+
     for cue, length in ((1, 314), (2, 155), (5, 390), (7, 225), (12, 393), (14, 182), (15, 110)):
+        starts = []
         gates = []
         for i in range(length+1):
+            before = len(psg.uploads)
             state = tick(tune=cue, tune_ticks=max(0, 3-i))
+            if len(psg.uploads) != before:
+                assert psg.uploads[before:] == [burst]
+                starts.append(i)
             if state[0]:
                 gates.append(i)
-        assert gates and not state[0] and not state[1]
-        if cue in (7, 15):
-            starts = [i for i in gates if i - 1 not in gates]
-            assert starts[-3:] == ([117, 160, 204] if cue == 7 else [10, 51, 89])
+            if cue == 15 or (cue == 7 and i >= 98):
+                assert not state[0] and not state[1]
+        assert bool(gates) == (cue != 15) and not state[0] and not state[1]
+        assert starts == {7: [107, 150, 193], 15: [0, 41, 79]}.get(cue, []), starts
+    # A restart during the quiet lead-in must cancel both queued repeats.
+    tick(tune=15, tune_ticks=3)
+    assert psg.uploads[-1] == burst
+    call("stop")
+    assert not psg.fifo and not psg.ram[0x9f3c]
+    call("init")
+    count = len(psg.uploads)
+    for _ in range(110):
+        assert not any(tick(mode=1))
+    assert len(psg.uploads) == count
     assert tick(tune=6, tune_ticks=3)[2]
     assert tick(fall_sound=3)[2]
     assert tick(death_sound=3)[2]

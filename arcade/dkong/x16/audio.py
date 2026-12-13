@@ -1,17 +1,21 @@
-"""Translate the supplied music tables and effect envelopes to VERA PSG events."""
+"""Translate the supplied music tables and effect envelopes to VERA PSG and PCM events."""
 
 from pathlib import Path
 import sys
 
+import pcm
 
-def music_bank(archive):
+CALL = 0xff  # Reserved lead pitch for a PCM event in audio.s.
+
+
+def sound_banks(archive):
     # Reuse the preview's chip checks and its filter for executable regions.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         from preview.run import assets
     finally:
         sys.path.pop(0)
-    return assets(archive)[-4096:-2048]
+    return assets(archive)[-4096:]
 
 
 def phrase(bank, index):
@@ -72,7 +76,9 @@ def sweeps():
 
 
 def generate(archive: Path, out: Path):
-    bank = music_bank(archive)
+    banks = sound_banks(archive)
+    pcm.generate(banks, out)
+    bank = banks[:2048]
     tones = {0: 0}
     tracks = [bytearray() for _ in range(21)]
 
@@ -92,16 +98,15 @@ def generate(archive: Path, out: Path):
         for duration, lead, harmony in phrase(bank, number):
             tracks[key].extend((duration, tone(lead), tone(harmony)))
 
-    # The three calls are a PSG approximation of the recorded bursts. The
-    # first ten frames of each sample are quiet. Their two strongest bands
-    # drift together during the voiced part. Keep the heart duet first.
-    for key, starts in ((7, (117, 160, 204)), (15, (10, 51, 89))):
-        for start in starts:
-            delay = start - sum(tracks[key][::3])
-            tracks[key].extend((delay, 0, 0))
-            for frames, high, low in ((3, 1490, 280), (4, 1510, 250), (4, 1380, 350),
-                                      (3, 1490, 280), (3, 1510, 250), (4, 1380, 350)):
-                tracks[key].extend((frames, tone(high), tone(low)))
+    # Start the full $FE sample at the nearest frame to each dispatch
+    # in the desktop sequencer. The quiet first ten frames are in the PCM.
+    # Command 7 retains its opening duet and the rest before the first call.
+    for key, starts in ((7, (107, 150, 193)), (15, (0, 41, 79))):
+        rest = starts[0] - sum(tracks[key][::3])
+        if rest:
+            tracks[key].extend((rest, 0, 0))
+        for start, end in zip(starts, (*starts[1:], starts[-1] + 31)):
+            tracks[key].extend((end - start, CALL, 0))
 
     # A prize and a removed rivet use phrase 8 on a separate voice.
     for duration, lead, _ in phrase(bank, 8):
@@ -140,7 +145,9 @@ def generate(archive: Path, out: Path):
             lines.append("    .byte " + ",".join(data[i:i+12]))
         return lines
 
-    lines = []
+    if len(tones) > CALL:
+        raise ValueError("Pitch index overlaps the PCM command")
+    lines = [f"play_call = {CALL}"]
     for op, name in (("<", "track_lo"), (">", "track_hi")):
         lines += table(name, (f"{op}track_{i}" for i in range(len(tracks))))
     lines += table("pitch_lo", (str(word & 255) for word in tones))
@@ -149,4 +156,4 @@ def generate(archive: Path, out: Path):
         if len(track) > 255 or 0 in track[::3]:
             raise ValueError(f"Invalid PSG track {number}")
         lines += table(f"track_{number}", map(str, track + b'\0'))
-    out.write_text("\n".join(lines) + "\n")
+    (out / "music.inc").write_text("\n".join(lines) + "\n")
