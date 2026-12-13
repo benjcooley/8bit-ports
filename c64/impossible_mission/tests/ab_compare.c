@@ -694,6 +694,72 @@ int main(int argc, char **argv)
         printf("Scene 8 (Search popup + Simon-Says keyboard): verified end-to-end!\n");
     }
 
+    /* 5f. Scene 9: Pocket Computer UI + Control Room Win & 6:00 Timeout Endings */
+    {
+        int f;
+        im_reset(0x37u);
+        /* Give agent two collected pieces and open pocket computer with Fire in cab */
+        im_found_pieces[0] = 0u;
+        im_found_colors[0] = 0x05u;
+        im_found_pieces[1] = 1u;
+        im_found_colors[1] = 0x05u;
+        im_found_pieces[2] = 0xffu;
+        im_state.pieces_found = 2u;
+        im_state.fire_held = 0u;
+        im_state.frame = 1u;
+        im_step_frame(IM_JOY_FIRE, 0u, 0x37u);
+        assert(im_state.pocket_req == 1u);
+        im_step_frame(0u, 0u, 0x38u);
+        assert(im_state.pocket_ui == 1u && im_state.pocket_mode == 1u);
+        assert(im_state.slot_occupied[0] == 1u && im_state.slot_occupied[3] == 1u);
+        /* Pick up piece from Slot 0 (hx=0x30, y=0xb8) and drop onto Workspace Slot 1 (hx=0x48, y=0xb6) */
+        im_spr_set_x(4u, 0x0060u);
+        im_sprites.y[4] = 0xb8u;
+        im_step_frame(0u, 0u, 0x39u);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x3au);
+        assert(im_state.pocket_ui == 2u && im_state.pocket_drag == 0u);
+        im_spr_set_x(4u, 0x0090u);
+        im_sprites.y[4] = 0xb6u;
+        im_step_frame(0u, 0u, 0x3bu);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x3cu);
+        assert(im_state.pocket_ui == 1u && im_state.slot_occupied[1] == 1u && im_state.selected_slot == 1u);
+        /* Flip H (hx=0x88, y=0xb8), Flip V (hx=0x94, y=0xb8), Recolor Yellow (hx=0x94, y=0xe4) */
+        im_spr_set_x(4u, 0x0110u); im_sprites.y[4] = 0xb8u;
+        im_step_frame(0u, 0u, 0x3du); im_step_frame(IM_JOY_FIRE, 0u, 0x3eu);
+        im_spr_set_x(4u, 0x0128u); im_sprites.y[4] = 0xb8u;
+        im_step_frame(0u, 0u, 0x3fu); im_step_frame(IM_JOY_FIRE, 0u, 0x40u);
+        im_spr_set_x(4u, 0x0128u); im_sprites.y[4] = 0xe4u;
+        im_step_frame(0u, 0u, 0x41u); im_step_frame(IM_JOY_FIRE, 0u, 0x42u);
+        assert(im_state.slot_color[1] == 0x07u);
+        /* Click EXIT button (hx=0x88, y=0xd0) -> returns cleanly to elevator minimap */
+        im_spr_set_x(4u, 0x0110u); im_sprites.y[4] = 0xd0u;
+        im_step_frame(0u, 0u, 0x43u); im_step_frame(IM_JOY_FIRE, 0u, 0x44u);
+        assert(im_state.pocket_ui == 0u && im_state.pocket_mode == 0u);
+
+        /* Verify Control Room Win ending (all 9 password letters revealed) */
+        for (f = 0; f < 9; ++f) im_pocket_screen[0x014au + f] = im_password[f];
+        im_state.control_req = 1u;
+        im_state.speech_req = 0u;
+        im_step_frame(0u, 0u, 0x50u);
+        assert(im_state.game_over == 2u && im_state.mission_won == 1u && im_state.speech_req == 5u);
+        im_state.speech_req = 0u;
+        for (f = 0; f < 200 && im_state.game_over == 2u; ++f) im_step_frame(0u, 0u, (uint8_t)(0x51u + f));
+        assert(im_state.game_over == 3u && im_state.speech_req == 1u); /* phrase 0: Mission accomplished! */
+        /* Fire restarts mission cleanly */
+        im_step_frame(0u, 0u, 0x60u);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x61u);
+        assert(im_state.game_over == 0u && im_state.in_room == 0u);
+
+        /* Verify 6:00 Timeout ending triggers phrase 5 (Elvin laugh) & score screen */
+        im_state.timeout = IM_DEATH_TIMEOUT;
+        im_state.speech_req = 0u;
+        im_step_frame(0u, 0u, 0x70u);
+        assert(im_state.game_over == 1u && im_state.speech_req == 6u);
+        for (f = 0; f < 135 && im_state.game_over == 1u; ++f) im_step_frame(0u, 0u, (uint8_t)(0x71u + f));
+        assert(im_state.game_over == 3u);
+        printf("Scene 9 (Pocket computer UI + Win/Timeout endings): verified end-to-end!\n");
+    }
+
     /* 6. Verify ESS speech phrases 2, 3, 1, 7 synthesize to audible PCM */
     {
         static const uint8_t phrases[4] = { 2u, 3u, 1u, 7u };

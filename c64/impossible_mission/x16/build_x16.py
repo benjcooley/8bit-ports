@@ -251,9 +251,9 @@ def main() -> None:
         str(source_path), str(core_s),
     ])
     print(stats.strip())
-    # Place BSS & Bank-5 overlay segments cleanly across X16 Golden RAM, Bank 1, and Bank 5.
+    # Place BSS, RODATA, & banked CODE overlays across Golden RAM, Bank 1, Bank 5, and Bank 6.
     s_txt = core_s.read_text()
-    for sym in ("im_term_color_bak", "im_pair_used"):
+    for sym in ("im_term_color_bak", "im_bitrev"):
         s_txt = re.sub(
             rf"^((?:__eb_obj_)?{sym}:\n\s+\.res\s+\d+)$",
             r'.segment "GOLDEN_BSS"\n\1\n.segment "BSS"',
@@ -261,9 +261,8 @@ def main() -> None:
             flags=re.M,
         )
     for sym in (
-        "im_room_screen", "im_pocket_screen", "im_furniture", "im_map_meta",
-        "im_room_furn", "im_room_grid", "im_found_pieces", "im_found_colors",
-        "im_room_order", "im_robots",
+        "im_furniture", "im_map_meta",
+        "im_room_furn", "im_room_grid", "im_room_order", "im_robots",
     ):
         s_txt = re.sub(
             rf"^((?:__eb_obj_)?{sym}:\n\s+\.res\s+\d+)$",
@@ -278,31 +277,73 @@ def main() -> None:
             s_txt,
             flags=re.M,
         )
-    # Move pure Bank-5 RODATA tables (im_cutout_masks 2304B + im_card_stamps 128B)
-    for sym in ("im_cutout_masks", "im_card_stamps"):
+    # Keep tiny im_bit_mask (8B) in MAIN DATA so every bank can call im_spr_get_x/set_x safely.
+    s_txt = re.sub(
+        r"^(?P<hdr>__eb_obj_im_bit_mask:\n(?:\s+\.(?:byte|word).*\n)+)",
+        r'.segment "DATA"\n\g<hdr>.segment "RODATA"\n',
+        s_txt,
+        flags=re.M,
+    )
+    # Move pure Bank-5 RODATA tables (im_cutout_* RLE + im_card_stamps 128B)
+    for sym in ("im_cutout_rows", "im_cutout_runs", "im_cutout_off", "im_card_stamps"):
         s_txt = re.sub(
             rf"^(?P<hdr>__eb_obj_{sym}:\n(?:\s+\.(?:byte|word).*\n)+)",
             r'.segment "BANK5_RODATA"\n\g<hdr>.segment "RODATA"\n',
             s_txt,
             flags=re.M,
         )
-    # Move pure leaf CODE cluster into Bank 5 ($A000..$BFFF), with 10-byte trampolines in MAIN
+    # Move Bank-6 RODATA tables (pocket slot coords, ending strings, orb VM, terminal CRT)
+    for sym in (
+        "im_slot_x", "im_slot_y", "im_piece_slot_col_off", "im_orb_vm",
+        "im_term_screen_rle", "im_term_color_rle", "im_term_spr_xy",
+        "im_term_spr_img", "im_term_row_idx", "im_term_text",
+        "im_term_cursor_rows", "im_term_msg_ok", "im_term_msg_req",
+    ):
+        s_txt = re.sub(
+            rf"^(?P<hdr>__eb_obj_{sym}:\n(?:\s+\.(?:byte|word).*\n)+)",
+            r'.segment "BANK6_RODATA"\n\g<hdr>.segment "RODATA"\n',
+            s_txt,
+            flags=re.M,
+        )
+    s_txt = re.sub(
+        r"^(?P<hdr>__eb_str_\d+:\n(?:\s+\.(?:byte|word).*\n)+)",
+        r'.segment "BANK6_RODATA"\n\g<hdr>.segment "RODATA"\n',
+        s_txt,
+        flags=re.M,
+    )
+    # Banked CODE overlays (Bank 5 = puzzle cards/combiner/flips, Bank 6 = pocket/ending/orb/terminal).
+    # Bank-preserving trampolines save/restore $00 (RAM_BANK) on the hardware stack using $29 for A.
     bank5_tramp = {
         "im_generate_cards", "im_compose_puzzle_piece", "im_generate_puzzles",
         "im_simon_fill_board", "im_simon_light_cell", "im_search_box_io",
-        "im_init_bitrev",
+        "im_init_bitrev", "im_check_puzzle_solved", "im_pocket_combine_slots",
+        "im_flip_piece_h", "im_flip_piece_v", "im_mul144",
     }
     bank5_all = bank5_tramp | {
-        "im_apply_card_border", "im_flip_buf_h", "im_flip_buf_v",
-        "im_mul144", "im_claim_pair",
+        "im_apply_card_border", "im_apply_cutout_mask", "im_flip_buf_h", "im_flip_buf_v",
+        "im_claim_pair", "im_pieces_overlap", "im_remove_found_piece",
     }
+    bank6_tramp = {
+        "im_pocket_step", "im_paint_piece_slot", "im_ending_step",
+        "im_check_control_room", "im_compute_score",
+        "im_orb_ai_tick", "im_terminal_step",
+    }
+    bank6_all = bank6_tramp | {
+        "im_pocket_open", "im_pocket_refresh_tray", "im_pocket_sync_frame",
+        "im_pocket_save_undo", "im_pocket_beep", "im_ending_draw_score",
+        "im_end_puts", "im_score_add_bcd", "im_bcd_sub8",
+        "im_copy144", "im_zero144",
+        "im_terminal_open", "im_terminal_close", "im_term_rle_decode",
+        "im_term_draw_menu", "im_term_draw_cursor", "im_term_draw_banner",
+    }
+    bank1_tramp = {"im_pocket_close", "im_terminal_exec"}
     lines = s_txt.splitlines(keepends=True)
     out_lines = []
     i = 0
     while i < len(lines):
         m = re.match(r"^__eb_fn_([A-Za-z0-9_]+):$", lines[i].strip())
-        if m and m.group(1) in bank5_all:
-            fn = m.group(1)
+        fn = m.group(1) if m else None
+        if fn and (fn in bank5_all or fn in bank6_all or fn in bank1_tramp):
             j = i + 1
             while j < len(lines):
                 st = lines[j].strip()
@@ -310,18 +351,35 @@ def main() -> None:
                     break
                 j += 1
             body = "".join(lines[i:j])
-            if "__cc8b_finish_rts_" in body:
-                body = re.sub(r"__cc8b_finish_rts_\d+", f"__b5_rts_{fn}", body)
-                body += f"__b5_rts_{fn}:\n    rts\n"
-            if fn in bank5_tramp:
+            if fn in bank1_tramp:
                 out_lines.append(f"__eb_fn_{fn}:\n")
-                out_lines.append("    pha\n    lda #5\n    sta $00\n    pla\n")
-                out_lines.append(f"    jsr __bank5_{fn}\n")
-                out_lines.append("    pha\n    lda #1\n    sta $00\n    pla\n    rts\n")
-                body = body.replace(f"__eb_fn_{fn}:", f"__bank5_{fn}:", 1)
-            out_lines.append('.segment "BANK5_CODE"\n')
-            out_lines.append(body)
-            out_lines.append('.segment "CODE"\n')
+                out_lines.append("    sta $29\n    lda $00\n    pha\n    lda #1\n    sta $00\n    lda $29\n")
+                out_lines.append(f"    jsr __bank1_{fn}\n")
+                out_lines.append("    sta $29\n    pla\n    sta $00\n    lda $29\n    rts\n")
+                out_lines.append(body.replace(f"__eb_fn_{fn}:", f"__bank1_{fn}:", 1))
+            else:
+                bno = 5 if fn in bank5_all else 6
+                seg = "BANK5_CODE" if bno == 5 else "BANK6_CODE"
+                moved_rts = re.findall(r"^(__cc8b_finish_rts_\d+):$", body, flags=re.M)
+                for rts_lbl in moved_rts:
+                    body = body.replace(rts_lbl, f"__b{bno}_{rts_lbl}")
+                need_local_rts = False
+                for rts_lbl in set(re.findall(r"__cc8b_finish_rts_\d+", body)):
+                    body = body.replace(rts_lbl, f"__b{bno}_rts_{fn}")
+                    need_local_rts = True
+                if need_local_rts:
+                    body = f"__b{bno}_rts_{fn}:\n    rts\n" + body
+                if fn in bank5_tramp or fn in bank6_tramp:
+                    out_lines.append(f"__eb_fn_{fn}:\n")
+                    out_lines.append(f"    sta $29\n    lda $00\n    pha\n    lda #{bno}\n    sta $00\n    lda $29\n")
+                    out_lines.append(f"    jsr __bank{bno}_{fn}\n")
+                    out_lines.append("    sta $29\n    pla\n    sta $00\n    lda $29\n    rts\n")
+                    body = body.replace(f"__eb_fn_{fn}:", f"__bank{bno}_{fn}:", 1)
+                out_lines.append(f'.segment "{seg}"\n')
+                out_lines.append(body)
+                out_lines.append('.segment "CODE"\n')
+                for rts_lbl in moved_rts:
+                    out_lines.append(f"{rts_lbl}:\n    rts\n")
             i = j
         else:
             out_lines.append(lines[i])
@@ -340,18 +398,23 @@ def main() -> None:
         run(["ca65", "--cpu", "65c02", "-I", str(out_dir), "-I", str(HERE), str(src), "-o", str(obj)])
         objs.append(str(obj))
 
-    print("5. Linking IMPOSSIB.PRG + IMRODATA.BIN + IMBANK5.BIN with ld65...")
+    print("5. Linking IMPOSSIB.PRG + IMRODATA.BIN + IMBANK5.BIN + IMBANK6.BIN with ld65...")
     prg_path = out_dir / "IMPOSSIB.PRG"
     map_path = out_dir / "impossib.map"
     run(["ld65", "-C", str(HERE / "x16.cfg"), "-m", str(map_path), "-o", str(prg_path)] + objs, cwd=out_dir)
 
-    # Prepend $A000 PRG header to IMRODATA.BIN and IMBANK5.BIN so KERNAL LOAD places them at $A000
+    # Prepend $A000 PRG header to HiRAM bank binaries so KERNAL LOAD places them at $A000
     rodata_raw = (out_dir / "IMRODATA.BIN").read_bytes()
     write_prg(out_dir / "IMRODATA.BIN", 0xA000, rodata_raw)
     bank5_raw = (out_dir / "IMBANK5.BIN").read_bytes()
     write_prg(out_dir / "IMBANK5.BIN", 0xA000, bank5_raw)
+    bank6_raw = (out_dir / "IMBANK6.BIN").read_bytes()
+    write_prg(out_dir / "IMBANK6.BIN", 0xA000, bank6_raw)
 
-    print(f"Built {prg_path} ({prg_path.stat().st_size} bytes) + IMRODATA.BIN ({len(rodata_raw)} bytes) + IMBANK5.BIN ({len(bank5_raw)} bytes)")
+    print(
+        f"Built {prg_path} ({prg_path.stat().st_size} bytes) + IMRODATA.BIN ({len(rodata_raw)} B) "
+        f"+ IMBANK5.BIN ({len(bank5_raw)} B) + IMBANK6.BIN ({len(bank6_raw)} B)"
+    )
     # Print segment summary from map file
     mtxt = map_path.read_text()
     seg = re.search(r"Segment list:.*?\n\n", mtxt, re.S)

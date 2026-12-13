@@ -90,20 +90,21 @@ c64_entry:
     lda CIA1_ICR
     lda CIA2_ICR
 
-    ; Bank out BASIC, KERNAL, and I/O ($01 = $34) to copy 15,360 B ($3C pages)
-    ; of VIC Bank 3 assets top-down from $AD00..$E8FF -> $C400..$FFFF.
+    ; Bank out BASIC, KERNAL, and I/O ($01 = $34) to copy 11,712 B ($2DC0 bytes)
+    ; of VIC Bank 3 assets ($4400..$71BF -> $C400..$F1BF) top-down from $BD40..$EAFF.
+    ; ($71C0..$7FFF in the original C64 was 6502 code, NOT sprites -> $F1C0..$FFF9 is FREE RAM!)
     lda #$34
     sta CPU_PORT
 
-    lda #$00
+    lda #$40
     sta c_src
-    lda #$E8
+    lda #$EA
     sta c_src+1
     lda #$00
     sta c_dst
-    lda #$FF
+    lda #$F1
     sta c_dst+1
-    ldx #$3C                ; 60 pages = 15,360 bytes
+    ldx #$2E                ; 46 pages (11,776 B, covers $C400..$F1BF cleanly)
     ldy #$00
 @cp_vic:
     lda (c_src),y

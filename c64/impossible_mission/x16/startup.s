@@ -84,6 +84,7 @@ x16_entry:
     load_bank name_bank3,  11, 3
     load_bank name_bank4,  11, 4
     load_bank name_bank5,  11, 5
+    load_bank name_bank6,  11, 6
 
     sei
     lda #1
@@ -440,3 +441,4 @@ name_bank2:  .byte "IMBANK2.BIN"
 name_bank3:  .byte "IMBANK3.BIN"
 name_bank4:  .byte "IMBANK4.BIN"
 name_bank5:  .byte "IMBANK5.BIN"
+name_bank6:  .byte "IMBANK6.BIN"

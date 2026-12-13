@@ -51,11 +51,9 @@ def main() -> None:
 
     print("1. Extracting original VIC Bank 1 graphics ($4400..$7FFF + minimap border)...")
     mem = load_c64_ram(args.assets)
-    # Build 15,360-byte VIC Bank 3 payload destined for $C400..$FFFF:
-    #   $C400..$FFFF matches original $4400..$7FFF verbatim, plus:
-    #   - sprite $36 ($CD80, offset $0980) = 2x3 minimap cursor
-    #   - tiles $F0..$F5 ($DF80, offset $1B80) = 48-byte minimap border
-    vic_assets = bytearray(mem[0x4400:0x8000])
+    # Build 11,776-byte ($2E pages) VIC Bank 3 payload destined for $C400..$F1FF:
+    #   ($7200..$7FFF in original C64 was 6502 code, NOT sprites -> $F200..$FFF9 is FREE RAM!)
+    vic_assets = bytearray(mem[0x4400:0x7200])
     vic_assets[0x0980:0x09C0] = bytes(64)
     vic_assets[0x0980] = 0xC0
     vic_assets[0x0983] = 0xC0
@@ -82,10 +80,21 @@ def main() -> None:
         "im_screen": "VIC_SCREEN",
         "im_color": "VIC_COLOR",
         "im_room_screen": "LOW_BSS",
+        "im_password": "LOW_BSS",
+        "im_term_pal_bak": "LOW_BSS",
         "im_term_color_bak": "CHAR_BSS",
         "im_room_furn": "CHAR_BSS",
+        "im_bitrev": "TAPE_BSS",
         "im_furniture": "TAPE_BSS",
-        "im_room_grid": "TAPE_BSS",
+        "im_map_meta": "TAPE_BSS",
+        "im_robots": "TAPE_BSS",
+        "im_cards": "HIGH_BSS",
+        "im_piece_work": "HIGH_BSS",
+        "im_map": "HIGH_BSS",
+        "im_pocket_screen": "HIGH_BSS",
+        "im_pieces": "HIGH_BSS",
+        "im_room_grid": "HIGH_BSS",
+        "im_found_pieces": "HIGH_BSS",
     }
     for sym, seg_name in c64_seg_map.items():
         s_txt = re.sub(
@@ -119,17 +128,17 @@ def main() -> None:
     raw_bytes = raw_prg.read_bytes()
     load_addr = struct.unpack_from("<H", raw_bytes, 0)[0]
     code_end = load_addr + (len(raw_bytes) - 2)
-    if code_end > 0xAD00:
-        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $AD00!")
+    if code_end > 0xBD40:
+        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $BD40!")
 
-    # Pad from code_end to $AD00 and append 15,360-byte VIC Bank 3 assets ($AD00..$E8FF)
-    pad = bytes(0xAD00 - code_end)
+    # Pad from code_end to $BD40 and append 11,776-byte VIC Bank 3 assets ($BD40..$EB3F)
+    pad = bytes(0xBD40 - code_end)
     final_prg = out_dir / "IMPOSSIB_C64.PRG"
     final_prg.write_bytes(raw_bytes + pad + bytes(vic_assets))
 
     print(
         f"Built {final_prg} ({final_prg.stat().st_size} bytes: "
-        f"$0801..${code_end - 1:04X} core + $AD00..$E8FF VIC Bank 3 assets)"
+        f"$0801..${code_end - 1:04X} core + $BD40..$EB3F VIC Bank 3 assets)"
     )
     mtxt = map_path.read_text()
     seg = re.search(r"Segment list:.*?\n\n", mtxt, re.S)
