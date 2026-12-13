@@ -27,9 +27,11 @@ static void illustration(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint
 }
 
 static uint8_t command_id[32], command_value[32], commands;
+static uint16_t writes_at_command[32];
 static void record_command(uint8_t id, uint8_t value)
 {
     assert(commands < 32u);
+    writes_at_command[commands] = count;
     command_id[commands] = id;
     command_value[commands++] = value;
 }
@@ -126,5 +128,52 @@ int main(void)
         assert(command_value[i] == 0u);
     }
     assert(command_id[23] == GALAGA_SOUND_COIN && command_value[23] == 1u);
+
+    /* A single letter stands in for either stage heading at $8100.
+     * Digits follow the regular heading with the current color intact. */
+    table[63] = 'A';
+    table[64] = '/';
+    count = 0u;
+    commands = 0u;
+    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 99u;
+    galaga_announce_stage(table);
+    assert(count == 5u && commands == 0u);
+    expect(0u, 0u, 0x100u, 10u);
+    expect(1u, 1u, 0x100u, 7u);
+    expect(2u, 0u, 0xe0u, 1u);
+    expect(3u, 0u, 0xc0u, 0u);
+    expect(4u, 0u, 0xa0u, 0u);
+    /* A challenge retriggers the sound even with a pending request. */
+    galaga_front.requests[GALAGA_SOUND_CHALLENGE] = 1u;
+    for (i = 0u; i < 2u; ++i) {
+        count = 0u;
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = 2u + 4u * i;
+        galaga_announce_stage(table);
+        assert(count == 2u && commands == i + 1u);
+        assert(command_id[i] == 13u && command_value[i] == 1u);
+        assert(writes_at_command[i] == count);
+    }
+    count = 0u;
+    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 255u;
+    galaga_announce_stage(table);
+    assert(count == 3u && commands == 2u);
+    expect(2u, 0u, 0xe0u, 0u);
+    /* A malformed heading must not put a digit outside the plane. */
+    count = 0u;
+    table[61] = 0x80u;
+    galaga_announce_stage(table);
+    assert(count == 2u && commands == 2u);
+
+    /* An unterminated string at the table boundary may write its one
+     * character, then must stop without reading beyond the last byte. */
+    count = 0u;
+    table[0] = 0x0au;
+    table[1] = 0x16u;
+    table[GALAGA_MESSAGE_BYTES - 2u] = 3u;
+    table[GALAGA_MESSAGE_BYTES - 1u] = 'B';
+    assert(galaga_draw_message(table, 1u, 0x8200u) == 0u);
+    assert(count == 2u);
+    expect(0u, 0u, 0x200u, 11u);
+    expect(1u, 1u, 0x200u, 3u);
     return 0;
 }

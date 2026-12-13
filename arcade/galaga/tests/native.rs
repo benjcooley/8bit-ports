@@ -8,7 +8,8 @@ mod z80;
 use std::{collections::BTreeMap, fs, io::Read, path::PathBuf};
 
 const PROMPT: usize = 1 + 4 * 128;
-const START: usize = 3 * 31 + 2 * 48 + 16 + 4;
+const START_DELAY: usize = 3 * 31 + 2 * 48 + 16;
+const START: usize = START_DELAY + 6;
 const FRONT: usize = 35;
 const START_RECORD: usize = 7 + FRONT + PROMPT + START + 2048;
 
@@ -152,10 +153,10 @@ fn main() {
             "prompt {pair}"
         );
     }
-    let (starts, front) = front.split_at(3070 * START_RECORD);
+    let (starts, front) = front.split_at((3070 + 512) * START_RECORD);
     test_start(&mut cpu, &symbols, video, starts);
     test_front(&mut cpu, &symbols, video, front);
-    println!("{target} matches 65536 address steps, 1242 display, 65536 prompt, 3070 start and 266752 foreground cases");
+    println!("{target} matches 65536 address steps, 1242 display, 65536 prompt, 3070 start, 512 stage and 266752 foreground cases");
 }
 
 // Compare the complete sprite, player and tile banks at each foreground poll.
@@ -172,27 +173,39 @@ fn test_start(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, data
     ];
     for row in data.chunks_exact(START_RECORD) {
         let (head, mut expected) = row.split_at(7);
-        let [finish, pair, input, poll, seed, ready, pulse] = <[u8; 7]>::try_from(head).unwrap();
+        let [operation, pair, input, poll, seed, ready, pulse] = <[u8; 7]>::try_from(head).unwrap();
         for (base, len) in regions {
             cpu.memory()[base..base + len].fill(seed);
         }
         cpu.memory()[latch] = seed;
         cpu.memory()[front + 2] = pair;
-        let entry = if finish == 0 {
-            cpu.memory()[front] = poll;
-            "galaga_begin_game"
-        } else {
-            cpu.memory()[start + START - 4] = poll;
-            "galaga_finish_start"
+        let entry = match operation {
+            0 => {
+                cpu.memory()[front] = poll;
+                "galaga_begin_game"
+            }
+            1 => {
+                cpu.memory()[start + START_DELAY] = poll;
+                "galaga_finish_start"
+            }
+            2 => {
+                cpu.memory()[start] = input;
+                "galaga_announce_stage"
+            }
+            _ => panic!("unknown operation {operation}"),
         };
         cpu.word(addr(&format!("{entry}__arg0")), 0x9000);
-        cpu.memory()[addr(&format!("{entry}__arg1"))] = input;
+        if operation != 2 {
+            cpu.memory()[addr(&format!("{entry}__arg1"))] = input;
+        }
         cpu.call(symbols[entry]);
-        assert_eq!(
-            cpu.memory()[addr(&format!("{entry}__result"))],
-            ready,
-            "{head:?}"
-        );
+        if operation != 2 {
+            assert_eq!(
+                cpu.memory()[addr(&format!("{entry}__result"))],
+                ready,
+                "{head:?}"
+            );
+        }
         assert_eq!(cpu.memory()[latch], pulse, "{head:?}");
         for (base, len) in regions {
             let actual = &cpu.memory()[base..base + len];

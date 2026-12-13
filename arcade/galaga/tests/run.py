@@ -33,7 +33,8 @@ def main_image(path):
 # Export only the public interface. Keep static helpers on cc8b's private ABI.
 ROOTS = ("galaga_step_screen", "galaga_clear_screen", "galaga_draw_message",
          "galaga_credit_task", "galaga_init_scores", "galaga_flash_players",
-         "galaga_start_prompt", "galaga_begin_game", "galaga_finish_start")
+         "galaga_start_prompt", "galaga_begin_game", "galaga_finish_start",
+         "galaga_announce_stage")
 
 
 def main():

@@ -4,9 +4,10 @@
 
 [galaga_arcade.c](galaga_arcade.c) translates selected main CPU routines into
 portable C99. They produce tile and color RAM, start-screen sprite records,
-credit transitions and player state. The translated foreground now reaches
-the stage setup call at $060F. A complete scheduler, the service tests, game loop,
-secondary CPUs, hardware input, graphics and audio drivers remain open.
+credit transitions and player state. The foreground now announces the stage
+and stops at the badge drawing call at $01BC. A complete scheduler, service
+tests, active gameplay, secondary CPUs, hardware input, graphics and audio
+drivers remain open.
 
 | Main CPU address | C entry point | Behavior |
 | --- | --- | --- |
@@ -17,6 +18,7 @@ secondary CPUs, hardware input, graphics and audio drivers remain open.
 | $03D8 through $0413, $003C, $127B | `galaga_begin_game(table, reserves)` | Poll for a start, reset objects and player state, initialize scores and start the eight-count delay. |
 | $0414 through $043C | `galaga_finish_start(table, first_bonus)` | Poll the delay, draw the next text, initialize both players’ bonus thresholds and advance to $060F. |
 | $0466 | `galaga_init_scores(reserves)` | Set both reserve counts and the one- or two-player score fields. |
+| $060F, $0185 through $01BB | `galaga_announce_stage(table)` | Advance the stage, draw its number or challenge heading, request challenge audio and set the stage delay. |
 | $0935 | `galaga_flash_players(frame)` | Blink the active player's label on bit 4 of the frame counter. |
 | $0977 through $0A26 | `galaga_credit_task(credits)` | Process credit changes, the play clock and the service-test jump. |
 
@@ -38,6 +40,7 @@ galaga_begin_game(table, reserves);    /* Returns 1. The countdown starts at 8. 
 /* The driver supplies the timer updates at $92AF between calls. */
 galaga_start.delay = 0u;               /* Skip ahead to the end of the delay. */
 galaga_finish_start(table, 2u);        /* Returns 1. Next foreground PC is $060F. */
+galaga_announce_stage(table);          /* Draws STAGE 1 and sets a separate delay. */
 galaga_flash_players(frame);
 ```
 
@@ -46,6 +49,15 @@ waiting. A one advances to the next phase. The driver supplies timer
 updates independently of the polls. The four object planes each hold 128
 bytes. The start clears three planes and updates only the ten code/color
 pairs at $8B64 through $8B77. A volatile byte records the $A005 pulse.
+
+Call `galaga_announce_stage` once after the countdown releases. The active
+player bank holds a byte counter at $9821 that wraps from 255 to zero. The
+regular heading uses message 6 and appends the decimal number without changing
+digit colors. Stages 3, 7, 11 and every fourth stage thereafter use message 7,
+request sound 13 and start with eight targets in the group. Regular stages
+leave the sound request untouched. Both paths set the display phase and
+the stage delay at $92AE to 3. The driver must still schedule badge drawing
+and the subsequent wait.
 
 The board supplies packed credits. A decrease of one or two credits selects
 the player count. The previous credit byte controls the FREE PLAY display
@@ -106,8 +118,8 @@ $A400 and checks that the linked programs omit the RAM mirror.
 Use `--cc gcc-16` for GNU C or `--cc8b PATH` to select a compiler build.
 Native checks require stable Rust, Pasmo, ca65 and ld65. Add `--unoptimized`
 for O0 or `--debug-contracts` for native debug guards. The runner exports
-just the nine C entry points above. Temporary test vectors occupy about
-193 MiB when running the native checks.
+just the ten C entry points above. Temporary test vectors occupy about
+194 MiB when running the native checks.
 
 [The instruction tests](tests/test_rom.c) and [front-end tests](tests/front.h)
 execute the supplied Z80 bytes. [The native runner](tests/native.rs)
@@ -121,6 +133,7 @@ compares the linked Z80 and 6502 programs with those results.
 | Every pair of bonus threshold bytes, including sprite output | 65,536 |
 | All four modes, both player counts and all reserve bytes at $03D8 | 2,048 |
 | All 255 nonzero delays and all 256 bonus bytes on release, for both player counts | 1,022 |
+| Every previous stage byte, for both player counts | 512 |
 | Every old/new credit byte pair in each of four modes | 262,144 |
 | All frames, active players, single/two-player selections and modes | 4,096 |
 | All reserve counts for one and two players | 512 |
@@ -133,8 +146,32 @@ the order of every bus write.
 The host additionally replays one- and two-player start sequences with
 persistent state and checks 6,000 successive clock and label updates for each.
 These scripted calls include the transition into the start prompt, spending
-credits, initializing scores and polling the countdown through release. The original scheduler and device timing
-between those routines remain unmodeled.
+credits, initializing scores, polling the countdown through release and
+announcing stage 1. The original scheduler and device timing between those
+routines remain unmodeled.
+
+### Stage announcement measurements
+
+The ten-entry optimized build used 1,936 code bytes on Z80 and 2,401 on
+6502, plus 15 constant bytes each. Mapping both video planes directly
+saved 2,048 RAM bytes on each target and increased code to 1,978 and
+2,483 bytes respectively. The message table is supplied by the caller.
+
+The following measurements use ordinary RAM and count every preceding
+stage byte once. The original path starts with the call at $060F and
+stops before $01BC. Generated calls include their return. Body sizes
+exclude shared helpers, while execution counts include them.
+
+| Program | Body bytes | Mean instructions | Mean CPU time | Longest CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| Original Z80 ($0185 through $01BB) | 55 | 391 | 3,052 T-states | 3,742 T-states |
+| cc8b Z80 | 110 | 561 | 5,635 T-states | 8,328 T-states |
+| cc8b 6502 | 124 | 777 | 2,157 cycles | 3,205 cycles |
+
+The longer challenge text takes the most time in both generated builds.
+The portable writer checks table and plane bounds as it advances. The
+original assumes valid input. These instruction-runner measurements omit
+interrupts, display contention and device transfers.
 
 ### Sprite bindings
 

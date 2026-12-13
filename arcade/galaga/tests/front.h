@@ -237,6 +237,13 @@ static void test_start_sequence(const uint8_t *table, uint8_t spent)
     assert(galaga_finish_start(table, 2u) == 1u);
     check_transition();
 
+    display_run(0x060fu, 0x01bcu);
+    assert(z80_pop(&cpu) == 0x0612u);
+    galaga_announce_stage(table);
+    assert(galaga_start.player_one[GALAGA_STAGE_NUMBER] == 1u);
+    assert(galaga_start.stage_delay == 3u);
+    check_transition();
+
     for (tick = 0u; tick < 6000u; ++tick) {
         cpu.memory[0x92a0] = (uint8_t)tick;
         assert(front_call(0x0935u) == 0u);

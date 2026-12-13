@@ -62,17 +62,21 @@ uint16_t galaga_draw_message(const uint8_t *table, uint8_t id, uint16_t address)
     uint16_t cursor;
     uint16_t cell;
     uint8_t color;
+    const uint8_t *message;
+    const uint8_t *end;
     if (id == 0u || id > 30u) return 0u;
     cursor = galaga_word(table + (uint16_t)(id - 1u) * 2u);
     if (cursor < 0x142fu || cursor >= 0x160cu) return 0u;
     cursor = (uint16_t)(cursor - GALAGA_MESSAGE_TABLE);
-    if (address == 0u) address = galaga_word(table + cursor - 2u);
+    message = table + cursor;
+    if (address == 0u) address = galaga_word(message - 2u);
     /* Convert the board address once. Both planes use the same rotated
      * offset. Only the caller needs the next address in board units. */
     cell = (uint16_t)(address - GALAGA_TILES);
-    color = table[cursor++];
-    while (cursor < GALAGA_MESSAGE_BYTES) {
-        uint8_t ch = table[cursor++];
+    end = table + GALAGA_MESSAGE_BYTES;
+    color = *message++;
+    while (message != end) {
+        uint8_t ch = *message++;
         uint8_t tile;
         if (ch == 0x2fu) return (uint16_t)(GALAGA_TILES + cell);
         if (cell >= GALAGA_COLORS - GALAGA_TILES) return 0u;
@@ -110,7 +114,12 @@ galaga_front_t galaga_front;
 /* The sequencer sees individual writes, including a start pulse that is
  * cleared again before this update returns. Keep shared state available
  * to the other processors regardless of how sound is rendered. */
-enum { GALAGA_SOUND_START = 11, GALAGA_SOUND_MODE = 23, GALAGA_SOUND_COIN = 24 };
+enum {
+    GALAGA_SOUND_START = 11,
+    GALAGA_SOUND_CHALLENGE = 13,
+    GALAGA_SOUND_MODE = 23,
+    GALAGA_SOUND_COIN = 24
+};
 
 /* $0466..0494. Score digits live in tile RAM. Both fields have two
  * initial zero digits unless the second player is inactive. */
@@ -263,18 +272,12 @@ typedef struct {
 galaga_prompt_t galaga_prompt;
 uint16_t galaga_bonus_cursor;      /* $9280 */
 
-/* $043d..0451 calls $0a53 with a byte. Emit its decimal digits without
- * leading zeroes and leave their colors as set by the padded heading. */
-static void galaga_bonus_row(const uint8_t *table, uint8_t row, uint8_t value)
+/* $0a53 for byte values. Both headings leave the digit colors in place.
+ * The caller reserves up to three columns and receives the next address. */
+static uint16_t galaga_draw_number(uint16_t address, uint8_t value)
 {
-    uint16_t address = galaga_draw_message(table, 27u + row, 0u);
-    uint16_t cell;
+    uint16_t cell = (uint16_t)(address - GALAGA_TILES);
     uint8_t hundreds = 0u, tens = 0u;
-    uint8_t slot = row + row;
-    if (address < 0x8060u || address > 0x83bfu) return;
-    address += 0x40u;
-    /*@ prove(address < 0x8400u); @*/
-    cell = (uint16_t)(address - GALAGA_TILES);
     while (value >= 100u) {
         ++hundreds;
         value -= 100u;
@@ -292,7 +295,19 @@ static void galaga_bonus_row(const uint8_t *table, uint8_t row, uint8_t value)
         cell -= 0x20u;
     }
     EB_HW_TILE_WRITE(cell, value);
-    galaga_draw_message(table, 30u, (uint16_t)(GALAGA_TILES + cell - 0x20u));
+    return (uint16_t)(GALAGA_TILES + cell - 0x20u);
+}
+
+/* $043d..0451. Back up two columns into each padded bonus heading. */
+static void galaga_bonus_row(const uint8_t *table, uint8_t row, uint8_t value)
+{
+    uint16_t address = galaga_draw_message(table, 27u + row, 0u);
+    uint8_t slot = row + row;
+    if (address < 0x8060u || address > 0x83bfu) return;
+    address += 0x40u;
+    /*@ prove(address < 0x8400u); @*/
+    address = galaga_draw_number(address, value);
+    galaga_draw_message(table, 30u, address);
 
     /* $129e..12d4 specialized to the three descriptors at $0452. */
     galaga_prompt.code_color[slot] = 6u;
@@ -325,7 +340,16 @@ void galaga_start_prompt(const uint8_t *table, uint8_t first, uint8_t second)
 /* $03d8..043c. Keep the two foreground polls separate. The credit task
  * releases the first one and the board timer releases the second one.
  * Each call returns zero to yield or one to advance to the next phase.
- * The reserve bytes and active player already live in galaga_front. */
+ * The reserve bytes and active player already live in galaga_front.
+ *
+ * The board exchanges the two player banks at $110c. During play the
+ * first bank therefore holds the current player's stage and bonus. */
+enum {
+    GALAGA_STAGE_NUMBER = 0, /* $9821 */
+    GALAGA_STAGE_PHASE = 4,  /* $9825 */
+    GALAGA_FIRST_BONUS = 29  /* $983e and $987e */
+};
+
 typedef struct {
     uint8_t player_one[31];       /* $9821..983f */
     uint8_t player_one_tail[31];  /* $9841..985f */
@@ -337,6 +361,8 @@ typedef struct {
     uint8_t task;                 /* $9012 */
     uint8_t stage_flag;           /* $98f2 */
     uint8_t credit_flag;          /* $99b9 */
+    uint8_t challenge_targets;    /* $92a8, decremented for each hit in a group */
+    uint8_t stage_delay;          /* $92ae, separate from the start poll */
 } galaga_start_t;
 
 galaga_start_t galaga_start;
@@ -406,7 +432,31 @@ uint8_t galaga_finish_start(const uint8_t *table, uint8_t first_bonus)
     for (i = 0u; i < 48u; ++i) galaga_start.work[i] = 0u;
     galaga_draw_message(table, 11u, 0x83b0u);
     galaga_start.stage[0] = 1u;
-    galaga_start.player_one[29] = first_bonus; /* $983e */
-    galaga_start.player_two[29] = first_bonus; /* $987e */
+    galaga_start.player_one[GALAGA_FIRST_BONUS] = first_bonus;
+    galaga_start.player_two[GALAGA_FIRST_BONUS] = first_bonus;
     return 1u;
+}
+
+/* $060f calls $0185. Announce each new stage once, before $01bc draws
+ * the badges. Stage 3 and every fourth stage thereafter are challenges.
+ * The stage counter is a byte, so the stage after 255 displays zero. */
+void galaga_announce_stage(const uint8_t *table)
+{
+    uint8_t phase;
+    ++galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    phase = (uint8_t)((galaga_start.player_one[GALAGA_STAGE_NUMBER] + 1u) & 3u);
+    galaga_start.player_one[GALAGA_STAGE_PHASE] = phase;
+    if (phase == 0u) {
+        galaga_draw_message(table, 7u, 0u);
+        galaga_front.requests[GALAGA_SOUND_CHALLENGE] = 1u;
+        EB_HW_AUDIO_COMMAND(GALAGA_SOUND_CHALLENGE, 1u);
+        galaga_start.challenge_targets = 8u;
+    } else {
+        uint16_t address = galaga_draw_message(table, 6u, 0u);
+        if (address >= GALAGA_TILES + 0x40u && address < GALAGA_COLORS)
+            galaga_draw_number(address, galaga_start.player_one[GALAGA_STAGE_NUMBER]);
+        galaga_start.challenge_targets = 0u;
+    }
+    galaga_start.stage_delay = 3u;
+    galaga_prompt.display_phase = 3u;
 }
