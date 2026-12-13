@@ -214,14 +214,17 @@ typedef struct {
     uint8_t saucer_quiet;       /* Hold off after a rock breaks. */
     uint8_t rank;               /* Row being edited, or NO_RANK. */
     uint8_t letter;
-    uint8_t front_clock;        /* High byte of the idle frame clock. */
+    uint8_t front_clock;        /* High byte of the free-running cabinet clock. */
     uint8_t confirm_history;
-    uint8_t players;            /* 0 for the free opening field, 1 or 2 paid. */
+    uint8_t players;            /* Zero at power-on, then the paid player count. */
     uint16_t other_score;
     uint8_t other_lives;
     uint8_t player;             /* Active seat, 0 or 1. */
     uint8_t ready;              /* PLAYER prompt between turns. */
     uint8_t next_rank;          /* Second qualifying initials row. */
+    uint8_t banner;             /* PLAYER is drawn before the countdown changes. */
+    uint8_t coin_release;       /* Validate eight consecutive low samples. */
+    uint8_t coin_ticks;         /* Four coin scans per game tick. */
 } asteroid_t;
 CC8B_HOT asteroid_t asteroid;
 
@@ -251,7 +254,7 @@ CC8B_BSS uint8_t parked_kind[SLOT_COUNT];
 typedef struct {
     uint8_t rocks, wave_size, intermission, beat_period;
     uint8_t saucer_timer, saucer_interval, saucer_threshold, saucer_quiet;
-    uint8_t angle, vx_fraction, vy_fraction, respawn;
+    uint8_t respawn;
 } field_t;
 CC8B_BSS field_t parked;
 
@@ -296,9 +299,8 @@ static void exchange_fields(void)
     EXCHANGE(saucer_interval);
     EXCHANGE(saucer_threshold);
     EXCHANGE(saucer_quiet);
-    EXCHANGE(angle);
-    EXCHANGE(vx_fraction);
-    EXCHANGE(vy_fraction);
+    /* The direction and fractional velocities live outside the board's
+     * switched page. They follow the controls across a change of seat. */
     EXCHANGE(respawn);
 #undef EXCHANGE
 }
@@ -377,6 +379,8 @@ static void launch_wave(void)
 {
     uint8_t rock = ROCK_COUNT;
     uint8_t count;
+    speed_x[SAUCER] = 0;
+    speed_y[SAUCER] = 0;
     asteroid.wave_size += 2u;
     if (asteroid.wave_size > 11u) asteroid.wave_size = 11u;
     count = asteroid.wave_size;
@@ -549,8 +553,8 @@ static void saucer_fire(void)
     launch_shot(SAUCER, angle, FIRST_SHOT, ENEMY_SHOT);
 }
 
-/* $6e74. The carry from comparing a Y draw against 24 contributes one
- * to the doubled value. The resulting value also decides warp failure. */
+/* $6e74. Fold draws 24..31 onto even rows 4..18. ASL of the low
+ * three bits clears carry before ADC #4. The row also decides failure. */
 static void hyperspace(void)
 {
     uint8_t x = (uint8_t)(asteroid_random() & 31u);
@@ -564,7 +568,7 @@ static void hyperspace(void)
     asteroid_random();
     y = (uint8_t)(asteroid_random() & 31u);
     if (y >= 24u) {
-        y = (uint8_t)(((y & 7u) << 1) + 5u);
+        y = (uint8_t)(((y & 7u) << 1) + 4u);
         if (y >= asteroid.rocks) asteroid.warp = 128u;
     }
     if (y > 20u) y = 20u;
@@ -591,7 +595,7 @@ static void lose_ship(void)
 static uint8_t safe_to_spawn(void)
 {
     uint8_t rock;
-    for (rock = 0; rock < ROCK_COUNT; ++rock) {
+    for (rock = 0; rock <= SAUCER; ++rock) {
         if (kind[rock] != 0u) {
             uint8_t x = (uint8_t)(position_x[rock] >> 8);
             uint8_t y = (uint8_t)(position_y[rock] >> 8);
@@ -615,8 +619,10 @@ static void update_ship(uint8_t buttons, uint8_t pressed)
     if (asteroid.respawn != 0u) --asteroid.respawn;
     if (asteroid.respawn == 0u) {
         if (asteroid.warp == 128u) lose_ship();
-        else if (asteroid.warp != 0u || safe_to_spawn() != 0u) kind[SHIP] = 1u;
-        else asteroid.respawn = 1u;
+        else if (asteroid.warp != 0u) kind[SHIP] = 1u;
+        else if (!safe_to_spawn()) asteroid.respawn = 1u;
+        else if (kind[SAUCER]) asteroid.respawn = 2u;
+        else kind[SHIP] = 1u;
         asteroid.warp = 0u;
     }
 }
@@ -686,6 +692,41 @@ static void saucer_sound(void)
     AST_SOUND(AST_SOUND_SAUCER, kind[SAUCER] < 128u ? kind[SAUCER] : 0u);
 }
 
+/* $7465. The six strokes of the ship drift independently. Their
+ * signed velocities come from the interleaved pairs at $50ec. Keep
+ * 8.8 offsets in ordinary RAM and drop one stroke every 16 phases. */
+#define DEBRIS_PIECES 6u
+static const int8_t drift_x[DEBRIS_PIECES] = {-40, 50, 0, 60, 10, -40};
+static const int8_t drift_y[DEBRIS_PIECES] = {30, -20, -60, 20, 70, -40};
+CC8B_BSS uint16_t debris_x[DEBRIS_PIECES];
+CC8B_BSS uint16_t debris_y[DEBRIS_PIECES];
+CC8B_BSS uint8_t debris_count;
+
+static void scatter_ship(void)
+{
+    uint8_t piece = DEBRIS_PIECES;
+    uint8_t phase = kind[SHIP];
+    if (phase < 0xa0u) return;
+    /* The original reloads just the whole bytes on the first two
+     * phases. Even the fractional remainder of a previous death matters. */
+    if (phase < 0xa2u) {
+        while (piece) {
+            --piece;
+            debris_x[piece] = (uint16_t)((debris_x[piece] & 255u) |
+                (((uint16_t)drift_x[piece] << 4) & 0xff00u));
+            debris_y[piece] = (uint16_t)((debris_y[piece] & 255u) |
+                (((uint16_t)drift_y[piece] << 4) & 0xff00u));
+        }
+    }
+    piece = (uint8_t)(16u - (phase >> 4));
+    debris_count = piece;
+    while (piece) {
+        --piece;
+        debris_x[piece] += drift_x[piece];
+        debris_y[piece] += drift_y[piece];
+    }
+}
+
 /* $6f57. X wraps every 8192 subunits. Y wraps every 6144, retaining
  * the low byte when crossing either edge. */
 static void move_objects(void)
@@ -700,9 +741,14 @@ static void move_objects(void)
             uint8_t advance = (uint8_t)(1u + ((256u - state) >> 4));
             if (object == SHIP) advance = (uint8_t)(asteroid.tick & 1u);
             kind[object] = (uint8_t)(state + advance);
-            if (kind[object] == 0u) {
-                if (object == SHIP) center_ship();
-                else if (object == SAUCER) dismiss_saucer();
+            if (object == SHIP) {
+                if (kind[object]) scatter_ship();
+                else {
+                    debris_count = 0u;
+                    center_ship();
+                }
+            } else if (kind[object] == 0u) {
+                if (object == SAUCER) dismiss_saucer();
                 else {
                     --asteroid.rocks;
                     if (asteroid.rocks == 0u) asteroid.intermission = 127u;
@@ -942,6 +988,23 @@ static void ship_outline(uint8_t thrust)
     }
 }
 
+/* $74d8. The board blanks back to the center between fragments. An
+ * absolute blank move to each new stroke gives the same lit segments. */
+#define DEBRIS_STROKES 0x0870u
+static void draw_debris(void)
+{
+    uint8_t piece = debris_count;
+    while (piece) {
+        uint16_t x;
+        uint16_t y;
+        --piece;
+        x = (uint16_t)((position_x[SHIP] >> 3) + (int8_t)(debris_x[piece] >> 8));
+        y = (uint16_t)((position_y[SHIP] >> 3) + (int8_t)(debris_y[piece] >> 8));
+        beam_position(x & 0xfffu, y & 0xfffu, 0u);
+        emit(dvg_words[DEBRIS_STROKES + piece]);
+    }
+}
+
 static void display_objects(uint8_t thrust)
 {
     uint8_t object = SLOT_COUNT;
@@ -951,6 +1014,14 @@ static void display_objects(uint8_t thrust)
         --object;
         state = kind[object];
         if (state == 0u) continue;
+        if (object == SHIP && state >= 128u) {
+            /* A collision follows movement. That tick still shows the hull. */
+            if (debris_count) {
+                draw_debris();
+                continue;
+            }
+            state = 1u;
+        }
         if (state >= 128u) {
             scale = (uint8_t)(((state >> 4) + 1u) & 15u);
         } else if ((state & 1u) != 0u) scale = 14u;
@@ -987,32 +1058,10 @@ static void score_digits(uint16_t score)
     digit(0u);
 }
 
-static void display_score(void)
-{
-    uint8_t icons = asteroid.lives;
-    if (asteroid.players == 2u && asteroid.status < AST_SCORES) {
-        beam_position(36u, 724u, 1u);
-        emit(dvg_words[FONT_CALLS + 26u]); /* P */
-        digit((uint8_t)(asteroid.player + 1u));
-        if (asteroid.ready) {
-            beam_position(464u, 452u, 2u);
-            emit(dvg_words[FONT_CALLS + 26u]);
-            digit((uint8_t)(asteroid.player + 1u));
-        }
-    }
-    beam_position(100u, 724u, 1u);
-    score_digits(asteroid.score);
-    beam_position(160u, 684u, 14u);
-    while (icons != 0u) {
-        emit((uint16_t)(0xc000u | LIFE_ICON));
-        --icons;
-    }
-}
-
 /* The vector font has a blank, ten digits, then A through Z. Each
  * character advances 24 beam units at scale one. Pad rows to 12 so a
  * sprite renderer can also take four letters at a time. */
-static const uint8_t notice_letters[] = "GAME OVER   INSERT COIN PUSH START  HIGH SCORES LEFT RIGHT  H TO ENTER  ";
+static const uint8_t notice_letters[] = "GAME OVER   COINPLAYER  PUSH START  HIGH SCORES LEFT RIGHT  H TO ENTER  ";
 
 static void letters(uint8_t first, uint8_t count)
 {
@@ -1023,6 +1072,28 @@ static void letters(uint8_t first, uint8_t count)
         emit(dvg_words[FONT_CALLS + glyph]);
         ++first;
         --count;
+    }
+}
+
+static void display_score(void)
+{
+    uint8_t icons = asteroid.lives;
+    if (asteroid.players == 2u && asteroid.status < AST_SCORES) {
+        beam_position(36u, 724u, 1u);
+        emit(dvg_words[FONT_CALLS + 26u]); /* P */
+        digit((uint8_t)(asteroid.player + 1u));
+    }
+    if (asteroid.banner) {
+        beam_position(400u, 600u, 1u);
+        letters(16u, 7u);
+        digit((uint8_t)(asteroid.player + 1u));
+    }
+    beam_position(100u, 724u, 1u);
+    score_digits(asteroid.score);
+    beam_position(160u, 684u, 14u);
+    while (icons != 0u) {
+        emit((uint16_t)(0xc000u | LIFE_ICON));
+        --icons;
     }
 }
 
@@ -1071,70 +1142,162 @@ static void display_end_of_game(void)
             y -= 48u;
         }
     }
-    if (asteroid.credits == 0u) {
-        beam_position(384u, 68u, 1u);
-        letters(12u, 11u);
-    } else if ((asteroid.tick & 32u) == 0u) {
-        beam_position(396u, 68u, 1u);
+    /* $689d, $693b. The one-coin price stays on the screen even when
+     * the PUSH START message blinks. The editor suppresses both. */
+    beam_position(320u, 100u, 1u);
+    digit(1u);
+    letters(11u, 5u);
+    letters(11u, 1u);
+    digit(1u);
+    letters(11u, 1u);
+    letters(16u, 4u);
+    if (asteroid.credits && !(asteroid.tick & 32u)) {
+        beam_position(400u, 664u, 1u);
         letters(24u, 10u);
     }
 }
 
-static void new_game(void)
+/* $6ed8, $71df. A paid start clears the object flags, not the
+ * coordinates. Launching the next field reuses the low byte along
+ * the seam, including motion accumulated during the attract display. */
+static void empty_field(void)
 {
-    uint8_t object;
-    for (object = 0; object < SLOT_COUNT; ++object) {
-        kind[object] = 0u;
-        position_x[object] = 0u;
-        position_y[object] = 0u;
-        speed_x[object] = 0;
-        speed_y[object] = 0;
-    }
-    asteroid.angle = 0u;
-    asteroid.tick = 0u;
-    asteroid.vx_fraction = 0u;
-    asteroid.vy_fraction = 0u;
-    asteroid.respawn = 0u;
-    asteroid.warp = 0u;
-    asteroid.lives = 3u;
-    asteroid.status = AST_PLAYING;
-    asteroid.front_clock = 0u;
-    asteroid.rank = NO_RANK;
-    asteroid.letter = 0u;
-    asteroid.confirm_history = 0u;
-    asteroid.score = 0u;
-    asteroid.next_rank = NO_RANK;
-    asteroid.ready = 0u;
-    asteroid.player = 0u;
+    uint8_t slot;
+    for (slot = 0u; slot < SLOT_COUNT; ++slot) kind[slot] = 0u;
+    asteroid.rocks = 0u;
     asteroid.wave_size = 2u;
-    asteroid.intermission = 0u;
-    /* Direct play skips the cabinet start delay. At the first wave
-     * the silent interval has already reloaded from the period. */
-    asteroid.beat_latch = 4u;
-    asteroid.beat_gate = 0u;
-    asteroid.beat_timer = 48u;
-    asteroid.saucer_interval = 146u;
-    asteroid.saucer_threshold = 5u;
-    asteroid.saucer_quiet = 0u;
-    center_ship();
-    kind[SHIP] = 1u;
-    launch_wave();
 }
 
-/* The free opening field accepts a paid two-player start. Later games
- * consume one credit per player and leave the high-score table intact. */
+/* $7cf3 → $6803. Power on in a silent moving field without a ship.
+ * The ten scores survive additional credits but not a cabinet reset. */
 void asteroid_reset_state(void)
 {
     uint8_t i;
     for (i = 0u; i < SCORE_COUNT; ++i) high_scores[i] = 0u;
     for (i = 0u; i < 30u; ++i) initials[i] = 0u;
+    debris_count = 0u;
+    for (i = 0u; i < DEBRIS_PIECES; ++i) {
+        debris_x[i] = 0u;
+        debris_y[i] = 0u;
+    }
     asteroid.seed = 0u;
+    asteroid.score = 0u;
     asteroid.previous = 0u;
     asteroid.credits = 0u;
+    asteroid.coin_release = 0u;
+    asteroid.coin_ticks = 0u;
+    asteroid.tick = 0u;
+    asteroid.front_clock = 0u;
     asteroid.players = 0u;
+    asteroid.player = 0u;
+    asteroid.lives = 0u;
     asteroid.other_lives = 0u;
     asteroid.other_score = 0u;
-    new_game();
+    asteroid.letter = 0u;
+    asteroid.confirm_history = 0u;
+    asteroid.rank = NO_RANK;
+    asteroid.next_rank = NO_RANK;
+    asteroid.status = AST_ATTRACT;
+    asteroid.banner = 0u;
+    asteroid.ready = 0u;
+    asteroid.angle = 0u;
+    asteroid.vx_fraction = 0u;
+    asteroid.vy_fraction = 0u;
+    asteroid.warp = 0u;
+    asteroid.beat_latch = 0u;
+    asteroid.beat_timer = 0u;
+    asteroid.beat_gate = 0u;
+    empty_field();
+    for (i = 0u; i < SLOT_COUNT; ++i) {
+        parked_kind[i] = 0u;
+        position_x[i] = parked_x[i] = 0u;
+        position_y[i] = parked_y[i] = 0u;
+        speed_x[i] = parked_vx[i] = 0;
+        speed_y[i] = parked_vy[i] = 0;
+    }
+    parked.rocks = 0u;
+    parked.wave_size = 0u;
+    parked.saucer_timer = 0u;
+    parked.saucer_interval = 0u;
+    parked.saucer_quiet = 0u;
+    parked.saucer_threshold = 0u;
+    parked.intermission = 0u;
+    parked.beat_period = 0u;
+    parked.respawn = 0u;
+    asteroid.saucer_quiet = 0u;
+    asteroid.saucer_threshold = 0u;
+    asteroid.saucer_interval = 0u;
+    asteroid.intermission = 0u;
+    asteroid.respawn = 0u;
+    launch_wave();
+}
+
+/* $7a93. A keyboard or pad press represents one valid coin leaving
+ * the chute. At four scans per refresh the board takes two ticks to
+ * accept the release and 30 more to pay it. A second acceptance pays
+ * the previous coin immediately. A held key never feeds more coins. */
+static void scan_coin(uint8_t pressed)
+{
+    if (pressed & AST_COIN) asteroid.coin_release = 2u;
+    if (asteroid.coin_ticks && !--asteroid.coin_ticks) ++asteroid.credits;
+    if (asteroid.coin_release && !--asteroid.coin_release) {
+        if (asteroid.coin_ticks) ++asteroid.credits;
+        asteroid.coin_ticks = 30u;
+    }
+}
+
+static void prepare_field(void)
+{
+    center_ship();
+    asteroid.respawn = 1u;
+    asteroid.intermission = 127u;
+    asteroid.beat_period = 48u;
+    asteroid.saucer_timer = 146u;
+    asteroid.saucer_interval = 146u;
+    asteroid.saucer_threshold = 5u;
+}
+
+/* $68c4..693a. The second page receives its wave immediately. The
+ * active page stays empty during PLAYER 1. Neither the random stream
+ * nor the free-running tick counter starts over on a paid game. */
+static void start_game(uint8_t players)
+{
+    asteroid.players = players;
+    asteroid.credits -= players;
+    asteroid.player = 0u;
+    asteroid.lives = 3u;
+    asteroid.other_lives = 0u;
+    asteroid.score = 0u;
+    asteroid.other_score = 0u;
+    asteroid.status = AST_PLAYING;
+    asteroid.rank = NO_RANK;
+    asteroid.next_rank = NO_RANK;
+    asteroid.letter = 0u;
+    asteroid.confirm_history = 0u;
+    asteroid.ready = 128u;
+    asteroid.warp = 0u;
+    asteroid.beat_latch = 4u;
+    asteroid.beat_timer = 4u;
+    asteroid.beat_gate = 0u;
+    if (players == 2u) {
+        asteroid.other_lives = 3u;
+        exchange_fields();
+        empty_field();
+        if (!asteroid.intermission) launch_wave();
+        prepare_field();
+        exchange_fields();
+    } else {
+        /* $68f0 writes these timers on both pages, even in solo play.
+         * The next two-player start can still observe the parked delay. */
+        parked.respawn = 1u;
+        parked.intermission = 127u;
+        parked.beat_period = 48u;
+        parked.saucer_timer = 146u;
+        parked.saucer_interval = 146u;
+        parked.saucer_threshold = 5u;
+    }
+    empty_field();
+    prepare_field();
 }
 
 void asteroid_reset(void)
@@ -1147,12 +1310,16 @@ void asteroid_reset(void)
 /* $6960 and $7588. The period controls silence between tones. Sample
  * it on the falling edge, because it can change during the four ticks
  * of sound. Hyperspace keeps the beat running while the ship is hidden. */
-static void heartbeat(uint8_t prompt)
+static void accelerate_beat(void)
 {
     /* During PLAYER the board skips the period change, including the
      * last countdown tick. The gate and silent interval still update. */
-    if (!prompt && (asteroid.tick & 63u) == 0u && asteroid.beat_period > 8u)
+    if (!asteroid.banner && (asteroid.tick & 63u) == 0u && asteroid.beat_period > 8u)
         --asteroid.beat_period;
+}
+
+static void heartbeat(void)
+{
 
     if (asteroid.rocks != 0u && (kind[SHIP] & 128u) == 0u &&
         (kind[SHIP] | asteroid.warp) != 0u) {
@@ -1209,7 +1376,8 @@ static void rank_score(void)
     asteroid.status = AST_WAITING;
     if (asteroid.players == 2u) {
         uint8_t second;
-        if (asteroid.player != 0u) change_seat();
+        uint8_t last_seat = asteroid.player;
+        if (last_seat) change_seat();
         second = insert_score(asteroid.other_score);
         asteroid.rank = insert_score(asteroid.score);
         if (second != NO_RANK) {
@@ -1220,6 +1388,8 @@ static void rank_score(void)
                 change_seat();
             }
         }
+        /* $6db4 selects the editor's physical page as well as score. */
+        if (asteroid.player != last_seat) exchange_fields();
     } else asteroid.rank = insert_score(asteroid.score);
     asteroid.front_clock = asteroid.rank == NO_RANK ? 255u : 0xf0u;
 }
@@ -1242,10 +1412,16 @@ static void edit_initials(uint8_t buttons)
     }
     if (asteroid.letter == 3u || asteroid.front_clock == 0u) {
         asteroid.letter = 0u;
+        /* Timeout clears both pending names. A confirmed third letter
+         * passes the controls to the next qualifier. Both select page 1. */
+        if (!asteroid.front_clock) asteroid.next_rank = NO_RANK;
         asteroid.front_clock = 0xf0u;
         asteroid.rank = asteroid.next_rank;
         asteroid.next_rank = NO_RANK;
-        if (asteroid.rank != NO_RANK) change_seat();
+        if (asteroid.player) {
+            exchange_fields();
+            change_seat();
+        }
         return;
     }
     if ((asteroid.tick & 7u) != 0u) return;
@@ -1257,29 +1433,28 @@ static void edit_initials(uint8_t buttons)
 
 static void wave_timer(void)
 {
-    if (asteroid.rocks != 0u) return;
-    if (asteroid.intermission != 0u) --asteroid.intermission;
-    if (asteroid.intermission == 0u && kind[SAUCER] == 0u) launch_wave();
+    /* $6876 tests the old timer at the tail of the tick. It also runs
+     * on the second player's already populated field. */
+    if (asteroid.intermission) --asteroid.intermission;
+    else if (!asteroid.rocks && !kind[SAUCER]) launch_wave();
 }
 
 /* $73c4. Alternate the ten best scores with a silent field. There is
  * no player in attract mode, and a saucer hitting a rock earns nothing. */
 static void idle_frame(uint8_t buttons)
 {
-    ++asteroid.tick;
-    if (asteroid.tick == 0u) ++asteroid.front_clock;
     if (asteroid.rank != NO_RANK) edit_initials(buttons);
     if (asteroid.rank != NO_RANK) asteroid.status = AST_INITIALS;
     else if ((asteroid.front_clock & 4u) == 0u && high_scores[0] != 0u)
         asteroid.status = AST_SCORES;
     else {
         asteroid.status = AST_ATTRACT;
-        wave_timer();
         update_saucer();
         move_objects();
         collisions();
     }
     asteroid_random();
+    wave_timer();
 }
 
 /* Advance one tick. A sprite adapter can draw directly from the object
@@ -1287,38 +1462,19 @@ static void idle_frame(uint8_t buttons)
 void asteroid_update(uint8_t buttons)
 {
     uint8_t pressed = (uint8_t)(buttons & (uint8_t)~asteroid.previous);
-    uint8_t prompt = asteroid.ready;
     asteroid.previous = buttons;
+    scan_coin(pressed);
+    if (!++asteroid.tick) ++asteroid.front_clock;
+    asteroid.banner = asteroid.ready;
     if (asteroid.ready) --asteroid.ready;
-    if ((pressed & AST_COIN) != 0u && asteroid.credits < 99u) ++asteroid.credits;
-    /* A free opening field can be replaced by a paid two-player start.
-     * Never interrupt a paid game. A held start cannot spend new credit. */
-    if ((asteroid.players == 0u || asteroid.status >= AST_WAITING) &&
-        (pressed & AST_START_TWO) && asteroid.credits >= 2u && !(pressed & AST_START)) {
-        asteroid.credits -= 2u;
-        asteroid.players = 2u;
-        asteroid.other_lives = 3u;
-        asteroid.other_score = 0u;
-        new_game();
-        kind[SHIP] = 0u;
-        asteroid.respawn = 1u;
-        exchange_fields();
-        new_game();
-        kind[SHIP] = 0u;
-        asteroid.respawn = 1u;
-        asteroid.ready = 128u;
-        AST_SOUND(AST_SOUND_BEAT, 0u);
-    } else if (asteroid.status >= AST_WAITING) {
-        if (asteroid.credits == 0u || (pressed & AST_START) == 0u) {
-            idle_frame(buttons);
-            return;
-        }
-        --asteroid.credits;
-        asteroid.players = 1u;
-        asteroid.other_lives = 0u;
-        asteroid.other_score = 0u;
-        new_game();
+    if (asteroid.status >= AST_WAITING) {
+        /* $68b0 reads switch levels. Start 1 wins simultaneous presses. */
+        if (asteroid.credits && (buttons & AST_START)) start_game(1u);
+        else if (asteroid.credits >= 2u && (buttons & AST_START_TWO)) start_game(2u);
+        else idle_frame(buttons);
+        return;
     }
+    accelerate_beat();
 
     /* $6970. Cabinet decisions precede motion and hits. Wait for the
      * final shot, which could still earn a replacement ship. */
@@ -1330,30 +1486,29 @@ void asteroid_update(uint8_t buttons)
      * decrements it to $80. On the following cabinet pass the board
      * loads $10 for a replacement or leaves play if no ships remain. */
     if (kind[SHIP] == 0u && asteroid.respawn == 128u) {
-        dismiss_saucer();
-        saucer_sound();
         asteroid.respawn = 16u;
+        /* $69cf mutes the cabinet but leaves the last field intact.
+         * The normal end-of-tick random draw and wave clock still run. */
+        if (!(asteroid.lives | asteroid.other_lives)) {
+            AST_SOUND(AST_SOUND_SAUCER, 0u);
+            rank_score();
+            if (asteroid.rank != NO_RANK) edit_initials(buttons);
+            asteroid_random();
+            wave_timer();
+            return;
+        }
+        dismiss_saucer();
         /* $69b1 starts the prompt even when the other player is out
          * and this player earned a spare ship. Only the swap is optional. */
-        if (asteroid.players == 2u && (asteroid.lives | asteroid.other_lives)) {
+        if (asteroid.players == 2u) {
             if (asteroid.other_lives) {
                 exchange_fields();
                 change_seat();
             }
             asteroid.ready = 128u;
             asteroid.status = AST_PLAYING;
-            asteroid.beat_timer = asteroid.beat_period;
-            asteroid.beat_gate = 0u;
-            asteroid.beat_latch = 4u;
-        } else if (asteroid.lives == 0u) {
-            ++asteroid.tick;
-            rank_score();
-            if (asteroid.rank != NO_RANK) edit_initials(buttons);
-            return;
         }
     }
-    ++asteroid.tick;
-    if (asteroid.lives != 0u) wave_timer();
     if (!asteroid.ready) {
         update_ship(buttons, pressed);
         update_saucer();
@@ -1361,9 +1516,10 @@ void asteroid_update(uint8_t buttons)
     move_objects();
     collisions();
     AST_SOUND(AST_SOUND_THRUST, (uint8_t)(kind[SHIP] == 1u && (buttons & AST_THRUST) != 0u));
-    heartbeat((uint8_t)(prompt | asteroid.ready));
+    heartbeat();
     saucer_sound();
     asteroid_random();
+    wave_timer();
 }
 
 void asteroid_frame(uint8_t buttons)

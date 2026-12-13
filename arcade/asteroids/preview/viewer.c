@@ -238,13 +238,19 @@ static int exercise_game(void)
     for (unsigned i = 0; i < 300; ++i) {
         uint8_t keys = 0;
         if (i == 1) keys |= cabinet_button(SDL_SCANCODE_5);
-        if (i == 5) keys |= cabinet_button(SDL_SCANCODE_1);
-        if (i >= 10 && i < 42) keys |= cabinet_button(SDL_SCANCODE_LEFT);
-        if (i >= 48 && i < 88) keys |= cabinet_button(SDL_SCANCODE_UP);
-        if (i >= 90 && i < 150) keys |= cabinet_button(SDL_SCANCODE_RIGHT);
-        if (i % 10 == 7) keys |= cabinet_button(SDL_SCANCODE_SPACE);
-        if (i == 172) keys |= cabinet_button(SDL_SCANCODE_H);
+        if (i == 42) keys |= cabinet_button(SDL_SCANCODE_1);
+        if (i >= 171 && i < 203) keys |= cabinet_button(SDL_SCANCODE_LEFT);
+        if (i >= 209 && i < 249) keys |= cabinet_button(SDL_SCANCODE_UP);
+        if (i >= 251 && i < 279) keys |= cabinet_button(SDL_SCANCODE_RIGHT);
+        if (i >= 171 && i % 10 == 7) keys |= cabinet_button(SDL_SCANCODE_SPACE);
+        if (i == 280) keys |= cabinet_button(SDL_SCANCODE_H);
         asteroid_frame(keys);
+        /* Require a real paid start, including the ship and a visible
+         * player shot. An attract-only trace can also light every frame. */
+        if (i == 32 && (asteroid.credits != 1 || asteroid.status != AST_ATTRACT)) return 0;
+        if (i == 42 && (asteroid.credits || asteroid.ready != 128)) return 0;
+        if (i == 170 && (!kind[SHIP] || asteroid.rocks != 4)) return 0;
+        if (i == 177 && (!kind[SLOT_COUNT - 1] || !asteroid.angle)) return 0;
         unsigned cost = draw_list();
         if (!cost) return 0;
         if (cost > peak) peak = cost;

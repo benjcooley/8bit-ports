@@ -2,29 +2,35 @@
 
 [Unfinished](UNFINISHED.md) · [Wildbits K2](k2/README.md) · [Commander X16](x16/README.md) · [SDL preview and controls](preview/README.md)
 
-The one- and two-player preview runs a C translation of part of the rev 4 board
-program. Turn, thrust, fire and try hyperspace. Large rocks split into
-smaller ones. Clearing a field starts a larger wave. The preview starts
-directly in play with three ships. After the last ship, any remaining
-shot can still earn an extra ship. Otherwise **GAME OVER** appears,
-the explosion finishes and a qualifying score opens initials entry.
-Use **Left/Right** to choose each letter and hold **H** briefly to
-confirm it. Release between letters. The table and a silent moving
-field alternate automatically. Press **5** to add a credit and **1**
-or **Return** to start again, including during initials entry.
+The desktop, K2 and X16 versions share a C translation of the rev 4
+board program. All three start with a silent moving field and zero credits.
 
-For alternating play, tap **5** twice, then **2** during the free opening
-game or after game over. Share the controls. The P1 or P2 label identifies
-the current score and ships, and reappears in the middle at each handoff.
-Each player keeps a separate field, wave, saucer timers, score and ships.
-Both players can enter the high-score table after the last turn.
+- **One player** — Tap **5** and hold **1** or **Return** until **PLAYER 1** appears.
+- **Two players** — Tap **5** twice and hold **2** until **PLAYER 1** appears.
+  Take turns on the same controls. Each player keeps a separate field,
+  wave, saucer timers, score and ships.
+- **Initials** — Turn left or right to select a letter. Hold **H** for
+  three ticks and release for at least two before the next letter.
+  If both players qualify, player two enters initials first.
 
-Leave the opening field untouched to see a large saucer enter from
-the lower left at tick 508, about 8½ seconds into play. Large and small
-saucers have different sirens, can collide with objects and award 200
-and 1,000 points respectively. Large saucers fire in random directions.
-Small ones aim at the player and get more accurate at 35,000 points.
-Both have two shot slots. Their shots can destroy rocks without scoring.
+A single coin takes 32 ticks to register, just over half a second.
+Start is read continuously. The player banner lasts 128 ticks before
+the first ship and four rocks appear. The initial positions depend on
+when you start. Large rocks split into smaller ones. Clear the field
+to face a larger wave.
+
+A large saucer typically enters about 8½ seconds into an untouched wave.
+Large and small saucers have different sirens and award 200 and 1,000
+points respectively. Large saucers fire in random directions. Small ones
+aim at the player and get more accurate at 35,000 points. Their shots
+can destroy rocks without scoring.
+
+The ship breaks into six drifting pieces when hit. After the last ship,
+any shot still in flight can earn an extra ship. Otherwise **GAME OVER**
+appears and a qualifying score opens initials entry. The top ten and
+the silent field then alternate. You can insert credits during a game
+and start the next one even during initials entry. **R** clears scores
+and credits and returns to the moving field.
 
 For a native 65816 PGZ, follow the [Wildbits K2 guide](k2/README.md).
 For a single Commander X16 PRG, follow the [X16 build and controls](x16/README.md).
@@ -59,10 +65,11 @@ This reader computes integer endpoints. Twelve-bit signed positions,
 truncating displacements, out-of-range scale handling and checked return
 stack errors are implementation conventions awaiting hardware validation.
 The SDL adapter owns rendering, keys, the preview clock and synthesized
-audio. The core uses 38 bytes of frequently accessed game state, four bytes of collision
-scratch, 18 bytes of beam state, 245 bytes per object field, 12 bytes
-of parked field state, 50 bytes of high scores and initials, and
-8 KiB of display memory.
+audio. The core uses 41 bytes of frequently accessed game state, four
+bytes of collision scratch and 18 bytes of beam state. Ordinary RAM
+holds two 245-byte object fields, nine bytes of parked field state,
+25 bytes for ship fragments, 50 bytes of high scores and initials,
+and 8 KiB of display memory.
 Only the desktop adapter allocates a full-resolution intensity buffer.
 The X16 and K2 use `asteroid_reset_state()` and `asteroid_update(buttons)`
 with a precomputed `AST_SINE` lookup. They draw objects with VERA or VICKY
@@ -82,6 +89,9 @@ python3 "$game/tests/run.py"
 python3 -m venv build/asteroids/env
 build/asteroids/env/bin/python -m pip install py65
 build/asteroids/env/bin/python "$game/tests/original.py" --cc clang
+build/asteroids/env/bin/python "$game/tests/cabinet.py" --cc clang
+build/asteroids/env/bin/python "$game/tests/turns.py" --cc clang
+build/asteroids/env/bin/python "$game/tests/debris.py" --cc clang
 build/asteroids/env/bin/python "$game/tests/ending.py" --cc clang
 build/asteroids/env/bin/python "$game/tests/heartbeat.py" --cc clang
 build/asteroids/env/bin/python "$game/tests/saucer.py" --cc clang
@@ -102,7 +112,7 @@ python3 "$game/tests/sound.py"
 - `run.py` runs both GCC and Clang, then compares the traces against linked
   6502 and Z80 code at `-O1` and `-O0 --debug-contracts`. The 65816 check
   here links only. The separate [K2 replay](k2/README.md#checks) executes
-  the native game and compares 15,550 frames. Host cases cover all 65,536
+  the native game and compares 17,007 frames. Host cases cover all 65,536
   first words at all 16 global scales with a generated second operand.
   Native execution checks 196,632 beam snapshots, including one scale per
   first word and boundary cases.
@@ -111,17 +121,17 @@ python3 "$game/tests/sound.py"
   cover every signed coordinate difference and all twelve radii over a 257×257
   grid against the full-width distance formula. Four input replays
   compare live game state, every object slot and every emitted display
-  word across 6,574 snapshots. The first uses steering, firing, thrust
-  and hyperspace for 1,024 ticks. After a warm reset, a second replay
-  steers and fires for 1,088 ticks. It clears the first field with three
-  ships and 2,080 points and verifies that six rocks start the next wave.
-  The third replay takes 1,200 ticks. Two hyperspace failures and a rock
-  collision end the game with 20 points. The replay enters three letters,
-  then holds Start through credit insertion. Only a fresh press starts
-  another game. The score and initials remain in the table.
-  The fourth replay first rejects a two-player start on one credit, then
-  spends two credits and follows all six turns. Both players earn 40
-  points and enter separate initials.
+  word across 7,826 snapshots. Each replay includes reset, 93 ticks
+  through the paid start and the 128-tick player banner.
+  1. Steer, fire, thrust and use hyperspace for 1,024 more ticks.
+  2. Clear wave one in 1,158 active ticks with all three ships and
+     2,080 points. Verify that six rocks start the next wave.
+  3. Play 1,564 ticks through three deaths, 60 points and initials.
+     Hold Start through credit validation. The new game starts on the
+     tick the coin pays and retains the previous score in the table.
+  4. Reject a two-player start on one credit, spend two credits and
+     play all six turns. Both players earn 60 points and enter separate
+     initials in this 3,634-tick replay.
 - `vector.py` checks geometry, fault handling, SDL event handling and a
   separate 300-frame display replay. `sound.py` exercises the synthesizer
   and dummy audio device. [Preview checks](preview/README.md#checks)
@@ -129,10 +139,33 @@ python3 "$game/tests/sound.py"
 
 ### Board comparison
 
+[cabinet.py](tests/cabinet.py) compares 1,719 ticks, including all 1,024
+credit and Start combinations, five coin pulse widths, overlapping
+coins, English message calls and both paid starts. The adapters model a
+key press as one valid chute release. Holding **5** pays once. A second
+valid coin can post the previous credit early. **1** wins simultaneous
+Start presses.
+
+[turns.py](tests/turns.py) compares both object fields and shared state
+at three starts and after 18,299 ticks. Two cold starts use four coin
+interrupts per tick. The first checks 480 ticks through a paid start
+and a 20-point shot. The second replays 3,850 ticks through both players’
+six lives, tied scores, initials and a paid solo restart. A separate
+6,305-tick run starts with two credits and a fixed random seed. The
+players score 120 and 170 and enter both sets of initials. Sixteen
+injected cases check handoffs around an extra ship. The fixed-seed and
+injected runs skip coin interrupts.
+
+[debris.py](tests/debris.py) checks the six strokes and their velocities
+against the vector data. It compares 1,661 updates and 7,050 visible
+strokes, including fractional movement carried between deaths. These
+comparisons cover beam endpoints and brightness before rasterization.
+
 [heartbeat.py](tests/heartbeat.py) compares 3,773 ticks against the
 rev 4 cabinet and sound instructions with injected rock, ship and warp
-states. The direct start skips the cabinet intro. The first gates open at
-ticks 48, 100 and 151. Each lasts four ticks unless interrupted. The
+states. With the test clock aligned to the start of play, the first gates
+open at ticks 48, 100 and 151. Live spacing depends on the cabinet clock.
+Each gate lasts four ticks unless interrupted. The
 silence between gates falls to eight ticks on a long wave. The ROM
 selects the pitch and controls the gate. The adapters approximate the
 two filtered pulses at 81.62 and 87.49 Hz using the component values
@@ -155,8 +188,8 @@ ticks across both seats. Each checks the 128-tick turn prompt and first
 respawn countdown tick when only the player with a bonus ship remains.
 The test advances the low clock byte to check carries and excludes the
 display lists.
-The idle field uses the same movement logic as play. The prompts, text
-layout, initial direct start and fresh-press requirement are adaptations.
+The idle field uses the same movement logic as play. The adapters
+adjust the text layout to fit each screen.
 
 [saucer.py](tests/saucer.py) checks the rev 4 flight routine and sound
 controls against host C over 3,200 isolated ticks and 2,096 entry probes.
@@ -176,8 +209,11 @@ selected effects with both host C and linked cc8b 6502. Inputs cover every
 random seed, angle and signed rock speed, all angles and steering switches
 at both tick parities and four velocity pairs, and six wave sizes with
 256 seeds each. Wave probes start after the intermission with no saucer
-and seeded low position bytes. These routine checks cover part of the board behavior. Full-game
-equivalence remains unverified.
+and seeded low position bytes. Hyperspace probes cover every seed,
+plus all 32 raw Y draws against all 28 possible rock counts. They check
+the destination, preserved fractional position, random state, failure
+flag, respawn timer and cleared velocity. The board routine also tests
+the cabinet switches and ship state. The C caller handles those checks.
 
 Each pair below is the board followed by cc8b. Sizes count distinct
 executed opcode bytes. Mean instructions and cycles include helpers and
@@ -188,10 +224,11 @@ RTS, excluding caller setup.
 | Random sequence | 65,536 | 28 / 63 | 11.5 / 27.0 | 42.0 / 80.0 |
 | Sine | 256 | 29 / 96 | 10.5 / 47.0 | 32.5 / 128.5 |
 | Rock speed | 256 | 28 / 52 | 6.8 / 12.1 | 19.3 / 31.6 |
-| Steering | 16,384 | 212 / 362 | 33.2 / 94.4 | 101.0 / 265.9 |
-| Wave launch | 1,536 | 228 / 571 | 1,165.6 / 3,155.5 | 4,248.8 / 9,545.1 |
+| Steering | 16,384 | 212 / 362 | 33.2 / 94.4 | 101.0 / 265.4 |
+| Wave launch | 1,536 | 228 / 579 | 1,165.6 / 3,158.5 | 4,248.8 / 9,555.1 |
+| Hyperspace | 66,432 | 128 / 209 | 118.7 / 217.6 | 408.4 / 660.2 |
 
-Counting shared instructions once gives 444 and 943 bytes. Checking sign
+Counting shared instructions once gives 544 and 1,097 bytes. Checking sign
 before comparing byte limits reduced the translated rock speed routine
 from 103 to 52 executed bytes. The next gaps include address arithmetic
 for the odd-byte sine table, temporary storage for word shifts and
@@ -200,14 +237,15 @@ repeated random draws during wave launch.
 ### Linked core cost
 
 `-O1` code sizes include the list reader. The run totals cover only
-`asteroid_frame` over the four replays (6,570 ticks). They exclude display-list
+`asteroid_frame` over the four replays (7,822 ticks). They exclude display-list
 execution, rasterization, audio, reset and caller setup.
 
 | Target | Code bytes | Instructions | Total clocks | Peak clocks per tick |
 | --- | ---: | ---: | ---: | ---: |
-| NMOS 6502 | 9,945 | 38,885,602 | 127,839,957 | 49,948 |
-| Z80 | 6,869 | 29,985,391 | 249,429,067 | 125,200 |
-| 65816 | 9,886 | Link only | — | — |
+| NMOS 6502 | 11,285 | 50,640,829 | 166,977,960 | 48,749 |
+| Z80 | 7,567 | 38,418,285 | 320,148,382 | 128,480 |
+| 65816 | 11,235 | Link only | — | — |
 
-The radius, aiming and steering tables and message text occupy 97 additional read-only bytes. [X16 measurements](x16/README.md#how-it-fits) cover the sprite-based
+The radius, aiming, steering and fragment tables and message text occupy
+109 additional read-only bytes. [X16 measurements](x16/README.md#how-it-fits) cover the sprite-based
 build, including the cost of display, input and audio.

@@ -36,6 +36,14 @@ static void snapshot(void)
 void flight_begin(void)
 {
     asteroid_reset_state();
+    /* Isolate an active field with the board probe's seed and phase. */
+    asteroid.status = AST_PLAYING;
+    asteroid.players = 1u;
+    asteroid.lives = 3u;
+    asteroid.saucer_interval = 146u;
+    asteroid.saucer_threshold = 6u;
+    kind[SHIP] = 1u;
+    center_ship();
     siren = 0;
 }
 

@@ -6,6 +6,9 @@
 void ending_begin(uint8_t lives, uint8_t tick, uint8_t shots, uint8_t lifetime)
 {
     asteroid_reset_state();
+    asteroid.status = AST_PLAYING;
+    asteroid.players = 1u;
+    center_ship();
     for (uint8_t slot = 0; slot < ROCK_COUNT; ++slot) kind[slot] = 0;
     /* An inert distant rock prevents the next wave from starting. */
     asteroid.rocks = 1;

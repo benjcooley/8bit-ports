@@ -26,7 +26,7 @@ def layout(source, out):
     probes = source + "\n#include <stddef.h>\n"
     roots = []
     for field in ("score", "lives", "tick", "previous", "angle", "status", "credits", "rank", "letter",
-                  "players", "player", "ready"):
+                  "players", "player", "banner"):
         probes += f"uint8_t offset_{field}(void) {{ return offsetof(asteroid_t, {field}); }}\n"
         roots += ["--entry", "offset_" + field]
     (out / "offsets.c").write_text(probes)

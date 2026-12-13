@@ -146,7 +146,7 @@ def generate(chip, out, cc, video):
             tables.append("    .byte " + ",".join(str(v) for v in values[i:i+16]))
     for name, count in (("ship", 256), ("thrust", 256), ("blast", 24),
                         ("rock", 32), ("digit", 10), ("life", 1), ("shot", 1),
-                        ("saucer", 2), ("letter", 26), ("notice", 12)):
+                        ("saucer", 2), ("shard", 6), ("letter", 26), ("notice", 12)):
         table(name + "_id", [frames.get((name, i), 0) for i in range(count)])
     for label, values in zip(("image_lo", "image_hi", "flip_depth", "size_bits",
                               "half_width", "half_height"), zip(*attributes)):

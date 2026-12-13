@@ -3,6 +3,7 @@
 .setcpu "65C02"
 .include "layout.inc"
 .import position_x, position_y, kind, high_scores, initials
+.import debris_count, debris_x, debris_y
 .export video_init, prepare_sprites, publish_sprites, sprite_list
 addr_l = $9f20
 addr_m = $9f21
@@ -40,7 +41,7 @@ glow_offset:
 saucer_slot = 28
 actor_count = 35
 first_life = actor_count + 5
-sprite_bytes = (first_life + 11 + 4) * 8  ; two P1/P2 labels
+sprite_bytes = (first_life + 11 + 2 + 6) * 8  ; seat label and six fragments
 sprite_list: .res sprite_bytes
 
 ; Cabinet phases from asteroid_t.status that affect the sprite layout.
@@ -360,7 +361,13 @@ advance:
     sta pos_y+1
     ldx slot
     lda kind,x
-    bmi explosion
+    bpl solid
+    cpx #27
+    bne explosion
+    lda debris_count
+    beq player             ; collision tick still draws the hull
+    jmp hide
+solid:
     cpx #27
     beq player
     bcc rock
@@ -476,22 +483,46 @@ done:
 .endproc
 
 .proc prompt
-    lda #<429
-    sta pos_y
-    lda #>429
+    ; The default 1 COIN 1 PLAY price line stays visible with credit.
+    ; Numerals have a baseline origin. The two word sprites are centered.
+    lda #1
     sta pos_y+1
+    stz pos_x+1
+    lda #<417
+    sta pos_y
+    lda #226
+    sta pos_x
+    lda #1
+    jsr number
+    inc pos_x+1
+    lda #<409
+    sta pos_y
+    lda #<284
+    sta pos_x
+    ldx notice_id+3
+    jsr place
+    lda #<417
+    sta pos_y
+    lda #<332
+    sta pos_x
+    lda #1
+    jsr number
+    lda #<409
+    sta pos_y
+    lda #<388
+    sta pos_x
+    ldx notice_id+4
+    jsr place
     lda AST_CREDITS
-    bne credited
-    ldx #3
-    lda #<267
-    bra show
-credited:
+    beq done
     lda AST_TICK
     and #32
     bne done
+    stz pos_y+1
+    lda #36
+    sta pos_y
     ldx #6
     lda #<275
-show:
     jsr message
 done:
     jmp clear_tail
@@ -565,8 +596,70 @@ hints: .byte "LEFT RIGHT", "H TO ENTER"
     rts
 .endproc
 
-; Mark the active seat beside its score and repeat it in the middle
-; during the 128-tick handoff. P is the sixteenth letter of the atlas.
+; Place the hull strokes after the HUD. Use the signed high byte of
+; each 8.8 displacement. Pieces disappear before they travel 64 units
+; on either axis, so the low seven bits include the sign.
+.segment "RODATA"
+drift_pixels:
+    .repeat 128, n
+        .byte <((((n ^ 64) * 5) >> 3) - 40)
+    .endrepeat
+.segment "CODE"
+
+; Add one scaled signed displacement to the saved center.
+.macro displace offsets, base_lo, base_hi, result
+    lda offsets+1,x
+    and #$7f
+    tay
+    lda drift_pixels,y
+    ldy #0
+    cmp #$80
+    bcc :+
+    dey
+:   clc
+    adc base_lo
+    sta result
+    tya
+    adc base_hi
+    sta result+1
+.endmacro
+
+.proc fragments
+    ldx #54                   ; ship slot 27, two bytes per axis
+    scale position_x, src
+    scale position_y, pos_y
+    lda pos_y
+    sta slot
+    lda pos_y+1
+    sta temp
+    lda debris_count
+    dec a
+    asl
+next:
+    pha
+    tax
+    displace debris_x, src, src+1, pos_x
+    displace debris_y, slot, temp, pos_y
+    sec
+    lda #<479
+    sbc pos_y
+    sta pos_y
+    lda #>479
+    sbc pos_y+1
+    sta pos_y+1
+    txa
+    lsr
+    tay
+    ldx shard_id,y
+    jsr place
+    pla
+    dec a
+    dec a
+    bpl next
+    rts
+.endproc
+
+; Mark the active seat beside its score in a two-player game.
 .proc seat_label
     ldx letter_id+15
     jsr place
@@ -579,7 +672,7 @@ hints: .byte "LEFT RIGHT", "H TO ENTER"
 .proc show_seat
     lda AST_PLAYERS
     cmp #2
-    bne done
+    bne banner
     stz pos_x+1
     stz pos_y+1
     lda #20
@@ -587,16 +680,35 @@ hints: .byte "LEFT RIGHT", "H TO ENTER"
     lda #27
     sta pos_y
     jsr seat_label
-    lda AST_READY
+banner:
+    ; Both game types draw PLAYER during the initial 128-tick wait.
+    lda AST_BANNER
     beq done
-    inc pos_x+1
-    lda #<312
-    sta pos_x
-    lda #196
+    lda #1
+    sta pos_x+1
+    stz pos_y+1
+    lda #96
     sta pos_y
-    jsr seat_label
+    lda #<286
+    sta pos_x
+    ldx notice_id+4
+    jsr place
+    lda #<346
+    sta pos_x
+    ldx notice_id+5
+    jsr place
+    lda #104
+    sta pos_y
+    lda #<370
+    sta pos_x
+    lda AST_PLAYER
+    inc a
+    jsr number
 done:
-    jmp clear_tail
+    lda debris_count
+    beq :+
+    jsr fragments
+:   jmp clear_tail
 .endproc
 
 .proc enter_initials

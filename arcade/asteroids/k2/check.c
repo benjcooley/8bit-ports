@@ -12,9 +12,9 @@ int main(void)
     /* The tied-score table follows both turns. Spend another credit. */
     asteroid_frame(AST_COIN);
     snapshot(AST_COIN);
-    asteroid_frame(AST_START);
-    snapshot(AST_START);
-    for (frame = 0u; frame < 10000u && attract < 768u; ++frame) {
+    for (frame = 1u; frame < 32u; ++frame) step(AST_START, 1u);
+    assert(asteroid.players == 1u && asteroid.ready == 128u && !asteroid.credits);
+    for (frame = 0u; frame < 20000u && attract < 768u; ++frame) {
         asteroid_frame(0u);
         snapshot(0u);
         check_board();

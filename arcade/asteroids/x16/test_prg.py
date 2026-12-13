@@ -128,7 +128,7 @@ class Machine:
         labels, cpu = self.labels, self.cpu
         ready = labels["ast_ready"]
         assert cpu.pc == ready
-        previous = self.read("sprite_list", 440)
+        previous = self.read("sprite_list", 472)
         # Reconstruct the physical switches, including simultaneous directions.
         pad = sum(mask for i, mask in enumerate((2, 1, 8, 128, 64, 32, 16)) if buttons & (1 << i))
         start = cpu.processorCycles
@@ -144,8 +144,8 @@ class Machine:
                 raise AssertionError(f"stalled at ${cpu.pc:04x}")
             cpu.step()
         assert cpu.sp == 255 and not self.ram[0x9f27]
-        assert self.vram[ATTR:ATTR+440] == previous
-        assert not any(self.vram[ATTR+440:])
+        assert self.vram[ATTR:ATTR+472] == previous
+        assert not any(self.vram[ATTR+472:])
         return cpu.processorCycles - start
 
 
@@ -238,9 +238,9 @@ def check_sprites(machine, shapes):
         return rows[::-1] if flip & 2 else rows
 
     def check():
-        state = machine.read("asteroid", 38)
+        state = machine.read("asteroid", 41)
         xs, ys = (machine.read("position_" + axis, 70) for axis in "xy")
-        records = machine.read("sprite_list", 440)
+        records = machine.read("sprite_list", 472)
         expected = {}
         status, tick, credits = state[21], state[8], state[6]
 
@@ -253,10 +253,12 @@ def check_sprites(machine, shapes):
                 expected[slot+i] = (x+60*i, y, "notice", index+i)
 
         def prompt(slot):
-            if not credits:
-                notice(slot, 3, 267, 429)
-            elif not tick & 32:
-                notice(slot, 6, 275, 429)
+            expected[slot] = (226, 417, "digit", 1)
+            expected[slot+1] = (284, 409, "notice", 3)
+            expected[slot+2] = (332, 417, "digit", 1)
+            expected[slot+3] = (388, 409, "notice", 4)
+            if credits and not tick & 32:
+                notice(slot+4, 6, 275, 36)
 
         def initials(slot, row, x, y):
             text = machine.read("initials", 30)[3*row:3*row+3]
@@ -266,12 +268,20 @@ def check_sprites(machine, shapes):
                 if code:
                     expected[slot+i] = (x+15*i, y, "letter", code-1)
 
+        pieces = machine.read("debris_count", 1)[0]
         for slot, kind in enumerate(machine.read("kind", 35)):
             if status in (2, 3, 4) or not kind:
                 continue
             x = word(xs, 2*slot)*5//64
             y = 479 - word(ys, 2*slot)*5//64
-            if kind >= 128:
+            if slot == 27 and pieces:
+                first = (51 if status == 0 else 43) + (2 if state[31] == 2 else 0)
+                for j, part in enumerate(reversed(range(pieces))):
+                    dx, dy = ((machine.read("debris_" + axis, 12)[2*part+1] ^ 128) - 128
+                              for axis in "xy")
+                    expected[first+j] = (x + dx*5//8, y - dy*5//8, "shard", part)
+                continue
+            if kind >= 128 and slot != 27:
                 name, number = "blast", (kind-160)//4
             elif slot < 27:
                 name, number = "rock", kind
@@ -320,10 +330,12 @@ def check_sprites(machine, shapes):
             marker = (51, 43, 43, 31)[status]
             expected[marker] = (20, 27, "letter", 15)
             expected[marker+1] = (35, 27, "digit", state[35]+1)
-            if state[36]:
-                expected[marker+2] = (312, 196, "letter", 15)
-                expected[marker+3] = (327, 196, "digit", state[35]+1)
-        for i in range(55):
+        if state[38]:
+            marker = 53 if state[31] == 2 else 51
+            expected[marker] = (286, 96, "notice", 4)
+            expected[marker+1] = (346, 96, "notice", 5)
+            expected[marker+2] = (370, 104, "digit", state[35]+1)
+        for i in range(59):
             attr = records[8*i:8*i+8]
             if i not in expected:
                 assert attr[6] == 0
@@ -348,6 +360,8 @@ def crowded_frame(machine, check):
     """
     ram, labels = machine.ram, machine.labels
     state = labels["asteroid"]
+    ram[state+21] = 0  # Inject a playing cabinet after reset.
+    ram[state+31] = 1
     ram[state+7] = 11
     ram[state+8] = 1  # Tick two applies thrust and advances all six shots.
     ram[state+15] = 27
@@ -383,7 +397,7 @@ def check_score_pages(machine, check):
     for tick in (0, 128):
         ram[state+8] = tick
         machine.frame()
-        assert check() == 47
+        assert check() == 48
     machine.frame(key=20)  # Reset clears both table and field.
     assert not any(machine.read("high_scores", 20)) and not any(machine.read("initials", 30))
 
@@ -409,11 +423,10 @@ def verify(out, archive, cc, video):
     times, count, audible = [], 0, set()
     offset = 0
     release = 0
-    for frame in range(6574):
+    for frame in range(7826):
         buttons = trace[offset]
         offset += 1
-        if frame in (1025, 2114, 3315):
-            assert buttons == 255
+        if frame and buttons == 255:
             machine.frame(key=20)  # R restarts the game without resetting RAM.
             release = 148
         elif frame:
@@ -430,9 +443,10 @@ def verify(out, archive, cc, video):
                 buttons &= ~32
             times.append(machine.frame(buttons, key=key))
         length = word(trace, offset + 4)
-        for name, size in (("asteroid", 38), ("position_x", 70), ("position_y", 70),
+        for name, size in (("asteroid", 41), ("position_x", 70), ("position_y", 70),
                            ("speed_x", 35), ("speed_y", 35), ("kind", 35),
-                           ("high_scores", 20), ("initials", 30)):
+                           ("high_scores", 20), ("initials", 30),
+                           ("debris_count", 1), ("debris_x", 12), ("debris_y", 12)):
             actual = machine.read(name, size)
             wanted = trace[offset:offset+size]
             if name == "asteroid":
@@ -447,11 +461,13 @@ def verify(out, archive, cc, video):
             offset += size
         offset += length * 2  # Validate the sprite output instead of desktop beam words.
         count += check()
-        if 2114 + 1100 <= frame < 2114 + 1200:
+        # The silent cabinet pages must stay silent even if enemy fire
+        # is visible. None of these states expose the thrust or siren.
+        if machine.read("asteroid", 41)[21] >= 2:
             assert not any(machine.vram[PSG+2:PSG+28:4]) and not machine.ram[0x9f3c], "Sound remained active after GAME OVER"
         saucer = machine.read("kind", 35)[28]
         sounding = bool(machine.vram[PSG+4*5+2] & 63)
-        assert sounding == (saucer in (1, 2) and machine.read("asteroid", 38)[21] < 2)
+        assert sounding == (saucer in (1, 2) and machine.read("asteroid", 41)[21] < 2)
         if machine.vram[PSG+26]:
             audible.add(7)
         if sounding:
@@ -462,14 +478,14 @@ def verify(out, archive, cc, video):
         if frame % 500 == 0:
             print(f"Snapshot {frame} verified", flush=True)
     assert offset == len(trace) and {0, 1, 2, 3, 5, 6, 7} <= audible
-    assert word(machine.read("ast_frames", 2), 0) == 6573
+    assert word(machine.read("ast_frames", 2), 0) == 7825
     assert not any(machine.read("ast_overruns", 2))
-    state = machine.read("asteroid", 38)
+    state = machine.read("asteroid", 41)
     machine.frame(key=26)
     machine.frame(key=154)
-    assert machine.read("asteroid", 38) == state and not any(machine.vram[PSG+2:PSG+28:4]) and not machine.ram[0x9f3c]
+    assert machine.read("asteroid", 41) == state and not any(machine.vram[PSG+2:PSG+28:4]) and not machine.ram[0x9f3c]
     machine.frame(key=26)
-    assert machine.read("asteroid", 38) != state
+    assert machine.read("asteroid", 41) != state
     machine.frame(key=20)
     machine.frame(key=148)
     crowded_frame(machine, check)
@@ -477,7 +493,7 @@ def verify(out, archive, cc, video):
     machine.frame(key=110)
     assert machine.cpu.pc == 0xffff and not any(machine.vram[PSG+2:PSG+64:4])
     assert not machine.ram[0x9f3c]
-    print(f"6,574 matching snapshots, {count:,} visible sprites. Pause, resume, exit passed.")
+    print(f"7,826 matching snapshots, {count:,} visible sprites. Pause, resume, exit passed.")
     print(f"Mean {sum(times)/len(times):,.0f}, peak {max(times):,} clocks, excluding firmware. "
           f"With poll allowance {max(times)+POLL_ALLOWANCE:,}/{FRAME:,}")
     assert max(times) + POLL_ALLOWANCE < FRAME

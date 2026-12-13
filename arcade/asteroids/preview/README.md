@@ -14,13 +14,15 @@ the executable. The C game builds display lists using the chip's vector
 outlines, font and lookup tables. The program runs natively. Generated files
 stay under `build/asteroids-vector/`.
 
-The [unfinished preview](../UNFINISHED.md) starts directly in one-player play.
+The [unfinished preview](../UNFINISHED.md) starts on a silent field with zero credits.
+Tap **5** once for one player or twice for two. Hold **1** or **2** until
+**PLAYER 1** appears. The first ship follows about two seconds later.
 Use `--paused` to wait on the first frame until you press **P**.
 After **GAME OVER**, qualifying scores open initials entry. Turn to
 choose a letter, hold **H** for three ticks to confirm and release it
 before confirming the next. Without input this screen times out after
 about a minute. The top ten scores and silent rock field then alternate.
-**5**, then **1** or **Return**, starts a new game and keeps the table.
+A paid restart keeps the table.
 **R** clears it.
 The window title shows points, ships and credits. Sound effects are synthesized
 approximations. Gameplay continues if the audio device cannot open.
@@ -31,10 +33,10 @@ approximations. Gameplay continues if the audio device cannot open.
 | Up or W | Thrust |
 | Space | Fire |
 | H or either Shift | Hyperspace or confirm an initial |
-| 5, then 1 or Return | Add a credit and start after game over |
-| Tap 5 twice, then 2 | Alternate turns during the free opening game or after game over |
+| Tap 5, then hold 1 or Return | Start one player |
+| Tap 5 twice, then hold 2 | Start alternating turns |
 | P | Pause or resume |
-| R | Restart directly |
+| R | Clear scores and credits and return to attract mode |
 | Esc | Close |
 
 ## Checks
@@ -44,8 +46,8 @@ python3 ports/arcade/asteroids/preview/run.py --check --bmp build/asteroids-vect
 python3 ports/arcade/asteroids/tests/vector.py --archive ~/Downloads/asteroid.zip
 ```
 
-The first command steps 300 frames of scripted controls, checks ten visible
-snapshots and saves the last frame. Using `--bmp` alone saves the first.
+The first command steps 300 frames through a paid start and the first
+ship and shot, checks ten visible snapshots and saves the last frame. Using `--bmp` alone saves the first.
 The test also repeats the script and compares the digest and final image,
 then exercises taps, pause, reset and quit through dummy SDL video and audio.
 The replay checks determinism. Original-board behavior requires separate

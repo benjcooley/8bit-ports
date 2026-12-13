@@ -29,14 +29,14 @@ def call(cpu, entry):
 
 def trace(host, program, phases):
     state = (ctypes.c_uint8 * 6).in_dll(host, "beat_state")
-    host.asteroid_reset_state()
+    host.beat_begin()
     ram = bytearray(65536)
     ram[0x6800:0x8000] = program
     cpu = MPU(memory=ram)
     ram[0x1c], ram[0x57], ram[0x2f5] = 1, 3, 2  # One player, three lives
     call(cpu, 0x6929)  # Initialize latch, timer and period.
     # One silent tick reloads the gap during the board's no-rock intro.
-    # Align the start of play with the port's direct start at tick zero.
+    # Align the two injected fields at the first heartbeat countdown.
     call(cpu, 0x7555)
     tick = 0
     edges = []
@@ -64,7 +64,7 @@ def trace(host, program, phases):
 
 
 def compare(host, program):
-    host.asteroid_reset_state.restype = None
+    host.beat_begin.restype = None
     host.beat_frame.argtypes = [ctypes.c_uint8] * 3
     host.beat_frame.restype = None
     # Each phase supplies ticks, ship, hyperspace flag and remaining rocks.

@@ -22,7 +22,7 @@ static void snapshot(uint8_t buttons)
     fwrite(&asteroid.credits, 1, offsetof(asteroid_t, players) + 1u
            - offsetof(asteroid_t, credits), stdout);
     word(asteroid.other_score);
-    fwrite(&asteroid.other_lives, 1, 4, stdout);
+    fwrite(&asteroid.other_lives, 1, 7, stdout);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_x[i]);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_y[i]);
     fwrite(speed_x, 1, SLOT_COUNT, stdout);
@@ -30,6 +30,9 @@ static void snapshot(uint8_t buttons)
     fwrite(kind, 1, SLOT_COUNT, stdout);
     for (i = 0; i < SCORE_COUNT; ++i) word(high_scores[i]);
     fwrite(initials, 1, 30, stdout);
+    putchar(debris_count);
+    for (i = 0; i < DEBRIS_PIECES; ++i) word(debris_x[i]);
+    for (i = 0; i < DEBRIS_PIECES; ++i) word(debris_y[i]);
     for (i = 0; i < asteroid.display_end; ++i) word(dvg_words[i]);
 }
 
@@ -53,9 +56,46 @@ static void check_board(void)
     assert(0 && "display list did not halt");
 }
 
-static void input_and_timer_checks(void)
+static void step(uint8_t buttons, uint8_t record)
+{
+    asteroid_frame(buttons);
+    if (record) snapshot(buttons);
+    check_board();
+}
+
+/* Replay a real cold cabinet, including the price line, coin validation,
+ * rejected starts and the 128-tick first-player prompt. Coin 2 arriving
+ * early pays coin 1 immediately on acceptance. */
+static void paid_start(uint8_t seats, uint8_t record)
 {
     asteroid_reset();
+    if (record) snapshot(255);
+    assert(!asteroid.players && !asteroid.credits && !asteroid.lives);
+    assert(asteroid.status == AST_ATTRACT && !kind[SHIP] && asteroid.rocks == 4);
+    for (unsigned i = 1; i <= 93; ++i) {
+        uint8_t buttons = 0;
+        if (i == 1 || (i == 6 && seats == 2)) buttons = AST_COIN;
+        if (i == 8) buttons = AST_START_TWO;
+        if (i == 93) buttons = seats == 1 ? AST_START : AST_START_TWO;
+        step(buttons, record);
+        if (i < 93) {
+            assert(asteroid.status == AST_ATTRACT && !asteroid.players);
+            assert(asteroid.credits == (seats == 1 ? (i >= 32) : (i >= 7) + (i >= 37)));
+        }
+    }
+    assert(asteroid.players == seats && !asteroid.credits && !asteroid.banner);
+    assert(asteroid.ready == 128 && asteroid.intermission == 127 && !asteroid.rocks);
+    for (unsigned i = 1; i <= 128; ++i) {
+        step(0, record);
+        assert(asteroid.banner && asteroid.ready == 128-i);
+        if (i < 128) assert(!kind[SHIP] && !asteroid.rocks);
+    }
+    assert(asteroid.tick == 221 && asteroid.lives == 3 && asteroid.rocks == 4 && kind[SHIP]);
+}
+
+static void input_and_timer_checks(void)
+{
+    paid_start(1, 0);
     assert(asteroid.rocks == 4 && asteroid.lives == 3 && !asteroid.score);
     asteroid_frame(AST_LEFT | AST_FIRE);
     assert(asteroid.angle == 3 && kind[SLOT_COUNT-1] && !kind[SLOT_COUNT-2]);
@@ -66,8 +106,7 @@ static void input_and_timer_checks(void)
     assert(kind[SLOT_COUNT-2]);
     asteroid_frame(AST_HYPERSPACE);
     assert(!kind[SHIP] && asteroid.warp && asteroid.respawn == 47);
-    asteroid_frame(AST_COIN);
-    asteroid_frame(AST_COIN);
+    for (unsigned i = 0; i < 32; ++i) asteroid_frame(AST_COIN);
     assert(asteroid.credits == 1);
     asteroid_frame(AST_START);
     assert(asteroid.credits == 1 && asteroid.status == AST_PLAYING);
@@ -109,7 +148,7 @@ static void distance_checks(void)
 
 static void collision_checks(void)
 {
-    asteroid_reset();
+    paid_start(1, 0);
     /* Inject known coordinates to cover the edge of a small rock. */
     kind[0] = 1;
     position_x[0] = 85;
@@ -133,9 +172,9 @@ static void collision_checks(void)
     asteroid.rocks = 1;
     kind[0] = 0xff;
     asteroid_frame(0);
-    assert(!asteroid.rocks && asteroid.intermission == 127);
+    assert(!asteroid.rocks && asteroid.intermission == 126);
     for (uint8_t i = 0; i < 126; ++i) asteroid_frame(0);
-    assert(!asteroid.rocks && asteroid.intermission == 1);
+    assert(!asteroid.rocks && asteroid.intermission == 0);
     asteroid_frame(0);
     assert(asteroid.rocks == 6 && !asteroid.intermission);
     check_board();
@@ -166,8 +205,7 @@ static uint8_t aim(void)
 
 static void clear_wave(void)
 {
-    asteroid_reset();
-    snapshot(255);
+    paid_start(1, 1);
     unsigned tick = 0;
     while (tick < 10000 && asteroid.lives && asteroid.wave_size == 4) {
         uint8_t buttons = aim();
@@ -178,7 +216,7 @@ static void clear_wave(void)
     }
     fprintf(stderr, "Clear replay: %u ticks, %u ships, %u rocks, %04X0 points\n",
             tick, asteroid.lives, asteroid.rocks, asteroid.score);
-    assert(tick == 1088 && asteroid.score == 0x0208 && asteroid.lives == 3);
+    assert(tick == 1158 && asteroid.score == 0x0208 && asteroid.lives == 3);
     assert(asteroid.wave_size == 6 && asteroid.rocks == 6);
 }
 
@@ -187,7 +225,7 @@ static void clear_wave(void)
 static void last_shot_checks(void)
 {
     for (int hit = 0; hit <= 1; ++hit) {
-        asteroid_reset();
+        paid_start(1, 0);
         asteroid.score = 0x0998;
         asteroid.lives = 1;
         lose_ship();
@@ -208,52 +246,50 @@ static void last_shot_checks(void)
     }
 }
 
-/* Inputs only. Fail two hyperspace jumps, then fly straight into a rock.
- * Wait beyond the explosion, add a credit with Start held, then press
- * Start again. No injected state or shortcut through the reset command. */
+/* Aim until a hit, then try repeated hyperspace jumps. Between turns
+ * use distinct initial letters, releasing for five ticks after each tap. */
+static uint8_t finish_buttons(unsigned frame)
+{
+    if (asteroid.status == AST_PLAYING) return asteroid.score ? AST_HYPERSPACE : aim();
+    if (asteroid.status != AST_INITIALS) return 0;
+    uint8_t buttons = frame % 8 < 3 ? AST_HYPERSPACE : 0;
+    if (asteroid.player) buttons |= AST_LEFT;
+    return buttons;
+}
+
 static void play_to_end(void)
 {
-    asteroid_reset();
-    snapshot(255);
-    for (uint16_t frame = 1; frame <= 1200; ++frame) {
-        uint8_t buttons = 0;
-        if (frame == 3 || frame == 373) buttons = AST_HYPERSPACE;
-        if (frame >= 741 && frame <= 908) buttons = AST_THRUST;
-        if (frame == 920) buttons = AST_START;
-        /* Three deliberate confirmations, with time to release the switch. */
-        if ((frame >= 1104 && frame <= 1106) || (frame >= 1112 && frame <= 1114) ||
-            (frame >= 1120 && frame <= 1122)) buttons = AST_HYPERSPACE;
-        if (frame == 1197 || frame == 1200) buttons = AST_START;
-        if (frame == 1198) buttons = AST_COIN | AST_START;
-        asteroid_frame(buttons);
-        snapshot(buttons);
-        check_board();
-        if (frame == 1200) {
+    paid_start(1, 1);
+    for (unsigned frame = 222; frame <= 1564; ++frame) {
+        uint8_t buttons = finish_buttons(frame);
+        if (frame == 1533) buttons = AST_COIN;
+        if (frame >= 1534) buttons = AST_START;
+        step(buttons, 1);
+        if (frame == 1564) {
+            /* A held Start takes effect on the tick the coin pays. */
             assert(asteroid.lives == 3 && !asteroid.score && !asteroid.credits);
-            assert(asteroid.status == AST_PLAYING && kind[SHIP] == 1 && asteroid.rocks == 4);
-            assert(high_scores[0] == 2 && initials[0] == 1 && initials[1] == 1 && initials[2] == 1);
+            assert(asteroid.status == AST_PLAYING && asteroid.ready == 128);
+            assert(!kind[SHIP] && !asteroid.rocks);
+            assert(high_scores[0] == 0x06 && initials[0] == 1 && initials[1] == 1 && initials[2] == 1);
             continue;
         }
-        assert(asteroid.lives == (frame < 50 ? 3 : frame < 420 ? 2 : frame < 908 ? 1 : 0));
-        assert(asteroid.status == (frame < 909 ? AST_PLAYING :
-                                   frame < 1101 ? AST_GAME_OVER :
-                                   frame == 1101 ? AST_WAITING :
-                                   frame < 1122 ? AST_INITIALS : AST_SCORES));
-        if (frame >= 908) assert(asteroid.score == 2);
-        if (frame == 1100) assert(asteroid.respawn == 128 && !kind[SHIP]);
-        if (frame >= 1101) {
-            assert(asteroid.respawn == 16 && !kind[SHIP] && high_scores[0] == 2);
-            assert(asteroid.credits == (frame >= 1198));
-        }
+        assert(asteroid.lives == (frame < 453 ? 3 : frame < 804 ? 2 : frame < 1316 ? 1 : 0));
+        assert(asteroid.status == (frame < 1317 ? AST_PLAYING :
+                                   frame < 1509 ? AST_GAME_OVER :
+                                   frame == 1509 ? AST_WAITING :
+                                   frame < 1530 ? AST_INITIALS : AST_SCORES));
+        if (frame >= 1316) assert(asteroid.score == 0x06);
+        if (frame == 1508) assert(asteroid.respawn == 128 && !kind[SHIP]);
+        if (frame >= 1509) assert(asteroid.respawn == 16 && !kind[SHIP] && high_scores[0] == 0x06);
     }
-    fprintf(stderr, "Three deaths, 00020, GAME OVER, initials, high scores, credit and restart passed\n");
+    fprintf(stderr, "Three deaths, 00060, GAME OVER, initials, high scores, credit and held Start passed\n");
 }
 
 /* Inject a surviving player with a bonus ship after the other seat
  * has been eliminated. The cabinet still presents the full turn delay. */
 static void bonus_turn(void)
 {
-    asteroid_reset();
+    paid_start(1, 0);
     asteroid.players = 2;
     asteroid.player = 1;
     asteroid.lives = 1;
@@ -274,35 +310,21 @@ static void bonus_turn(void)
 static void play_two(void)
 {
     unsigned switches = 0;
-    asteroid_reset();
-    snapshot(255);
-    for (unsigned i = 1; i <= 3258; ++i) {
-        uint8_t buttons = 0;
+    paid_start(2, 1);
+    for (unsigned i = 222; i <= 3634; ++i) {
         uint8_t seat = asteroid.player;
-        if (i == 1 || i == 4) buttons = AST_COIN;
-        if (i == 2 || i == 6) buttons = AST_START_TWO;
-        if (i > 6 && asteroid.status == AST_PLAYING)
-            buttons = !asteroid.score && kind[SHIP] == 1 ? aim() : AST_HYPERSPACE;
-        if (asteroid.status == AST_INITIALS) {
-            if (i % 8 < 3) buttons = AST_HYPERSPACE;
-            if (seat == 1) buttons |= AST_LEFT;
-        }
-        asteroid_frame(buttons);
-        check_board();
-        snapshot(buttons);
-        if (i == 2) assert(asteroid.credits == 1 && !asteroid.players);
-        if (i < 6) continue;
+        step(finish_buttons(i), 1);
         assert(asteroid.players == 2 && !asteroid.credits);
         if (asteroid.ready) assert(!kind[SHIP]);
         if (seat != asteroid.player && asteroid.status == AST_PLAYING) {
             ++switches;
             assert(asteroid.lives && asteroid.ready == 128);
-            assert(asteroid.rocks == (switches == 1 ? 4 : 6));
-            assert(asteroid.other_score == 4 && asteroid.score == (switches == 1 ? 0 : 4));
+            assert(asteroid.rocks == (switches == 1 ? 4 : 7));
+            assert(asteroid.other_score == 6 && asteroid.score == (switches == 1 ? 0 : 6));
         }
     }
     assert(switches == 5 && !asteroid.lives && !asteroid.other_lives);
-    assert(asteroid.status == AST_SCORES && high_scores[0] == 4 && high_scores[1] == 4);
+    assert(asteroid.status == AST_SCORES && high_scores[0] == 6 && high_scores[1] == 6);
     assert(initials[0] > 1 && initials[3] == 1);
     fprintf(stderr, "Two credits, six turns, tied scores and both initials passed\n");
 }
@@ -320,8 +342,7 @@ int main(void)
     last_shot_checks();
     bonus_turn();
     /* Start from a warm reset. No state injection during replay. */
-    asteroid_reset();
-    snapshot(0);
+    paid_start(1, 1);
     for (uint16_t i = 0; i < 1024; ++i) {
         uint8_t buttons = 0;
         if (i % 160 < 100) buttons |= AST_LEFT;

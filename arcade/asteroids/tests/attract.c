@@ -53,6 +53,7 @@ uint8_t turn_state[4];
 void turn_begin(uint8_t seat)
 {
     asteroid_reset_state();
+    asteroid.status = AST_PLAYING;
     asteroid.players = 2;
     asteroid.player = seat;
     asteroid.lives = 1;

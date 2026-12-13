@@ -72,6 +72,12 @@ int main(void)
     }
     for (unsigned i = 0; i < 24; ++i)
         object("blast", i, 0, (uint8_t)(0xa0 + i * 4), 0u);
+    for (unsigned i = 0; i < DEBRIS_PIECES; ++i) {
+        printf("@ shard %u\n", i);
+        beam_position(0u, 0u, 0u);
+        emit(dvg_words[DEBRIS_STROKES + i]);
+        finish();
+    }
     object("shot", 0, FIRST_SHOT, 18u, 0u);
     for (uint8_t size = 1; size <= 2; ++size)
         object("saucer", size - 1, SAUCER, size, 0u);

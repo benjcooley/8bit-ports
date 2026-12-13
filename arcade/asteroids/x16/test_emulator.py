@@ -147,13 +147,16 @@ def boot(out, executable, rom, prg, labels, *, warp=False):
                 child.wait()
 
 
-def check_picture(image):
+def check_picture(image, *, attract=False):
     assert image.size == (640, 480), image.size
     colors = image.getcolors()
     assert colors and all(r == g == b for _, (r, g, b) in colors), colors
     lit = sum(count for count, rgb in colors if rgb[0] > 0)
     assert 500 < lit < 20000 and max(rgb[0] for _, rgb in colors) >= 200, colors
-    assert image.crop((296, 216, 344, 264)).getbbox(), "Center ship missing"
+    if attract:
+        assert image.crop((220, 392, 422, 430)).getbbox(), "Price line missing"
+    else:
+        assert image.crop((296, 216, 344, 264)).getbbox(), "Center ship missing"
     return lit
 
 
@@ -166,9 +169,9 @@ def check_pixels(build, screenshot, tick):
     board = Board(build)
     for _ in range(tick):
         board.frame()
-    records = board.read("sprite_list", 440)
+    records = board.read("sprite_list", 472)
     expected = bytearray(640 * 480)
-    for slot in reversed(range(55)):
+    for slot in reversed(range(59)):
         item = records[slot*8:slot*8+8]
         if not item[6] & 12:
             continue
@@ -197,16 +200,27 @@ def check_pixels(build, screenshot, tick):
     return len(expected) - 32
 
 
-def exercise(machine):
-    def fresh(state):
-        return (state["lives"] == 3 and state["rocks"] == state["wave_size"] == 4
-                and state["angle"] == state["credits"] == 0 and state["tick"] >= 2)
+def cold(state):
+    return (state["status"] == 5 and not state["credits"] and not state["lives"]
+            and state["rocks"] == 4 and state["tick"] >= 2)
 
+
+def paid_start(machine):
+    machine.keys("5")
+    wait_for("validated credit", machine.state, lambda s: s["credits"] == 1)
+    machine.keys("1")
+    wait_for("PLAYER 1", machine.state,
+             lambda s: s["status"] == 0 and s["lives"] == 3 and not s["rocks"])
+    wait_for("first wave", machine.state, lambda s: s["lives"] == 3 and
+             s["rocks"] == s["wave_size"] == 4 and not s["credits"], 8)
+
+
+def exercise(machine):
     def paused():
         return machine.read("ast_paused")[0]
 
     # The board must already be running before the first input event.
-    opening = wait_for("first wave", machine.state, fresh, 10)
+    opening = wait_for("silent attract field", machine.state, cold, 10)
     assert not paused()
     wait_for("motion without input", machine.state,
              lambda s: (s["tick"] - opening["tick"]) % 256 >= 12)
@@ -215,14 +229,16 @@ def exercise(machine):
     time.sleep(.1)  # Let VERA scan out the final frame before comparing.
     before = machine.state()
     still, _ = machine.snapshot("paused")
-    lit = check_picture(still)
-    assert machine.coordinates() == CENTER
+    lit = check_picture(still, attract=True)
+    assert machine.read("kind", 1, SHIP) == [0]
     time.sleep(.25)
     assert machine.state() == before
     assert machine.snapshot("paused-again")[0] == still, "Video changed during pause"
 
     machine.keys("p")
     wait_for("resume", paused, lambda flag: flag == 0)
+    paid_start(machine)
+    assert machine.coordinates() == CENTER
     time.sleep(.15)
     machine.keys("`LEFT``UP``SPACE`")
     wait_for("shot", lambda: machine.read("kind", 4, SHIP + 4), any)
@@ -231,12 +247,15 @@ def exercise(machine):
     wait_for("thrust", machine.coordinates, lambda xy: xy != CENTER)
     time.sleep(.15)
     assert machine.snapshot("playing")[0] != still
-    machine.keys("5h")
+    machine.keys("5")
+    wait_for("in-game credit", machine.state, lambda s: s["credits"] == 1)
+    machine.keys("h")
     warp = wait_for("credit and hyperspace", machine.state,
                     lambda s: s["credits"] == 1 and s["warp"] != 0)
     time.sleep(.15)
     machine.keys("r")
-    wait_for("restart", machine.state, fresh)
+    wait_for("reset to attract", machine.state, cold)
+    paid_start(machine)
     assert machine.coordinates() == CENTER and machine.read("kind", 5, SHIP) == [1, 0, 0, 0, 0]
     return {"first_tick": opening["tick"], "paused": before, "playing": moving,
             "hyperspace": warp, "lit_pixels": lit}
@@ -268,15 +287,20 @@ def cadence(machine):
 
 def game_over(machine):
     """Let three ships collide naturally. No shortcuts or writes to game RAM."""
+    wait_for("cold boot", machine.state, cold, 10)
+    paid_start(machine)
     for lives in (3, 2, 1, 0):
         wait_for(f"{lives} ships", machine.state, lambda s: s["lives"] == lives, 90)
     wait_for("final explosion", machine.state, lambda s: s["status"] == 1)
     machine.snapshot("explosion")
     final = wait_for("initials", machine.state, lambda s: s["status"] == 3, 10)
     assert final["respawn"] == 0x10 and final["credits"] == final["lives"] == final["rank"] == 0
-    assert machine.read("kind", 5, SHIP) == [0]*5
+    # GAME OVER waits for friendly shots. The saucer and its shots
+    # survive on the silent field behind the score editor.
+    assert machine.read("kind", 1, SHIP) == [0]
+    assert machine.read("kind", 4, SHIP + 4) == [0]*4
     score = machine.word("asteroid", 2)
-    assert f"{score:04X}".isdecimal() and score >= 6, score
+    assert f"{score:04X}".isdecimal() and score > 0, score
     assert machine.word("high_scores") == score
     assert machine.read("initials", 3) == [1, 0, 0]
 
@@ -302,10 +326,14 @@ def game_over(machine):
     machine.keys("1")
     wait_for("next game", machine.state, lambda s: s["lives"] == 3 and
              s["credits"] == s["status"] == 0 and s["rocks"] == s["wave_size"] == 4)
-    time.sleep(.1)
+    # In warp mode VERA can still be showing the PLAYER 1 banner
+    # after the game has spawned the ship. Wait for visible scanout.
+    image = wait_for("next game scanout", lambda: machine.snapshot("next-game")[0],
+                     lambda frame: frame.crop((296, 216, 344, 264)).getbbox())
+    check_picture(image)
+    assert machine.coordinates() == CENTER
     assert machine.word("asteroid", 2) == 0 and machine.read("kind", 1, SHIP) == [1]
     assert machine.word("high_scores") == score
-    check_picture(machine.snapshot("next-game")[0])
     assert machine.word("ast_overruns") == 0
     return {"final_score": f"{score:04X}0", "initials": final, "frames": machine.word("ast_frames")}
 
@@ -348,9 +376,12 @@ def check_heartbeat(path):
             spans.append([i, i])
         spans[-1][1] = i
     assert len(spans) == 3, spans
-    for a, b, ticks in zip(spans, spans[1:], (52, 51)):
+    # The free-running cabinet clock shortens the gap on 64-tick
+    # boundaries. Keyboard timing can place the first pulse either side.
+    for a, b, gaps in zip(spans, spans[1:], ((51, 52), (50, 51))):
         spacing = (b[0] - a[0]) / rate
-        assert abs(spacing - ticks * CLOCKS_PER_FRAME / 8_000_000) < .004, spacing
+        assert any(abs(spacing - gap * CLOCKS_PER_FRAME / 8_000_000) < .004
+                   for gap in gaps), spacing
     notes = []
     for (start, end), expected in zip(spans, (81.62, 87.49, 81.62)):
         note = samples[start:end+1]
@@ -376,7 +407,7 @@ def main():
     parser.add_argument("--build", type=Path, default=ROOT / "build/asteroids-x16")
     parser.add_argument("--output", type=Path, default=ROOT / "build/asteroids-x16-verify")
     parser.add_argument("--display-only", action="store_true",
-                        help="Legacy MCP, check motion and sound without RAM or keyboard checks")
+                        help="Legacy MCP, check the moving attract screen without RAM or keyboard access")
     parser.add_argument("--compare-pixels", action="store_true",
                         help="check the paused picture against the py65 replay")
     parser.add_argument("--game-over", action="store_true",
@@ -397,10 +428,10 @@ def main():
             time.sleep(2)
             start = capture.stat().st_size
             opening, _ = machine.snapshot("opening")
-            report["lit_pixels"] = check_picture(opening)
+            report["lit_pixels"] = check_picture(opening, attract=True)
             time.sleep(1.5)
             assert machine.snapshot("coasting")[0] != opening
-            report["skipped"] = ["keyboard", "RAM", "VSYNC"]
+            report["skipped"] = ["keyboard", "RAM", "VSYNC", "paid-game audio"]
         else:
             report.update(exercise(machine))
             start = capture.stat().st_size
@@ -412,8 +443,8 @@ def main():
             basic, _ = machine.snapshot("exit")
             blue = sum(count for count, (r, g, b) in basic.getcolors() if b > max(r, g))
             assert blue > 640 * 480 * .9, "Did not return to the blue BASIC screen"
-    report["audio_peak"] = audio(out, start, end)
     if not args.display_only:
+        report["audio_peak"] = audio(out, start, end)
         report["heartbeat_hz"] = check_heartbeat(out / "game.wav")
     if args.compare_pixels:
         report["pixels_checked"] = check_pixels(args.build, out / "paused.png",

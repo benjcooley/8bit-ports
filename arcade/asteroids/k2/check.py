@@ -11,11 +11,11 @@ GAME = Path(__file__).resolve().parents[1]
 ROOT = GAME.parents[2]
 # tests/game.c writes one button mask, the byte-packed state, parallel
 # position/velocity arrays, object kinds, ten scores and their initials.
-SNAPSHOT = struct.Struct("<B38s70s70s70x35s20s30s")
+SNAPSHOT = struct.Struct("<B41s70s70s70x35s20s30sB12s12s")
 KEYS = ("left", "right", "up", "space", "h", "5", "1", "2", "r")
 ALTERNATES = ("a", "d", "w", "space", "leftshift", "5", "enter", "2", "r")
-PAUSE = 10
-RESUME = 26
+PAUSE = 231  # Ten active frames after the first paid countdown.
+RESUME = PAUSE + 16
 
 
 def word(data, offset):
@@ -40,7 +40,9 @@ def replay(chip, build, cc):
             keys.extend((f"{PAUSE} p down\n", f"{PAUSE+1} p down\n",
                          f"{PAUSE+2} p up\n", f"{RESUME} p down\n", f"{RESUME} p up\n"))
             trace.extend([trace[-1]] * (RESUME - PAUSE))
-        if buttons == 255:
+        if buttons == 255 and not trace:
+            buttons = 0  # Initial snapshot, before any input.
+        elif buttons == 255:
             buttons = 256  # Warm restart via R, never inject game state.
         for bit, key in enumerate(controls):
             if (buttons ^ previous) & (1 << bit):
@@ -67,7 +69,7 @@ def patterns(atlas):
 
 def frame(snapshot, images):
     """Place raw patterns from host coordinates without reading any guest RAM."""
-    state, xs, ys, kinds, scores, names = snapshot
+    state, xs, ys, kinds, scores, names, pieces, dx, dy = snapshot
     status, tick, credits = state[21], state[8], state[6]
     sprites = []
 
@@ -91,7 +93,14 @@ def frame(snapshot, images):
         for slot, kind in enumerate(kinds):
             if not kind:
                 continue
-            if kind >= 128:
+            if slot == 27 and pieces:
+                x = word(xs, 2*slot) * 5 // 128
+                y = 239 - word(ys, 2*slot) * 5 // 128
+                for i in reversed(range(pieces)):
+                    u, v = (struct.unpack_from("b", axis, 2*i+1)[0] for axis in (dx, dy))
+                    put("shard", i, x + u*5//16, y - v*5//16)
+                continue
+            if kind >= 128 and slot != 27:
                 key = "blast", (kind - 160) // 4
             elif slot < 27:
                 key = "rock", kind
@@ -111,9 +120,10 @@ def frame(snapshot, images):
     if state[31] == 2 and status < 4:
         put("letter", 15, 10, 13)
         put("digit", state[35] + 1, 18, 13)
-        if state[36]:
-            put("letter", 15, 156, 98)
-            put("digit", state[35] + 1, 164, 98)
+    if state[38]:
+        put("notice", 4, 143, 48)
+        put("notice", 5, 173, 48)
+        put("digit", state[35] + 1, 185, 52)
     if status == 0:
         for i in range(min(11, state[7])):
             put("life", 0, 50 + 6*i, 26)
@@ -137,11 +147,14 @@ def frame(snapshot, images):
             digits(score, 115, 59 + 26*i)
             initials(row, 185, 55 + 26*i)
     if status in (4, 5):
-        if not credits:
-            notice(3, 133, 214)
-        elif not tick & 32:
-            notice(6, 137, 214)
+        put("digit", 1, 113, 208)
+        put("notice", 3, 142, 204)
+        put("digit", 1, 166, 208)
+        put("notice", 4, 194, 204)
+        if credits and not tick & 32:
+            notice(6, 137, 18)
 
+    assert len(sprites) <= 64
     screen = Image.new("L", (320, 240))
     for (image, mask), x, y in reversed(sprites):
         screen.paste(image, (x - image.width // 2, y - image.height // 2), mask)
@@ -149,11 +162,10 @@ def frame(snapshot, images):
 
 
 def check_heartbeat(pcm, trace):
-    # The paid restart spends a credit (state byte 6). Its first two
+    # After both players finish, start a one-player game. Its first two
     # four-tick gates (byte 22) are clear of shots, thrust and saucers.
     start = next((i for i in range(1, len(trace))
-                  if trace[i-1][0][6] > trace[i][0][6]
-                  and trace[i-1][0][31] == 2 and trace[i][0][31] == 1), len(trace))
+                  if trace[i-1][0][31] == 2 and trace[i][0][31] == 1), len(trace))
     beats = [i for i in range(start, len(trace)) if trace[i][0][22] == 4]
     if len(beats) < 2:
         raise SystemExit("Missing the two heartbeat gates after paid restart")
@@ -174,7 +186,7 @@ def check_enemy_fire(pcm, trace):
     # A successful launch starts at 18 and immediately decrements on
     # that fourth tick. Check the falling tone against the independently
     # selected launch ticks, allowing for other simultaneous voices.
-    starts = [i for i, (state, _, _, kinds, _, _) in enumerate(trace)
+    starts = [i for i, (state, _, _, kinds, *_) in enumerate(trace)
               if state[21] == 0 and state[23] == 10 and not state[8] & 3
               and 17 in kinds[29:31]]
     if len(starts) < 6:
@@ -202,6 +214,7 @@ def verify(chip, atlas, build, emu, pgz, cc):
     command = [emu, pgz, "--keys", script, "--frames", str(len(trace)),
                "--rgb-frames", "--wav", wav]
     saved = set()
+    breakup = set()
     with subprocess.Popen(command, stdout=subprocess.PIPE) as guest:
         for number, snapshot in enumerate(trace):
             rgb = guest.stdout.read(640 * 480 * 3)
@@ -216,18 +229,23 @@ def verify(chip, atlas, build, emu, pgz, cc):
                 diff.save(build / "diff.png")
                 raise SystemExit(f"K2 refresh {number} differs at {diff.getbbox()} in {build}")
             status = snapshot[0][21]
-            if status not in saved or number in (120, 500, 1900, len(trace)-1):
+            count = snapshot[6]
+            if count and count not in breakup:
+                expected.save(build / f"pieces-{count}.png")
+                breakup.add(count)
+            if status not in saved or number in (32, 76, 120, 500, 1900, len(trace)-1):
                 expected.save(build / f"play-{number}.png")
                 saved.add(status)
         if guest.stdout.read(1) or guest.wait():
             raise SystemExit("Unexpected end of K2 video stream")
+    assert breakup == set(range(1, 7))
     print(f"All {len(trace):,} K2 frames match the host game trace.")
     with wave.open(str(wav)) as pcm:
         if (pcm.getnchannels(), pcm.getsampwidth(), pcm.getframerate(),
                 pcm.getnframes()) != (2, 2, 48000, 800 * len(trace)):
             raise SystemExit("Incorrect K2 audio format or duration")
-        if any(pcm.readframes(800)) or not any(pcm.readframes(800 * (PAUSE - 1))):
-            raise SystemExit("Expected a silent boot and audible thrust and fire")
+        if any(pcm.readframes(222 * 800)) or not any(pcm.readframes(800 * (PAUSE - 222))):
+            raise SystemExit("Expected silence through PLAYER 1 and audible thrust and fire")
         # The emulator's AC coupling leaves a short exponential tail.
         # Check exact silence in the latter half of the pause.
         midpoint = (PAUSE + RESUME) // 2

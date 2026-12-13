@@ -1,8 +1,8 @@
 # Asteroids on Wildbits K2
 
-This [preview](../UNFINISHED.md) boots directly into a game
-with three ships. The native 65816 program, sprite patterns and sound
-driver travel together in one PGZ.
+This [preview](../UNFINISHED.md) opens on a silent moving field with
+zero credits. The native 65816 program, sprite patterns and sound driver
+travel together in one PGZ.
 
 ## Play
 
@@ -31,8 +31,11 @@ emulators/wildbitsk2-emu/target/release/k2emu build/asteroids-k2/asteroids-k2.pg
 | Hyperspace | H or Shift |
 | Pause or resume | P |
 | Reset game and clear scores | R |
-| Add a credit and play again | 5, then 1 or Enter |
-| Start alternating play during the opening game or after game over | Tap 5 twice, then 2 |
+| One player | Tap 5, then hold 1 or Enter |
+| Two players | Tap 5 twice, then hold 2 |
+
+Keep Start held until **PLAYER 1** appears. Allow about half a second for
+a coin to register and a further two seconds for the player banner.
 
 On a qualifying score, turn to choose a letter. Hold H or Shift for
 three ticks and release between letters. After entry or timeout, the
@@ -48,10 +51,10 @@ VICKY draws the objects, digits and lettering with 16- and 32-pixel
 sprites. Matching poses share a pattern. The guest runs without a
 vector display list or an arcade CPU image.
 
-The measured 86,758-byte PGZ contains 9,239 bytes of code, 1,200 bytes
-of constants and 76,288 bytes of sprite patterns, plus the loader and
-segment headers. The linked program reserves 168 direct-page bytes
-and 581 bytes of ordinary uninitialized storage.
+The measured 89,633-byte PGZ contains 10,560 bytes of code, 1,218 bytes
+of constants and 77,824 bytes for 217 sprite patterns, plus the loader and
+segment headers. The linked program reserves 172 direct-page bytes
+and 603 bytes of ordinary uninitialized storage.
 
 [The sound driver](sound.c) uses the two PSGs. A periodic pulse produces
 the two low heartbeat notes. The sirens and shot sweeps advance twice
@@ -68,9 +71,9 @@ python3 ports/arcade/asteroids/k2/run.py --check
 ```
 
 [The replay](check.py) sends PS/2 input to the release K2 emulator and
-compares all 15,550 RGB frames with images constructed from a host C
+compares all 17,007 RGB frames with images constructed from a host C
 trace. It tests steering, firing, alternate keys, pause and resume,
-reset, saucers, a wave clear at 2,080 points, loss of all ships, score
+reset, saucers, a wave clear at 2,080 points, ship breakup, loss of all ships, score
 entry for both players, six alternating turns, a credited restart and
 the timeout to attract mode. The WAV checks cover silence on boot,
 pause and attract, the falling sweep across six saucer shots, and the

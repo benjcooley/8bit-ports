@@ -37,12 +37,14 @@ fn main() {
     let game = fs::read(args.next().unwrap()).unwrap();
     let mut records = &game[..];
     let mut ticks = 0;
+    let mut resets = 0;
     let mut steps = 0;
     let mut cycles = 0;
     let mut worst = 0;
     while let Some((&button, rest)) = records.split_first() {
-        if ticks == 0 || ticks == 1025 || ticks == 2114 || ticks == 3315 {
-            assert_eq!(button, if ticks == 0 { 0 } else { 255 });
+        // The four replays never press all eight switches together.
+        if button == 255 {
+            resets += 1;
             cpu.call(symbols["asteroid_reset"]);
         } else {
             cpu.memory()[symbols["asteroid_frame__arg0"]] = button;
@@ -54,7 +56,7 @@ fn main() {
         let length = word(&rest[4..]);
         records = rest;
         for (name, size) in [
-            ("asteroid", 38),
+            ("asteroid", 41),
             ("position_x", 70),
             ("position_y", 70),
             ("speed_x", 35),
@@ -62,6 +64,9 @@ fn main() {
             ("kind", 35),
             ("high_scores", 20),
             ("initials", 30),
+            ("debris_count", 1),
+            ("debris_x", 12),
+            ("debris_y", 12),
             ("dvg_words", 2 * length),
         ] {
             let address = symbols[name];
@@ -74,7 +79,7 @@ fn main() {
         }
         ticks += 1;
     }
-    assert_eq!(ticks, 6574);
+    assert_eq!((resets, ticks), (4, 7826));
     assert_eq!(&cpu.memory()[display + 4096..display + 6144], data);
-    println!("{target} passed {} DVG snapshots, {ticks} board snapshots, {steps} instructions and {cycles} cycles over 6570 ticks, peak {worst} cycles", trace.len()/23);
+    println!("{target} passed {} DVG snapshots, {ticks} board snapshots, {steps} instructions and {cycles} cycles over 7822 ticks, peak {worst} cycles", trace.len()/23);
 }

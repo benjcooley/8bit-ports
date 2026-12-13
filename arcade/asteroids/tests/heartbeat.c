@@ -15,6 +15,13 @@ static void capture(uint8_t event, uint8_t value)
     }
 }
 
+void beat_begin(void)
+{
+    asteroid_reset_state();
+    asteroid.beat_latch = 4u;
+    asteroid.beat_timer = 48u;
+}
+
 void beat_frame(uint8_t ship, uint8_t warp, uint8_t rocks)
 {
     beat_state[4] = 0;
@@ -24,7 +31,8 @@ void beat_frame(uint8_t ship, uint8_t warp, uint8_t rocks)
     asteroid.warp = warp;
     asteroid.rocks = rocks;
     ++asteroid.tick;
-    heartbeat(0u);
+    accelerate_beat();
+    heartbeat();
     beat_state[0] = asteroid.beat_latch;
     beat_state[1] = asteroid.beat_gate;
     beat_state[2] = asteroid.beat_timer;

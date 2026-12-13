@@ -209,7 +209,10 @@ static void controls(void)
     quiet();
     asteroid_reset();
     asteroid_frame(AST_COIN);
-    asteroid_frame(AST_START);
+    for (int i = 1; i <= 31; ++i) asteroid_frame(AST_START);
+    assert(asteroid.ready == 128 && !kind[SHIP]);
+    for (int i = 0; i < 128; ++i) asteroid_frame(0);
+    assert(kind[SHIP] && !asteroid.ready);
     int beat = 0, thrust = 0, shot = 0;
     for (int frame = 0; frame < 90; ++frame) {
         asteroid_frame(frame < 20 ? AST_THRUST | (frame == 8 ? AST_FIRE : 0) : 0);

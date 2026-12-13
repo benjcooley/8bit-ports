@@ -12,7 +12,7 @@ from rom import ARCHIVE, images
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 ENTRY = dict(asteroid_random=0x77b5, asteroid_sine=0x77d5, rock_speed=0x7233,
-             ship_controls=0x7086, launch_wave=0x7168)
+             ship_controls=0x7086, launch_wave=0x7168, hyperspace=0x6e74)
 # Byte lengths for the executed subset of NMOS 6502 addressing modes.
 LENGTH = dict(imp=1, acc=1, imm=2, zpg=2, zpx=2, zpy=2, rel=2, inx=2, iny=2,
               abs=3, abx=3, aby=3, ind=3)
@@ -84,8 +84,8 @@ class Port:
                 return view.from_buffer(native.ram, native.entry[name])
             return view.in_dll(host, name)
 
-        self.fields = tuple((ctypes.c_uint8 * 12).in_dll(host, "probe_fields"))
-        self.state = array("asteroid", max(self.fields[:8]) + 1)
+        self.fields = tuple((ctypes.c_uint8 * 14).in_dll(host, "probe_fields"))
+        self.state = array("asteroid", max(self.fields[:10]) + 1)
         self.vx, self.vy = (array("speed_" + axis, 32) for axis in "xy")
         self.x, self.y = (array("position_" + axis, 32, ctypes.c_uint16) for axis in "xy")
         self.kind = array("kind", 32)
@@ -94,7 +94,7 @@ class Port:
             words[0x800 + i] = vectors[i * 2] | vectors[i * 2 + 1] << 8
 
     def call(self, name, arg=None):
-        returns = name not in ("ship_controls", "launch_wave")
+        returns = name not in ("ship_controls", "launch_wave", "hyperspace")
         if self.native:
             m = self.native
             if arg is not None:
@@ -117,13 +117,24 @@ class Port:
         return result, *self.state[i:i + 2]
 
     def steer(self, bits, tick, angle, vx, vy):
-        _, frame, direction, fx, fy, _, _, _, ship, left, right, thrust = self.fields
+        _, frame, direction, fx, fy, _, _, _, _, _, ship, left, right, thrust = self.fields
         self.state[frame], self.state[direction] = tick, angle
         self.vx[ship], self.state[fx] = (vx >> 8) & 255, vx & 255
         self.vy[ship], self.state[fy] = (vy >> 8) & 255, vy & 255
         self.call("ship_controls", (left if bits & 1 else 0) | (right if bits & 2 else 0)
                   | (thrust if bits & 4 else 0))
         return self.state[direction], self.vx[ship], self.state[fx], self.vy[ship], self.state[fy]
+
+    def jump(self, seed, rocks):
+        start, rocks_at = self.fields[0], self.fields[6]
+        warp, timer, ship = self.fields[8:11]
+        self.seed(seed)
+        self.state[rocks_at], self.state[warp], self.state[timer] = rocks, 0, 0
+        self.kind[ship], self.vx[ship], self.vy[ship] = 1, 11, 249
+        self.x[ship], self.y[ship] = 0x1000 | (seed & 255), 0x0c00 | (seed >> 8)
+        self.call("hyperspace")
+        return (*self.state[start:start+2], self.state[warp], self.state[timer],
+                self.kind[ship], self.vx[ship], self.vy[ship], self.x[ship], self.y[ship])
 
     def wave(self, seed, previous):
         start, _, _, _, _, size, rocks, period = self.fields[:8]
@@ -182,6 +193,33 @@ def compare(board, ports):
             for label, port in ports.items():
                 result = port.wave(seed, size)
                 assert result == expected, (label, "wave", size, seed, result, expected)
+
+    # Compare all seeds, retaining one seed per raw Y draw so every
+    # possible rock count also tests each failure threshold and tie.
+    mem[0x1c], mem[0x2003] = 1, 128
+    samples = {}
+
+    def jump(seed, rocks):
+        mem[0x5f:0x61] = seed.to_bytes(2, "little")
+        mem[0x2f6], mem[0x59], mem[0x2fa] = rocks, 0, 0
+        mem[0x21b], mem[0x23e], mem[0x261] = 1, 11, 249
+        mem[0x284], mem[0x2a7] = 16, 12
+        mem[0x2ca], mem[0x2ed] = seed & 255, seed >> 8
+        board.call("hyperspace")
+        expected = (*mem[0x5f:0x61], mem[0x59], mem[0x2fa], mem[0x21b],
+                    mem[0x23e], mem[0x261], mem[0x284]*256 + mem[0x2ca],
+                    mem[0x2a7]*256 + mem[0x2ed])
+        for label, port in ports.items():
+            result = port.jump(seed, rocks)
+            assert result == expected, (label, "hyperspace", seed, rocks, result, expected)
+        samples.setdefault(mem[0x5f] & 31, seed)
+
+    for seed in range(65536):
+        jump(seed, seed % 28)
+    assert len(samples) == 32
+    for seed in samples.values():
+        for rocks in range(28):
+            jump(seed, rocks)
 
     for seed in range(65536):
         mem[0x5f:0x61] = seed.to_bytes(2, "little")
