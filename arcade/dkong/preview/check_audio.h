@@ -128,6 +128,54 @@ static int check_footsteps(void)
     return attack[1] > 1.2 * attack[0] && attack[1] > 1.1 * attack[3];
 }
 
+/* Let each board expire under protection. The original music latch
+ * stays at 3, so only the preview should resume the board tune. */
+static int check_bonus_warning(void)
+{
+    int16_t pcm[AUDIO_FRAME];
+    invincible = 1;
+    for (int board = 1; board <= 4; board += 3) {
+        int song = board == 4 ? 11 : 8;
+        if (!restart(1)) return 0;
+        if (board == 4) {
+            dk_advance_board(0);
+            if (!fast_forward()) return 0;
+        }
+        if (dk_game.screen != board || mixer.song != song) return 0;
+        int warned = 0;
+        for (int frame = 0; frame < 7200 && !dk_game.timeout; ++frame) {
+            play_step(0);
+            audio_render(pcm);
+            if (dk_game.phase != PLAY) return 0;
+            int low = dk_game.bonus < 0x10;
+            if (dk_game.music != (low ? 3 : song)) return 0;
+            if (low && !warned && dk_game.bonus != 0x09) return 0;
+            if (low) warned = 1;
+            int expected = low && dk_game.bonus ? 3 : song;
+            if (mixer.song != expected || music_state.command != expected) return 0;
+        }
+        if (!warned || !dk_game.timeout || dk_game.bonus) return 0;
+
+        /* Toggle during grace, then simulate the hammer releasing the
+         * original command. Neither should leave a stale song behind. */
+        toggle_invincibility();
+        if (mixer.song != 3) return 0;
+        toggle_invincibility();
+        if (mixer.song != song) return 0;
+        audio_command(DK_AUDIO_MUSIC, 4);
+        if (mixer.song != 4) return 0;
+        audio_command(DK_AUDIO_MUSIC, dk_game.music);
+        for (int i = 0; i < 300; ++i) {
+            play_step(0);
+            audio_render(pcm);
+            if (mixer.song != song || music_state.command != song) return 0;
+        }
+        if (dk_game.phase != PLAY || dk_stage.timeout_phase != 3) return 0;
+    }
+    invincible = 0;
+    return 1;
+}
+
 static int check_audio(void)
 {
     static const uint8_t cues[][2] = {
@@ -140,6 +188,10 @@ static int check_audio(void)
         {DK_AUDIO_TUNE, 13}, {DK_AUDIO_TUNE, 14}
     };
     if (!check_samples() || !check_music_loops()) return 0;
+    if (!check_bonus_warning()) {
+        fputs("Low-bonus warning or practice timeout failed\n", stderr);
+        return 0;
+    }
     if (!check_footsteps()) {
         fputs("Footstep timing, pitch or level failed\n", stderr);
         return 0;
@@ -240,7 +292,7 @@ static int check_audio(void)
                 attack[0], attack[1], attack[2], attack[3], attack[4]);
         return 0;
     }
-    printf("Audio passed: %u cues, %u laugh bursts, pickup gates, girder accents, steps and death\n",
+    printf("Audio passed: %u cues, %u laugh bursts, pickup gates, girder accents, steps, low bonus and death\n",
            count, bursts);
     return 1;
 }

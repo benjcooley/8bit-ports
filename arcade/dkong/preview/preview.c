@@ -166,6 +166,11 @@ static void toggle_invincibility(void)
     invincible = !invincible;
     /* A long fall can already be marked fatal before touching down. */
     if (DK_INVINCIBLE && dk_game.phase == PLAY) dk_stage.motion.fatal = 0;
+    /* Switching practice during the timeout grace period also changes
+     * whether the warning is still relevant. */
+    if (dk_game.mode == DK_PLAYING && dk_game.phase == PLAY &&
+        dk_game.timeout && dk_game.music == 3)
+        audio_command(DK_AUDIO_MUSIC, dk_game.music);
 }
 
 static void update_title(SDL_Window *window, int muted)

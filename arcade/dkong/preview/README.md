@@ -40,8 +40,11 @@ The preview holds at the unfinished elevator stage or after the final life.
 Press **I** to toggle invincibility, or start with `--invincible`. The title
 shows **INVINCIBLE** while it is enabled. Barrels, fireballs, oil, long
 falls and an expired timer cannot kill the player. The timer keeps running.
-Turning protection off after time runs out triggers the normal timeout on
-the ground. Restarting preserves the setting. Normal play is the default.
+When **BONUS** turns red at 900, the three descending warning notes repeat
+about twice a second. In practice mode the board music returns at zero.
+Turning protection off restores normal timeout behavior, including the
+grace period and the check for landing. Restarting preserves the setting.
+Normal play is the default.
 
 ## Audio
 
@@ -111,5 +114,7 @@ A separate check measures the second and fourth accents after filtering
 during girder play. Four more traces check 24,324 DAC writes across the
 three sample selectors and a repeated laugh burst. A walk from spawn
 checks the one-frame delay, pulse counts, attack levels and release
-of four footsteps with the music silenced.
+of four footsteps with the music silenced. Both boards run through
+the low-bonus warning and past zero to check practice mode, switching
+protection during the grace period and restoring music after a hammer.
 `--check --mute` runs the graphics and gameplay checks alone.

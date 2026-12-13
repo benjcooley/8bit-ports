@@ -167,6 +167,11 @@ static void audio_command(uint8_t command, uint8_t value)
         }
         break;
     case DK_AUDIO_MUSIC:
+        /* Practice can outlast the countdown indefinitely. Restore the
+         * board loop at zero, including after a hammer restores the
+         * saved warning. Leave the game's music latch untouched. */
+        if (value == 3 && DK_INVINCIBLE && dk_game.timeout)
+            value = dk_game.screen == 4 ? 11 : 8;
         /* The hammer writes the same music latch every frame. */
         if (mixer.song != value) {
             mixer.song = value;
