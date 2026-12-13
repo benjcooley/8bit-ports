@@ -106,6 +106,9 @@ python3 ports/arcade/dkong/tests/run.py ~/Downloads/dkong.zip
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
+The [K2 core check](tests/README.md) runs the same self-test as a
+bare-metal 65816 program and checks the result on the emulator's text plane.
+
 For native execution, install Rust, ca65, ld65 and Pasmo. The following
 commands build the compiler, run the same self-test on both machine targets,
 and link the game code alone for size and layout inspection.

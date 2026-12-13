@@ -31,6 +31,26 @@ make 6502-size-test z80-size-test
 make profile-test
 ```
 
+## Wildbits K2 core regression
+
+With cc8b and k2emu built in the enclosing checkout, run these commands
+from the port directory. The test needs neither firmware nor an archive.
+
+```sh
+python3 -B tests/run_k2.py --cc clang
+python3 -B tests/run_k2.py --cc gcc-16
+```
+
+[The fixture](test_k2.c) starts a one-player game with fixed direction
+changes. A host C build supplies 19 bytes per tick for 720 ticks, including
+player and ghost positions, score, lives, pellet count, one sound register
+and fault status. It appends the full tile and color maps. The linked
+65816 program compares all 15,728 bytes in the K2 emulator. It prints
+`OK` on success or `X` and the first differing one-based byte offset in
+hexadecimal. A timeout also fails. This tests the compiler and emulator
+against the host C build. It runs without a K2 graphics, keyboard or
+sound driver and makes no claim about frame pacing.
+
 ## What supplies the expected result?
 
 | Check | Evidence and scope |
