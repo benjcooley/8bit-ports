@@ -3188,7 +3188,14 @@ static const uint8_t im_pose_spr_img[28] = {
 
 /* $8CC3..$8D04: Probe tile at 9-bit sprite X (x9) and 8-bit sprite Y (y).
  * Returns 1 if solid ($45..$51: platform, wall, or lift), 0 otherwise.
- * Also outputs the tile byte and 40x25 screen offset when in bounds. */
+ * Also outputs the tile byte and 40x25 screen offset when in bounds.
+ *
+ * Boundary note for Y = 250..255 (row 25): falling agents can reach Y up to
+ * $FF before death triggers at $86A7 (bottom >= $F8). In the original C64 RAM
+ * layout, row 25 reads $43E8..$440F ($53 screen padding, sprite pointers
+ * $10..$35/$80..$C6, and sprite $10 bitmap bytes), none of which fall in the
+ * solid tile range $45..$51. Clamping row >= 25 to non-solid (0) preserves
+ * exact gameplay behavior across all 32 rooms without reading past im_screen. */
 uint8_t im_tile_solid(uint16_t x9, uint8_t y, uint8_t *out_tile, uint16_t *out_off)
 {
     uint8_t row;
@@ -3201,12 +3208,15 @@ uint8_t im_tile_solid(uint16_t x9, uint8_t y, uint8_t *out_tile, uint16_t *out_o
         return 0u;
     }
     row = (uint8_t)((uint8_t)(y - 0x32u) >> 3);
+    if (row >= IM_SCREEN_ROWS) {
+        return 0u;
+    }
     hx = (uint8_t)(x9 >> 1);
     if (hx < 0x0cu) {
         return 0u;
     }
     col = (uint8_t)((uint8_t)(hx - 0x0cu) >> 2);
-    if (col >= 40u) {
+    if (col >= IM_SCREEN_COLS) {
         return 0u;
     }
     off = (uint16_t)((uint16_t)row * 40u + (uint16_t)col);
@@ -4697,11 +4707,60 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
 }
 
 /* Compile-time platform hardware adapter bindings (<cc8b_hw.h>).
- * Zero overhead when unbound; allows any target to bind tiles, colors,
- * sprites, voices, and active-high actions before including this file. */
+ * Default no-op / input fallbacks are bound once here so every core and
+ * staging function below stays completely #ifdef-free. Whole-program dead-code
+ * elimination strips unused staging functions and shadow buffers automatically
+ * when a target adapter links directly against im_boot/im_frame. */
+static inline uint8_t im_hw_default_actions(uint8_t player)
+{
+    uint8_t j = im_input.joy_mask;
+    uint8_t a = 0u;
+    (void)player;
+    if ((j & IM_JOY_UP) != 0u) a |= EB_ACTION_UP;
+    if ((j & IM_JOY_DOWN) != 0u) a |= EB_ACTION_DOWN;
+    if ((j & IM_JOY_LEFT) != 0u) a |= EB_ACTION_LEFT;
+    if ((j & IM_JOY_RIGHT) != 0u) a |= EB_ACTION_RIGHT;
+    if ((j & IM_JOY_FIRE) != 0u) a |= EB_ACTION_PRIMARY;
+    return a;
+}
+
+#ifndef EB_HW_ACTIONS
+#define EB_HW_ACTIONS im_hw_default_actions
+#endif
+#ifndef EB_HW_SPRITE_OVERLAP
+#define EB_HW_SPRITE_OVERLAP(group) ((void)(group), im_input.overlap_mask)
+#endif
+#ifndef EB_HW_TILE_WRITE
+#define EB_HW_TILE_WRITE(cell, code) ((void)(cell), (void)(code))
+#endif
+#ifndef EB_HW_COLOR_WRITE
+#define EB_HW_COLOR_WRITE(cell, col) ((void)(cell), (void)(col))
+#endif
+#ifndef EB_HW_SPRITE_WRITE
+#define EB_HW_SPRITE_WRITE(slot, x, y, img, pal) \
+    ((void)(slot), (void)(x), (void)(y), (void)(img), (void)(pal))
+#endif
+#ifndef EB_HW_SPRITE_FLAGS
+#define EB_HW_SPRITE_FLAGS(slot, flags) ((void)(slot), (void)(flags))
+#endif
+#ifndef EB_HW_SPRITES_CLEAR
+#define EB_HW_SPRITES_CLEAR() ((void)0)
+#endif
+#ifndef EB_HW_VOICE_WRITE
+#define EB_HW_VOICE_WRITE(ch, wave, step, vol) \
+    ((void)(ch), (void)(wave), (void)(step), (void)(vol))
+#endif
+#ifndef EB_HW_VOICE_GATE
+#define EB_HW_VOICE_GATE(ch, on) ((void)(ch), (void)(on))
+#endif
+
+static CC8B_BSS uint8_t im_hw_screen_synced;
+static CC8B_BSS uint8_t im_hw_tile_shadow[IM_SCREEN_BYTES];
+static CC8B_BSS uint8_t im_hw_color_shadow[IM_SCREEN_BYTES];
+static CC8B_BSS uint8_t im_hw_gate_state[3];
+
 static inline uint8_t im_hw_read_actions(void)
 {
-#ifdef EB_HW_ACTIONS
     uint8_t a = EB_HW_ACTIONS(0u);
     uint8_t j = 0u;
     if ((a & EB_ACTION_UP) != 0u) j |= IM_JOY_UP;
@@ -4710,66 +4769,79 @@ static inline uint8_t im_hw_read_actions(void)
     if ((a & EB_ACTION_RIGHT) != 0u) j |= IM_JOY_RIGHT;
     if ((a & EB_ACTION_PRIMARY) != 0u) j |= IM_JOY_FIRE;
     return j;
-#else
-    return im_input.joy_mask;
-#endif
 }
 
 void im_hw_stage_screen(void)
 {
-#if defined(EB_HW_TILE_WRITE) || defined(EB_HW_COLOR_WRITE)
     uint16_t cell;
+    uint8_t full = (uint8_t)(im_hw_screen_synced == 0u);
     for (cell = 0u; cell < IM_SCREEN_BYTES; ++cell) {
-#ifdef EB_HW_TILE_WRITE
-        EB_HW_TILE_WRITE(cell, im_screen[cell]);
-#endif
-#ifdef EB_HW_COLOR_WRITE
-        EB_HW_COLOR_WRITE(cell, im_color[cell]);
-#endif
+        uint8_t tile = im_screen[cell];
+        uint8_t col = im_color[cell];
+        if (full != 0u || tile != im_hw_tile_shadow[cell]) {
+            im_hw_tile_shadow[cell] = tile;
+            EB_HW_TILE_WRITE(cell, tile);
+        }
+        if (full != 0u || col != im_hw_color_shadow[cell]) {
+            im_hw_color_shadow[cell] = col;
+            EB_HW_COLOR_WRITE(cell, col);
+        }
     }
-#endif
+    im_hw_screen_synced = 1u;
 }
 
 void im_hw_stage_sprites(void)
 {
-#ifdef EB_HW_SPRITES_CLEAR
+    uint8_t slot;
     if (im_sprites.enabled == 0u) {
         EB_HW_SPRITES_CLEAR();
         return;
     }
-#endif
-#ifdef EB_HW_SPRITE_WRITE
-    {
-        uint8_t slot;
-        for (slot = 0u; slot < IM_SPRITE_COUNT; ++slot) {
-            uint8_t bit = im_bit_mask[slot];
-            if ((im_sprites.enabled & bit) != 0u) {
-                uint8_t pal = (uint8_t)((im_sprites.color[slot] & 0x0fu) |
-                    ((im_sprites.x_msb & bit) ? 0x10u : 0x00u) |
-                    ((im_sprites.multicolor & bit) ? 0x20u : 0x00u) |
-                    ((im_sprites.flip_x & bit) ? 0x40u : 0x00u) |
-                    (((im_sprites.expand_x | im_sprites.expand_y) & bit) ? 0x80u : 0x00u));
-                EB_HW_SPRITE_WRITE(slot, im_sprites.x_lo[slot], im_sprites.y[slot],
-                                   im_sprites.image[slot], pal);
-            } else {
-                EB_HW_SPRITE_WRITE(slot, 0u, 0u, 0u, 0u);
-            }
+    for (slot = 0u; slot < IM_SPRITE_COUNT; ++slot) {
+        uint8_t bit = im_bit_mask[slot];
+        uint8_t visible = (uint8_t)((im_sprites.enabled & bit) != 0u);
+        uint8_t flags = 0u;
+        if (visible != 0u) {
+            uint16_t sx = im_spr_get_x(slot);
+            uint8_t pal = (uint8_t)(im_sprites.color[slot] & 0x0fu);
+            EB_HW_SPRITE_WRITE(slot, sx, im_sprites.y[slot],
+                               im_sprites.image[slot], pal);
+            flags = EB_SPRITE_VISIBLE;
+            if ((im_sprites.flip_x & bit) != 0u) flags |= EB_SPRITE_FLIP_X;
+            if ((im_sprites.expand_x & bit) != 0u) flags |= EB_SPRITE_DOUBLE_X;
+            if ((im_sprites.expand_y & bit) != 0u) flags |= EB_SPRITE_DOUBLE_Y;
+            if ((im_sprites.multicolor & bit) != 0u) flags |= EB_SPRITE_MULTICOLOR;
+        } else {
+            EB_HW_SPRITE_WRITE(slot, 0u, 0u, 0u, 0u);
         }
+        EB_HW_SPRITE_FLAGS(slot, flags);
     }
-#endif
+}
+
+static void im_hw_emit_gate(uint8_t ch, uint8_t on)
+{
+    if (im_hw_gate_state[ch] != on) {
+        im_hw_gate_state[ch] = on;
+        EB_HW_VOICE_GATE(ch, on);
+    }
 }
 
 void im_hw_stage_audio(void)
 {
-#ifdef EB_HW_VOICE_WRITE
+    uint8_t g0 = 0u;
+    uint8_t g1 = 0u;
+    uint8_t g2 = 0u;
     if (im_state.elev_motor_on != 0u) {
         uint8_t jitter = (uint8_t)(im_state.lfsr_a >> 2);
         uint16_t lo = (im_state.lfsr_a & 1u) ? 0x0080u : 0x0000u;
         uint16_t fa = (uint16_t)(((uint16_t)(im_state.elev_pitch_a ^ jitter) << 8) | lo);
         uint16_t fb = (uint16_t)(((uint16_t)(im_state.elev_pitch_b ^ jitter) << 8) | lo);
+        g0 = 1u;
+        g1 = 1u;
         EB_HW_VOICE_WRITE(0u, 0x21u, fa, 15u);
         EB_HW_VOICE_WRITE(1u, 0x81u, fb, 15u);
     } else if (im_state.robot_plasma != 0u) {
+        g0 = 1u;
         EB_HW_VOICE_WRITE(0u, 0x81u, 0x1800u, 15u);
         EB_HW_VOICE_WRITE(1u, 0x00u, 0u, 0u);
     } else {
@@ -4777,23 +4849,28 @@ void im_hw_stage_audio(void)
         EB_HW_VOICE_WRITE(1u, 0x00u, 0u, 0u);
     }
     if (im_state.footstep_sfx != 0u) {
+        g2 = 1u;
         EB_HW_VOICE_WRITE(2u, 0x81u, 0x0a00u, 10u);
     } else if (im_state.robot_turn_sfx != 0u) {
+        g2 = 1u;
         EB_HW_VOICE_WRITE(2u, 0x11u, 0x0400u, 8u);
     } else {
         EB_HW_VOICE_WRITE(2u, 0x00u, 0u, 0u);
     }
-#endif
+    im_hw_emit_gate(0u, g0);
+    im_hw_emit_gate(1u, g1);
+    im_hw_emit_gate(2u, g2);
 }
 
 void im_hw_frame(void)
 {
     uint8_t joy = im_hw_read_actions();
+    uint8_t overlap = EB_HW_SPRITE_OVERLAP(0u);
     if (im_state.terminal_req != 0u && im_input.term_opt < 3u) {
         (void)im_terminal_exec(im_input.term_opt);
         im_input.term_opt = 0xffu;
     }
-    im_step_frame(joy, im_input.overlap_mask, im_input.raster);
+    im_step_frame(joy, overlap, im_input.raster);
     im_hw_stage_screen();
     im_hw_stage_sprites();
     im_hw_stage_audio();
@@ -4814,6 +4891,10 @@ void im_reset(uint8_t raster)
     while (sp != send) {
         *sp++ = 0u;
     }
+    im_hw_screen_synced = 0u;
+    im_hw_gate_state[0] = 0u;
+    im_hw_gate_state[1] = 0u;
+    im_hw_gate_state[2] = 0u;
     im_state.corr_row[0] = 0xffu;
     im_state.corr_row[1] = 0xffu;
     im_state.lfsr_a = 0x01u;

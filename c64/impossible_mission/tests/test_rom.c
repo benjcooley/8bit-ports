@@ -830,8 +830,13 @@ static void test_agent_physics(void)
     memcpy(&cpu.mem[0x4000u], im_screen, IM_SCREEN_BYTES);
     cpu.mem[0x1au] = 1u;
 
-    /* 1. Exhaustive sub_8cc3 tile probe across the room */
-    for (y = 0x28u; y < 0xf8u; y = (uint8_t)(y + 7u)) {
+    /* 1. Exhaustive sub_8cc3 tile probe across the room, including Y=250..255
+     * (row 25 boundary verified non-solid with room screen padding & sprite ptrs). */
+    memset(&cpu.mem[0x43e8u], IM_BLANK_TILE, 16u);
+    for (y = 0u; y < 8u; ++y) {
+        cpu.mem[0x43f8u + y] = im_sprites.image[y];
+    }
+    for (y = 0x28u; ; y = (uint8_t)(y + ((y >= 0xf6u) ? 1u : 7u))) {
         for (x = 0x0000u; x <= 0x0160u; x = (uint16_t)(x + 9u)) {
             uint8_t tile = 0u;
             uint8_t solid = im_tile_solid(x, y, &tile, 0);
@@ -844,6 +849,7 @@ static void test_agent_physics(void)
                 assert(tile == cpu.a);
             }
         }
+        if (y == 0xffu) break;
     }
 
     /* 2. Floor support check ($AE36) across poses, facings, and X/Y positions */

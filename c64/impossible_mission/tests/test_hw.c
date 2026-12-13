@@ -1,19 +1,29 @@
 /* Exercise the compile-time <cc8b_hw.h> platform-independent hardware, sprite,
- * tile/color window, voice, and action bindings of impossible_mission_c64.c. */
+ * dirty tile/color staging, latched overlap, voice/gate, and action bindings
+ * of impossible_mission_c64.c. Build with -fsanitize=address,undefined as well. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 
-volatile uint8_t eightbit_memory[65536UL];
-
 static uint8_t hw_actions;
 static uint8_t hw_samples;
+static uint8_t hw_overlap_val;
+static uint8_t hw_overlap_reads;
+static uint16_t hw_tile_writes;
+static uint16_t hw_color_writes;
+static uint8_t hw_tiles[1000];
+static uint8_t hw_colors[1000];
 static uint8_t hw_spr_count;
+static uint8_t hw_spr_flags_count;
 static uint8_t hw_spr_cleared;
-static uint8_t hw_spr_x[8], hw_spr_y[8], hw_spr_img[8], hw_spr_pal[8];
+static uint16_t hw_spr_x[8];
+static uint8_t hw_spr_y[8], hw_spr_img[8], hw_spr_pal[8], hw_spr_flags[8];
 static uint8_t hw_voice_count;
 static uint8_t hw_voice_wave[3], hw_voice_vol[3];
 static uint16_t hw_voice_step[3];
+static uint8_t hw_gate_log_len;
+static uint8_t hw_gate_log_ch[16];
+static uint8_t hw_gate_log_on[16];
 
 static uint8_t sample_actions(uint8_t player)
 {
@@ -22,14 +32,43 @@ static uint8_t sample_actions(uint8_t player)
     return hw_actions;
 }
 
-static void write_sprite(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint8_t pal)
+static uint8_t sample_overlap(uint8_t group)
+{
+    assert(group == 0u);
+    ++hw_overlap_reads;
+    return hw_overlap_val;
+}
+
+static void write_tile(uint16_t cell, uint8_t code)
+{
+    assert(cell < 1000u);
+    hw_tiles[cell] = code;
+    ++hw_tile_writes;
+}
+
+static void write_color(uint16_t cell, uint8_t col)
+{
+    assert(cell < 1000u);
+    hw_colors[cell] = col;
+    ++hw_color_writes;
+}
+
+static void write_sprite(uint8_t slot, uint16_t x, uint8_t y, uint8_t image, uint8_t pal)
 {
     assert(slot < 8u);
+    assert(pal < 16u); /* Palette alone: never packs X MSB or attribute flags. */
     hw_spr_x[slot] = x;
     hw_spr_y[slot] = y;
     hw_spr_img[slot] = image;
     hw_spr_pal[slot] = pal;
     ++hw_spr_count;
+}
+
+static void write_sprite_flags(uint8_t slot, uint8_t flags)
+{
+    assert(slot < 8u);
+    hw_spr_flags[slot] = flags;
+    ++hw_spr_flags_count;
 }
 
 static void clear_sprites(void)
@@ -46,65 +85,160 @@ static void write_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t vol)
     ++hw_voice_count;
 }
 
+static void write_voice_gate(uint8_t ch, uint8_t on)
+{
+    assert(ch < 3u && (on == 0u || on == 1u));
+    if (hw_gate_log_len < 16u) {
+        hw_gate_log_ch[hw_gate_log_len] = ch;
+        hw_gate_log_on[hw_gate_log_len] = on;
+        ++hw_gate_log_len;
+    }
+}
+
 #define EB_HW_ACTIONS sample_actions
+#define EB_HW_SPRITE_OVERLAP sample_overlap
+#define EB_HW_TILE_WRITE write_tile
+#define EB_HW_COLOR_WRITE write_color
 #define EB_HW_SPRITE_WRITE write_sprite
+#define EB_HW_SPRITE_FLAGS write_sprite_flags
 #define EB_HW_SPRITES_CLEAR clear_sprites
 #define EB_HW_VOICE_WRITE write_voice
-#define EB_HW_TILE_BASE 0x4000u
-#define EB_HW_COLOR_BASE 0xd800u
+#define EB_HW_VOICE_GATE write_voice_gate
 #include "../impossible_mission_c64.c"
 
 int main(void)
 {
-    unsigned i;
-    /* Guard memory outside the tile ($4000..$43E7) & color ($D800..$DBE7) windows. */
-    for (i = 0u; i < 65536u; ++i) {
-        eightbit_memory[i] = 0x5au;
-    }
+    uint16_t i;
+    uint8_t y;
 
+    /* 1. Verify im_tile_solid bounds across row 25 (Y = 250..255) & edge X. */
     im_input.raster = 0x37u;
     im_boot();
+    for (y = 248u; ; ++y) {
+        for (i = 0u; i <= 360u; i = (uint16_t)(i + 8u)) {
+            uint8_t tile = 0xeeu;
+            uint16_t off = 0xeeeu;
+            uint8_t s = im_tile_solid(i, y, &tile, &off);
+            if (y >= 250u) {
+                assert(s == 0u);
+            }
+        }
+        if (y == 255u) break;
+    }
 
-    /* Step with EB_ACTION_DOWN to start elevator motor & verify all HW channels. */
-    hw_actions = EB_ACTION_DOWN;
+    /* 2. First staged frame flushes all 1000 tiles + 1000 colors; subsequent
+     * unchanged frame skips all 2000 writes (dirty-cell staging). */
+    hw_actions = 0u;
+    hw_overlap_val = 0u;
     hw_samples = 0u;
+    hw_overlap_reads = 0u;
+    hw_tile_writes = 0u;
+    hw_color_writes = 0u;
     hw_spr_count = 0u;
+    hw_spr_flags_count = 0u;
     hw_voice_count = 0u;
-    im_hw_frame(); /* odd frame */
-    im_hw_frame(); /* even frame: runs elevator_step + stages screen/sprites/voices */
-    assert(hw_samples == 2u);
-    assert(hw_spr_count == 16u);
-    assert(hw_voice_count == 6u);
+    hw_gate_log_len = 0u;
 
-    /* Verify active elevator motor voices were emitted (sawtooth + noise). */
+    im_hw_frame(); /* odd frame: full initial sync */
+    assert(hw_samples == 1u && hw_overlap_reads == 1u);
+    assert(hw_tile_writes == IM_SCREEN_BYTES);
+    assert(hw_color_writes == IM_SCREEN_BYTES);
+    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
+        assert(hw_tiles[i] == im_screen[i]);
+        assert(hw_colors[i] == im_color[i]);
+    }
+
+    hw_tile_writes = 0u;
+    hw_color_writes = 0u;
+    im_hw_frame(); /* even idle frame: 0 tile/color writes */
+    assert(hw_tile_writes == 0u && hw_color_writes == 0u);
+
+    /* Mutate 1 tile and 1 color -> exactly 1 tile write and 1 color write. */
+    im_screen[42] ^= 0x01u;
+    im_color[84] ^= 0x01u;
+    im_hw_stage_screen();
+    assert(hw_tile_writes == 1u && hw_color_writes == 1u);
+    assert(hw_tiles[42] == im_screen[42] && hw_colors[84] == im_color[84]);
+
+    /* 3. Press DOWN to start elevator motor: verify voice & gate-on transitions. */
+    hw_actions = EB_ACTION_DOWN;
+    hw_gate_log_len = 0u;
+    im_hw_frame(); /* odd */
+    im_hw_frame(); /* even: starts elevator motor */
     assert(im_state.elev_motor_on == 1u);
     assert(hw_voice_wave[0] == 0x21u && hw_voice_vol[0] == 15u);
     assert(hw_voice_wave[1] == 0x81u && hw_voice_vol[1] == 15u);
+    assert(hw_gate_log_len == 2u);
+    assert(hw_gate_log_ch[0] == 0u && hw_gate_log_on[0] == 1u);
+    assert(hw_gate_log_ch[1] == 1u && hw_gate_log_on[1] == 1u);
 
-    /* Verify tile/color windows received exact im_screen/im_color & no escape writes. */
-    for (i = 0u; i < 65536u; ++i) {
-        uint8_t expected = 0x5au;
-        if (i >= 0x4000u && i < 0x4000u + IM_SCREEN_BYTES) {
-            expected = im_screen[i - 0x4000u];
-        } else if (i >= 0xd800u && i < 0xd800u + IM_SCREEN_BYTES) {
-            expected = im_color[i - 0xd800u];
-        }
-        assert(eightbit_memory[i] == expected);
-    }
+    /* 4. Exercise full 9-bit sprite X (255 and 256), clean palette, independent
+     * double-X / double-Y / flip-X / multicolor flags, and hidden slots. */
+    im_sprites.enabled = 0x3fu;    /* slots 0..5 visible; slots 6..7 hidden */
+    im_sprites.flip_x = 0x04u;     /* slot 2 flipped horizontally */
+    im_sprites.expand_x = 0x09u;   /* slots 0 and 3 double X */
+    im_sprites.expand_y = 0x0au;   /* slots 1 and 3 double Y */
+    im_sprites.multicolor = 0x10u; /* slot 4 multicolor */
+    im_spr_set_x(0u, 255u);
+    im_spr_set_x(1u, 256u);
+    im_spr_set_x(2u, 320u);
+    im_spr_set_x(3u, 100u);
+    im_spr_set_x(4u, 40u);
+    im_spr_set_x(5u, 0u);
+    im_sprites.color[0] = 0x0eu;
+    im_sprites.color[1] = 0x05u;
+    im_sprites.color[2] = 0x01u;
+    im_sprites.color[3] = 0x0au;
+    im_sprites.color[4] = 0x07u;
+    im_sprites.color[5] = 0x00u;
+    im_hw_stage_sprites();
 
-    /* Verify agent & elevator sprites were staged through EB_HW_SPRITE_WRITE. */
-    assert(hw_spr_img[0] == 0x12u); /* elevator cab */
-    assert(hw_spr_img[7] == 0x11u); /* cable hook */
-    assert(hw_spr_img[6] == 0x36u); /* minimap cursor */
-    assert(hw_spr_x[1] == im_sprites.x_lo[1]);
-    assert(hw_spr_y[1] == im_sprites.y[1]);
+    assert(hw_spr_x[0] == 255u && hw_spr_pal[0] == 0x0eu);
+    assert(hw_spr_flags[0] == (EB_SPRITE_VISIBLE | EB_SPRITE_DOUBLE_X));
 
-    /* Verify EB_HW_SPRITES_CLEAR triggers when all sprites disabled. */
+    assert(hw_spr_x[1] == 256u && hw_spr_pal[1] == 0x05u);
+    assert(hw_spr_flags[1] == (EB_SPRITE_VISIBLE | EB_SPRITE_DOUBLE_Y));
+
+    assert(hw_spr_x[2] == 320u && hw_spr_pal[2] == 0x01u);
+    assert(hw_spr_flags[2] == (EB_SPRITE_VISIBLE | EB_SPRITE_FLIP_X));
+
+    assert(hw_spr_x[3] == 100u && hw_spr_pal[3] == 0x0au);
+    assert(hw_spr_flags[3] == (EB_SPRITE_VISIBLE | EB_SPRITE_DOUBLE_X | EB_SPRITE_DOUBLE_Y));
+
+    assert(hw_spr_x[4] == 40u && hw_spr_pal[4] == 0x07u);
+    assert(hw_spr_flags[4] == (EB_SPRITE_VISIBLE | EB_SPRITE_MULTICOLOR));
+
+    assert(hw_spr_x[5] == 0u && hw_spr_pal[5] == 0x00u);
+    assert(hw_spr_flags[5] == EB_SPRITE_VISIBLE);
+
+    /* Hidden slots 6..7 emit flags == 0 and zeroed write. */
+    assert(hw_spr_flags[6] == 0u && hw_spr_x[6] == 0u && hw_spr_img[6] == 0u);
+    assert(hw_spr_flags[7] == 0u && hw_spr_x[7] == 0u && hw_spr_img[7] == 0u);
+
+    /* 5. Verify latched overlap binding triggers room collision cleanly. */
+    im_build_room(0u, 0u);
+    im_room_curtain_finish();
+    im_state.jump_state = 0xffu;
+    im_state.invuln = 0u;
+    im_state.timeout = 0u;
+    hw_overlap_val = 0x12u; /* Robot 4 + agent 1 overlap */
+    hw_actions = 0u;
+    im_hw_frame();
+    assert(im_state.timeout == 0x01u);
+
+    /* 6. Verify EB_HW_SPRITES_CLEAR triggers when all sprites disabled. */
     im_sprites.enabled = 0u;
     hw_spr_cleared = 0u;
     im_hw_stage_sprites();
     assert(hw_spr_cleared == 1u);
 
-    puts("Impossible Mission <cc8b_hw.h> adapter test passed (tiles, colors, sprites, voices, actions)");
+    /* 7. Warm restart resets dirty-screen shadow so initial frame re-flushes. */
+    im_boot();
+    hw_tile_writes = 0u;
+    hw_color_writes = 0u;
+    im_hw_stage_screen();
+    assert(hw_tile_writes == IM_SCREEN_BYTES && hw_color_writes == IM_SCREEN_BYTES);
+
+    puts("Impossible Mission <cc8b_hw.h> review checks passed (bounds, dirty staging, X=255/256, flags, overlap, gates)");
     return 0;
 }
