@@ -67,6 +67,7 @@ def main():
     modes.add_argument("--fast", action="store_true", help="fast-forward through the opening")
     modes.add_argument("--check", action="store_true", help="check graphics and audio without a window or speakers")
     parser.add_argument("--mute", action="store_true", help="skip audio loading and playback")
+    parser.add_argument("--invincible", action="store_true", help="start with invincibility on (I toggles)")
     parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args = parser.parse_args()
     data = assets(args.archive, not args.mute)
@@ -79,6 +80,8 @@ def main():
     mode = ["--check"] if args.check else ["--fast"] if args.fast else []
     if args.mute:
         mode.append("--mute")
+    if args.invincible:
+        mode.append("--invincible")
     result = subprocess.run([exe, *mode], input=data, cwd=BUILD)
     if result.returncode:
         raise SystemExit(result.returncode)

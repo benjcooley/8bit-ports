@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <SDL.h>
+static uint8_t invincible;
+#define DK_INVINCIBLE (invincible && dk_game.mode == DK_PLAYING)
 static void audio_command(uint8_t command, uint8_t value);
 #define EB_HW_AUDIO_COMMAND audio_command
 #include "../dkong_arcade.c"
@@ -10,7 +12,6 @@ static void audio_command(uint8_t command, uint8_t value);
 enum { WIDTH = 224, HEIGHT = 256, LEFT = 16, HZ = 60 };
 #include "audio.h"
 enum { PLAY = 12, DEATH = 13, TURN_END = 14, BOARD_CLEAR = 22 };
-static const char title[] = "Donkey Kong | F skip opening | M mute | R restart | Esc exit";
 static uint8_t glyphs[2][2048], objects[2][2][2048], colors[3][256];
 static uint32_t palette[256], screen[HEIGHT][WIDTH];
 
@@ -48,11 +49,11 @@ static void draw(void)
         }
     }
 
-    /* Lower slots win overlaps. The screen is rotated. Within a sprite
+    /* Later slots cover earlier ones. The screen is rotated. Within a sprite
      * the graphics bytes run from the rightmost column to the leftmost.
      * Image bit 7 reverses that order. Palette bit 7 flips the rows.
      * Each chip holds eight rows of a plane. Pen zero is transparent. */
-    for (int slot = 95; slot >= 0; --slot) {
+    for (int slot = 0; slot < 96; ++slot) {
         const uint8_t *s = &dk_sprites[slot * 4];
         int left = s[0] - LEFT - 7;
         if (left <= -16 || left >= WIDTH) continue;
@@ -124,6 +125,23 @@ static void play_step(uint8_t controls)
     if (!stopped()) tick(controls, 0);
 }
 
+static void toggle_invincibility(void)
+{
+    invincible = !invincible;
+    /* A long fall can already be marked fatal before touching down. */
+    if (DK_INVINCIBLE && dk_game.phase == PLAY) dk_stage.motion.fatal = 0;
+}
+
+static void update_title(SDL_Window *window, int muted)
+{
+    char title[140];
+    const char *state = stopped() ? (dk_game.phase == BOARD_CLEAR ? "Board clear" : "Last life lost")
+                                  : "F skip opening";
+    snprintf(title, sizeof title, "Donkey Kong | %s | %s | M %s | R restart | Esc exit",
+             invincible ? "INVINCIBLE (I)" : "I invincibility", state, muted ? "unmute" : "mute");
+    SDL_SetWindowTitle(window, title);
+}
+
 static int capture(const char *path)
 {
     draw();
@@ -176,6 +194,14 @@ static int check_jump(void)
     for (int i = 0; i < 200 && dk_game.phase != 7; ++i) tick(0, 0);
     for (int i = 0; i < 180; ++i) tick(0, 0);
     if (dk_game.phase != 7 || !capture("opening.bmp")) return 0;
+    /* On the second bounce Kong crosses in front of Pauline's shoe.
+     * Reversing sprite priority leaves her shoe (pen 41) over his head. */
+    for (int i = 0; i < 400 && !(dk_game.intro == 6 && dk_game.jumps == 4 &&
+             dk_game.bounce == 9); ++i) tick(0, 0);
+    if (!capture("overlap.bmp") || screen[54][99] != palette[2 * 64 + 30]) {
+        fputs("Kong should cover Pauline's shoe during the opening\n", stderr);
+        return 0;
+    }
     for (int i = 0; i < 800 && dk_game.phase != 10; ++i) tick(0, 0);
     if (dk_game.phase != 10 || !capture("height.bmp")) return 0;
     if (!fast_forward() || !capture("spawn.bmp") || !player_visible()) return 0;
@@ -296,6 +322,53 @@ static int check_lives(void)
            capture("restart.bmp") && player_visible();
 }
 
+/* The same first barrel kills an unprotected player on tick 198.
+ * Walk to each working ladder and climb without touching game state. */
+static int check_practice(void)
+{
+    static const uint8_t route[][2] = {
+        {DK_RIGHT, 210}, {DK_UP, 57}, {DK_LEFT, 130}, {DK_UP, 76},
+        {DK_RIGHT, 22},  {DK_UP, 76}, {DK_LEFT, 58},  {DK_UP, 66},
+        {DK_RIGHT, 166}, {DK_UP, 56}, {DK_LEFT, 82},  {DK_UP, 66}
+    };
+    toggle_invincibility();
+    if (!restart(1)) return 0;
+    for (int i = 0; i < 230; ++i) play_step(0);
+    if (dk_game.phase != PLAY || !dk_stage.player.active || !dk_stage.oil_lit ||
+        dk_game.active.lives != 3 || dk_game.impact) return 0;
+    if (!restart(1)) return 0;
+    for (unsigned i = 0; i < sizeof route / sizeof route[0]; ++i) {
+        for (unsigned j = 0; j < route[i][1]; ++j) {
+            if (dk_game.phase != PLAY) return 0;
+            play_step(route[i][0]);
+        }
+    }
+    if (!stopped() || dk_game.phase != BOARD_CLEAR || dk_game.active.lives != 3 ||
+        dk_stage.player.x != 147 || dk_stage.player.y != 48 || !capture("clear.bmp")) return 0;
+
+    /* Exercise a long drop and enable protection just before landing. */
+    if (!restart(1)) return 0;
+    toggle_invincibility();
+    dk_stage.player.x = 0x92;
+    dk_stage.player.y = 0x30;
+    dk_game.input = DK_RIGHT | DK_JUMP_EDGE;
+    dk_move_player();
+    dk_game.input = 0;
+    for (int i = 0; i < 96 && !dk_stage.motion.fatal; ++i) dk_move_player();
+    if (!dk_stage.motion.fatal || !dk_stage.motion.airborne) return 0;
+    toggle_invincibility();
+    for (int i = 0; i < 96 && dk_stage.motion.airborne; ++i) dk_move_player();
+    if (!dk_stage.player.active || dk_stage.motion.airborne || dk_stage.motion.fatal) return 0;
+
+    if (!restart(1)) return 0;
+    dk_stage.timeout_phase = 3;
+    play_step(0);
+    if (dk_game.phase != PLAY) return 0;
+    toggle_invincibility();
+    play_step(0);
+    return dk_game.phase == DEATH;
+}
+
 #include "check_audio.h"
 
 static int check(int sound)
@@ -312,6 +385,11 @@ static int check(int sound)
     if (!check_lives()) {
         fprintf(stderr, "Death and respawn replay failed at phase %u with %u lives\n",
                 dk_game.phase, dk_game.active.lives);
+        return 0;
+    }
+    if (!check_practice()) {
+        fprintf(stderr, "Practice replay failed at (%u,%u), phase %u\n",
+                dk_stage.player.x, dk_stage.player.y, dk_game.phase);
         return 0;
     }
     return !sound || check_audio();
@@ -353,7 +431,7 @@ static int preview(int fast, int sound)
 {
     if (fast && !fast_forward()) return 0;
     if (SDL_Init(SDL_INIT_VIDEO) < 0) return 0;
-    SDL_Window *window = SDL_CreateWindow(title,
+    SDL_Window *window = SDL_CreateWindow("Donkey Kong",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 3 * WIDTH, 3 * HEIGHT, SDL_WINDOW_RESIZABLE);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, -1, 0) : NULL;
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
@@ -367,6 +445,7 @@ static int preview(int fast, int sound)
         fflush(stdout);
     }
     int muted = 0;
+    if (window) update_title(window, muted);
     int running = ok;
     Uint64 next = SDL_GetPerformanceCounter(), period = SDL_GetPerformanceFrequency() / HZ;
     while (running) {
@@ -376,15 +455,19 @@ static int preview(int fast, int sound)
             if (event.type != SDL_KEYDOWN || event.key.repeat) continue;
             SDL_Keycode key = event.key.keysym.sym;
             if (key == SDLK_ESCAPE) running = 0;
+            if (key == SDLK_i) {
+                toggle_invincibility();
+                update_title(window, muted);
+            }
             if (key == SDLK_m && device) {
                 muted = !muted;
                 flush_audio(device);
-                SDL_SetWindowTitle(window, muted ? "Donkey Kong | M unmute" : title);
+                update_title(window, muted);
             }
             if (key == SDLK_r) {
                 flush_audio(device);
                 if (!restart(fast)) ok = running = 0;
-                SDL_SetWindowTitle(window, muted ? "Donkey Kong | M unmute" : title);
+                update_title(window, muted);
             }
             if (key == SDLK_f && dk_game.phase < PLAY) {
                 flush_audio(device);
@@ -410,9 +493,7 @@ static int preview(int fast, int sound)
         }
         if (was_running && stopped()) {
             flush_audio(device);
-            SDL_SetWindowTitle(window, dk_game.phase == BOARD_CLEAR
-                ? "Donkey Kong | Board clear | R restart | Esc exit"
-                : "Donkey Kong | Last life lost | R restart | Esc exit");
+            update_title(window, muted);
         }
         draw();
         if (SDL_UpdateTexture(texture, NULL, screen, sizeof screen[0]) ||
@@ -436,6 +517,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check")) test = 1;
         else if (!strcmp(argv[i], "--fast")) fast = 1;
+        else if (!strcmp(argv[i], "--invincible")) invincible = 1;
         else if (!strcmp(argv[i], "--mute")) sound = 0;
         else return 1;
     }
@@ -448,6 +530,7 @@ int main(int argc, char **argv)
         fputs("Missing sound data. Use --mute for graphics-only mode.\n", stderr);
         return 1;
     }
+    if (test) invincible = 0;
     if (!start()) return 1;
     int ok = test ? check(sound) : preview(fast, sound);
     if (!ok && *SDL_GetError()) fprintf(stderr, "Preview failed: %s\n", SDL_GetError());

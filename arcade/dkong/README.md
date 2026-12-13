@@ -20,6 +20,7 @@ python3 -B ports/arcade/dkong/preview/run.py --fast
 
 Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
 quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio).
+Press **I** to toggle invincibility or launch with `--invincible`.
 Omit `--fast` to see and hear the opening. The preview stops at board clear or
 after the last life. The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.

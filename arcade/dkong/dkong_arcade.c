@@ -9,6 +9,11 @@
 #include <cc8b_hw.h>
 #include <cc8b_hw_audio.h>
 
+/* Optional practice switch. Keep the demo and normal builds unprotected. */
+#ifndef DK_INVINCIBLE
+#define DK_INVINCIBLE 0u
+#endif
+
 /* Send each trigger when the game issues it. Coin and impact carry the
  * initial countdown. Tune and music carry the selected number. */
 enum {
@@ -1304,7 +1309,7 @@ static void dk_airborne(void)
         dk_stage.motion.descending = 0u;
         if (dk_stage.motion.scored == 1u) dk_stage.motion.scored = 0u;
     } else if (dk_stage.motion.descending) {
-        if ((uint8_t)(dk_stage.player.y - 15u) >= dk_stage.player.launch_y) {
+        if (!DK_INVINCIBLE && (uint8_t)(dk_stage.player.y - 15u) >= dk_stage.player.launch_y) {
             dk_stage.motion.fatal = 1u;
             dk_game.fall_sound = 3u;
             EB_HW_AUDIO_COMMAND(DK_AUDIO_FALL, dk_game.fall_sound);
@@ -1744,7 +1749,7 @@ static void dk_end_play(void)
         dk_stage.timeout_phase = 2u;
     } else if (dk_stage.timeout_phase == 2u) {
         if (!--dk_stage.timeout_ticks) dk_stage.timeout_phase = 3u;
-    } else if (dk_stage.timeout_phase == 3u && !dk_stage.motion.airborne) {
+    } else if (dk_stage.timeout_phase == 3u && !dk_stage.motion.airborne && !DK_INVINCIBLE) {
         dk_game.phase = 13u;
         dk_game.wait_high = 64u;
         return;
@@ -2045,7 +2050,7 @@ static void dk_play_frame(void)
     dk_hammer_tick();
     dk_test_support();
     dk_help_tick();
-    dk_player_contact();
+    if (!DK_INVINCIBLE) dk_player_contact();
     dk_hammer_contact();
     dk_end_play();
 }

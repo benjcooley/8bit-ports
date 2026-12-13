@@ -6,6 +6,7 @@ From the cc8b checkout, run with Python 3, a C99 compiler and SDL2
 ```sh
 python3 -B ports/arcade/dkong/preview/run.py
 python3 -B ports/arcade/dkong/preview/run.py --fast
+python3 -B ports/arcade/dkong/preview/run.py --invincible
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
@@ -24,6 +25,12 @@ animation the core returns to the height screen and respawns the player
 while lives remain. The preview holds the last frame after losing the
 final life (phase 14) or clearing the board (phase 22). **R** starts
 a fresh one-player game at any time and preserves the `--fast` setting.
+
+Press **I** to toggle invincibility, or start with `--invincible`. The title
+shows **INVINCIBLE** while it is enabled. Barrels, fireballs, oil, long
+falls and an expired timer cannot kill the player. The timer keeps running.
+Turning protection off after time runs out triggers the normal timeout on
+the ground. Restarting preserves the setting. Normal play is the default.
 
 ## Audio
 
@@ -47,11 +54,11 @@ Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` drives three paths using normal controls. It writes 20 BMPs and
+`--check` exercises normal play and practice mode. It writes 22 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
-* The opening, height screen, walk and jump check rendered player pixels
+* The opening, sprite overlap, height screen, walk and jump check rendered player pixels
   and a return to ground level. At spawn the test samples both elbows
   and both feet of Kong, Pauline's hair and face, and the player facing
   right. These checks catch a reversed sprite decoder even when every
@@ -64,8 +71,10 @@ root of the tools checkout. Ticks below count from the first spawn.
 * The stationary route checks the hit on tick 198, the rotating sprite,
   the final pose and a return to play with one fewer life. It runs through
   both respawns and the last death, then checks the frozen frame and a
-  fresh three-life restart. Board clear has the same stop behavior but
-  this replay does not exercise a complete ascent.
+  fresh three-life restart.
+* Practice mode repeats the first hit, then uses only direction inputs to
+  climb all six ladders and reach board clear on tick 1,065 with three
+  lives. Separate cases check a long fall and the timeout switch.
 
 The [audio checks](check_audio.h) run without speakers. They cover 14 cues,
 music latch repetition, pickup duration, the opening and the death
