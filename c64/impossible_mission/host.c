@@ -229,7 +229,7 @@ static void host_title_open(void)
     host_title_tick = 0u;
     host_title_agent_x = 0x48u;
     host_title_agent_dir = 0u;
-    host_title_pose = 0u;
+    host_title_pose = 0x0du;
 
     im_state.in_room = 1u;
     im_state.charset_sel = 0u;
@@ -316,31 +316,31 @@ static void host_title_step(void)
         im_color[22u * 40u + c] = blink;
     }
 
-    /* Animate Agent 4128 running & somersaulting along the stage deck at 20 Hz */
-    if ((host_title_tick % 3u) == 0u) {
+    /* Animate Agent 4128 running (0x0D -> 0x00) & somersaulting (0x1B -> 0x10) at 30 Hz */
+    if ((host_title_tick & 1u) == 0u) {
         if (host_title_pose >= 0x10u) {
-            host_title_pose = (uint8_t)(host_title_pose + 1u);
-            if (host_title_pose >= 0x1cu) {
-                host_title_pose = 0u;
+            host_title_pose = (uint8_t)(host_title_pose - 1u);
+            if (host_title_pose < 0x10u) {
+                host_title_pose = 0x0du;
             }
         } else {
-            host_title_pose = (uint8_t)((host_title_pose + 1u) % 14u);
-            if ((host_title_agent_x >= 0x9cu && host_title_agent_x <= 0xa4u) && host_title_pose == 2u) {
-                host_title_pose = 0x10u;
+            host_title_pose = (host_title_pose == 0u) ? 0x0du : (uint8_t)(host_title_pose - 1u);
+            if ((host_title_agent_x >= 0x9cu && host_title_agent_x <= 0xa4u) && host_title_pose == 0x0bu) {
+                host_title_pose = 0x1bu;
             }
         }
         if (host_title_agent_dir == 0u) {
-            host_title_agent_x += 4u;
+            host_title_agent_x += 5u;
             if (host_title_agent_x >= 0x118u) {
                 host_title_agent_dir = 1u;
-                host_title_pose = 0u;
+                host_title_pose = 0x0du;
             }
         } else {
             if (host_title_agent_x > 0x48u) {
-                host_title_agent_x -= 4u;
+                host_title_agent_x -= 5u;
             } else {
                 host_title_agent_dir = 0u;
-                host_title_pose = 0u;
+                host_title_pose = 0x0du;
             }
         }
         host_title_update_agent();
