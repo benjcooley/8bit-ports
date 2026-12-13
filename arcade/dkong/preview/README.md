@@ -100,12 +100,25 @@ The [sound board reference](https://github.com/mamedev/mame/blob/master/src/mame
 also describes the analog mixer. Component tolerances, output levels,
 jumps, stomps and timing for other duets remain approximate.
 
-Display timing uses 60 updates per second with one idle pass per update.
-Colors and sprite composition are approximate.
+## Foreground timing
+
+The display runs at 60 updates per second. During play the [scheduler](timing.h)
+estimates how many times the foreground loop runs between updates. Each pass
+advances the counter used for fireball entrances, turns and ladder checks.
+The first pass also updates the board clocks. A fire can start down a ladder
+when it reaches the top and the player is lower on the screen.
+
+The [board clock dividers](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/dkong.h#L26-L65)
+give 50,688 CPU clocks per video frame. The estimate subtracts the average
+time through the first idle pass on each board in the controller replay.
+It accounts for the blinking score label and the shorter loop after an
+extra life, carrying unused clocks to the next frame. Replays are repeatable.
+Individual frame workloads and DMA stalls can change the choices on a
+cabinet. Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 42 BMPs and
+`--check` exercises normal play and practice mode. It writes 43 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
@@ -136,7 +149,9 @@ root of the tools checkout. Ticks below count from the first spawn.
   ticks before board setup, the 64-tick spawn delay, moving belts, pies
   and fireballs. A practice run takes the left ladder and reaches the
   elevators with an extra life. The sequence test starts each of the
-  20 entries and checks the wrap to the repeating six boards.
+  20 entries and checks the wrap to the repeating six boards. On the first
+  rivet board it follows a fire down the right ladder for 40 pixels, checks
+  the visible sprite at the midpoint and verifies it steps off at the bottom.
 * The attract replay checks the rankings, demo, title, return to the
   rankings and transition from a coin and Start to actual play.
 

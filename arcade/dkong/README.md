@@ -98,9 +98,12 @@ The start prompt ignores the first frame and every eighth frame when it redraws.
 
 The board increments its second random counter on each foreground idle pass.
 The first pass per frame advances the difficulty and oil-drum clocks.
-One `dk_idle()` per frame gives repeatable tests. Change the number of idle
-passes to reproduce a different CPU schedule. The code does not model the
-original hardware's instruction timing.
+One `dk_idle()` per frame is the baseline for fixed input traces. It also
+cancels the frame countdown in the random update at `$0057`, which can
+keep all five rivet fires entering on the same floor. For play, run the
+foreground loop between interrupts or estimate its remaining passes as
+the [desktop preview](preview/timing.h) does. The game advances the board
+clocks only once even when the idle loop repeats.
 
 | Main CPU address | C responsibility |
 | --- | --- |
@@ -167,7 +170,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,374,484 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,377,352 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -180,6 +183,9 @@ The footstep timing test compares writes to the sound switch at `$7D00`
 while walking, changing direction and climbing up and down a ladder.
 The rivet test checks the tune latch after walking or jumping over a pin,
 including the transition from the final pin to the board-clear tune.
+A separate 1,800-tick replay runs the desktop foreground schedule in both
+the original program and C. With the player standing still at the bottom,
+it checks all four entrance heights and at least one completed descent.
 Further probes exercise every player coordinate for both hammer pickup
 and jump scoring, all ten-slot barrel occupancy masks, both complete
 512-tick hammer lifetimes and all five fireball slots. The roaming checks

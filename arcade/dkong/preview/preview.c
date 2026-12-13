@@ -11,12 +11,14 @@ static void audio_command(uint8_t command, uint8_t value);
     if (!dk_game.no_credits || (command) == DK_AUDIO_COIN) audio_command(command, value); \
 } while (0)
 #include "../dkong_arcade.c"
+#include "timing.h"
 
 enum { WIDTH = 224, HEIGHT = 256, LEFT = 16, HZ = 60 };
 #include "audio.h"
 enum { PLAY = 12, DEATH = 13, TURN_END = 14, BOARD_CLEAR = 22 };
 enum { CREDIT_FRAMES = 2 * 32 }; /* Two complete 1UP blink cycles. */
 static unsigned start_delay;
+static unsigned idle_clocks;
 static uint8_t glyphs[2][2048], objects[2][2][2048], colors[3][256];
 static uint32_t palette[256], screen[HEIGHT][WIDTH];
 
@@ -102,6 +104,9 @@ static void tick(uint8_t controls, uint8_t switches)
     dk_frame(controls, 0, switches, 0x80);
     while (dk_run_task()) {}
     dk_idle();
+    if (dk_game.mode == DK_PLAYING && dk_game.phase == PLAY) {
+        for (unsigned n = extra_idle_passes(&idle_clocks); n; --n) dk_idle();
+    }
     /* $011C clears the music latch without emitting a new song. */
     if (mixer.song && !dk_game.music) {
         mixer.song = 0;
@@ -113,6 +118,7 @@ static void tick(uint8_t controls, uint8_t switches)
 static void power_on(void)
 {
     start_delay = 0;
+    idle_clocks = 0;
     audio_reset();
     dk_reset();
     tick(0, 0);
@@ -347,7 +353,7 @@ static int check_ladder(void)
             printf("Oil lit on tick %d, ignition request %u\n", frame, dk_stage.ignite);
             break;
         case 223:
-            if (dk_stage.oil.height != 2 || dk_sprites[74 * 4 + 1] != 0x43 ||
+            if (dk_stage.oil.height != 2 || dk_sprites[74 * 4 + 1] != 0x42 ||
                 !capture("flame.bmp")) return 0;
             break;
         case 242:
@@ -687,6 +693,25 @@ static int check_conveyor_start(int sound)
            dk_game.score[0] == 0x007000u && capture("level-three-elevators.bmp");
 }
 
+/* Stay at spawn on the first rivet board. The first fire enters on
+ * the right, then descends 40 pixels in 40 movement ticks. The bob
+ * offsets the displayed sprite from the base used for ladder logic. */
+static int check_fire_descent(void)
+{
+    const dk_fireball_t *fire = &dk_stage.fireball[0];
+    for (int tick = 1; tick <= 102; ++tick) {
+        play_step(0);
+        if (dk_game.phase != PLAY) return 0;
+        if (tick < 22 || tick > 101) continue;
+        if (!fire->active || fire->direction != DK_FIRE_DESCEND ||
+            fire->base_x != 227 || fire->base_y != 201 + (tick - 22) / 2 ||
+            dk_sprites[52 * 4] != fire->x || dk_sprites[52 * 4 + 3] != fire->y) return 0;
+        if (tick == 60 && (!capture("fireball-down.bmp") ||
+            screen[218][211] != palette[dk_game.palette * 64 + 7])) return 0;
+    }
+    return fire->base_y == 240 && fire->base_x == 226;
+}
+
 /* Visit every height transition, including the first repeat of the
  * six-board cycle. No entry may silently park the desktop adapter. */
 static int check_stage_sequence(void)
@@ -698,6 +723,7 @@ static int check_stage_sequence(void)
         if (!fast_forward() || stopped() || dk_game.phase != PLAY ||
             dk_game.active.stage_index != stage || dk_game.screen != dk_boards[stage] ||
             dk_game.music != 7 + dk_game.screen) return 0;
+        if (i == 1 && !check_fire_descent()) return 0;
     }
     return 1;
 }

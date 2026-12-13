@@ -3,6 +3,7 @@
  */
 #include <assert.h>
 #include "../dkong_arcade.c"
+#include "../preview/timing.h"
 #include "../../../tests/support/z80_subset.h"
 
 static z80_t cpu;
@@ -2423,6 +2424,36 @@ static void test_rivet_fireballs(void)
     }
 }
 
+/* Let the original and the C game run the preview's foreground schedule.
+ * Start at the ordinary rivet spawn and leave the stick alone. No edits
+ * to the random byte, fireball records or ladder coordinates. */
+static void test_rivet_timing(void)
+{
+    unsigned clocks = 0u, entrances = 0u, arrivals = 0u;
+    start_rivets();
+    for (unsigned tick = 0; tick < 1800u; ++tick) {
+        uint8_t previous = dk_stage.fire_count;
+        frame(0u, 0u, 0u);
+        assert(dk_game.phase == 12u);
+        for (unsigned n = extra_idle_passes(&clocks); n; --n) {
+            execute(0x02bdu, 0x02c7u);
+            idle();
+        }
+        check_rivet_fixtures();
+        if (dk_stage.fire_count > previous) {
+            uint8_t y = dk_stage.fireball[previous].base_y;
+            assert(y >= 120u && y <= 240u && y % 40u == 0u);
+            entrances |= 1u << ((y - 120u) / 40u);
+        }
+        for (unsigned i = 0; i < 5u; ++i) {
+            const dk_fireball_t *fire = &dk_stage.fireball[i];
+            if (fire->active && fire->direction == DK_FIRE_DESCEND &&
+                fire->base_y + 8u == fire->ladder_end) arrivals |= 1u << i;
+        }
+    }
+    assert(entrances == 15u && arrivals != 0u);
+}
+
 static void test_rivet_clear(void)
 {
     static const uint8_t last_board[3] = {1u, 4u, 19u};
@@ -2747,6 +2778,7 @@ int main(int argc, char **argv)
     test_conveyor_enemies();
     test_springs();
     test_rivet_fireballs();
+    test_rivet_timing();
     test_rivet_clear();
     test_foreground();
     test_launch();
