@@ -756,8 +756,104 @@ int main(int argc, char **argv)
         im_step_frame(0u, 0u, 0x70u);
         assert(im_state.game_over == 1u && im_state.speech_req == 6u);
         for (f = 0; f < 135 && im_state.game_over == 1u; ++f) im_step_frame(0u, 0u, (uint8_t)(0x71u + f));
-        assert(im_state.game_over == 3u);
+        assert(im_state.game_over == 3u && im_state.charset_sel == 0u);
         printf("Scene 9 (Pocket computer UI + Win/Timeout endings): verified end-to-end!\n");
+    }
+
+    /* Scene 10: Security Terminal — Snooze Robots + Reset Lifts end-to-end */
+    {
+        uint8_t saved_r4_x, saved_r4_y, orig_lift_row, orig_lift_col;
+        uint16_t orig_lift_off;
+        uint8_t crt_color_before[1000];
+        int f;
+
+        im_reset(0x37u);
+        im_build_room(0x00u, 0u); /* Room 0 has robots AND lifting platforms */
+        im_room_curtain_finish();
+        im_state.jump_state = 0xffu;
+
+        /* Give 1 Snooze code and 1 Lift Init code */
+        im_pocket_screen[0x0126u] = 0x81u;
+        im_pocket_screen[0x0133u] = 0x81u;
+
+        /* Remember first lift's starting position and perturb it upward by 6 rows */
+        orig_lift_row = im_room_heap[im_state.lift_desc_off + 0u];
+        orig_lift_col = im_room_heap[im_state.lift_desc_off + 1u];
+        orig_lift_off = (uint16_t)orig_lift_row * 40u + orig_lift_col;
+        assert(im_screen[orig_lift_off] == 0x49u);
+        im_room_heap[im_state.lift_desc_off + 0u] = (uint8_t)(orig_lift_row - 6u);
+        im_room_heap[im_state.lift_desc_off + 3u] = 1u;
+        im_screen[orig_lift_off] = IM_BLANK_TILE;
+        im_screen[orig_lift_off + 1u] = IM_BLANK_TILE;
+        im_screen[orig_lift_off + 2u] = IM_BLANK_TILE;
+        im_color[orig_lift_off] = 0x00u;
+        im_color[orig_lift_off + 1u] = 0x00u;
+        im_color[orig_lift_off + 2u] = 0x00u;
+
+        /* Open Security Terminal CRT screen */
+        im_state.terminal_req = 1u;
+        im_step_frame(0u, 0u, 0x10u);
+        assert(im_state.term_ui_open == 1u && im_state.term_cursor == 2u);
+        memcpy(crt_color_before, im_color, sizeof(crt_color_before));
+
+        /* Move cursor Up -> Option 1 (TEMPORARILY DISABLE ROBOTS), press Fire */
+        im_step_frame(0u, 0u, 0x11u);
+        im_step_frame(IM_JOY_UP, 0u, 0x12u);
+        assert(im_state.term_cursor == 1u);
+        im_step_frame(0u, 0u, 0x13u);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x14u);
+        assert(im_pocket_screen[0x0126u] == 0x80u);
+        assert(im_state.jump_state == 0x40u);
+        assert(im_state.term_msg_timer == 45u);
+        /* Wait for PASSWORD ACCEPTED banner to clear */
+        for (f = 0; f < 46; ++f) im_step_frame(0u, 0u, (uint8_t)(0x15u + f));
+        assert(im_state.term_msg_timer == 0u);
+
+        /* Move cursor Up -> Option 0 (RESET LIFTING PLATFORMS), press Fire */
+        im_step_frame(IM_JOY_UP, 0u, 0x50u);
+        assert(im_state.term_cursor == 0u);
+        im_step_frame(0u, 0u, 0x51u);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x52u);
+        assert(im_pocket_screen[0x0133u] == 0x80u);
+        assert(im_state.term_msg_timer == 45u);
+        /* Live CRT color RAM must NOT be clobbered by Reset Lifts! */
+        assert(memcmp(im_color, crt_color_before, sizeof(crt_color_before)) == 0);
+        for (f = 0; f < 46; ++f) im_step_frame(0u, 0u, (uint8_t)(0x53u + f));
+
+        /* Move cursor Down twice -> Option 2 (LOG OFF), press Fire */
+        im_step_frame(IM_JOY_DOWN, 0u, 0x90u);
+        im_step_frame(0u, 0u, 0x91u);
+        im_step_frame(IM_JOY_DOWN, 0u, 0x92u);
+        assert(im_state.term_cursor == 2u);
+        im_step_frame(0u, 0u, 0x93u);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x94u);
+        assert(im_state.term_ui_open == 0u && im_state.terminal_req == 0u);
+
+        /* Verify Reset Lifts restored BOTH tiles AND authentic lift_color */
+        assert(im_room_heap[im_state.lift_desc_off + 0u] == orig_lift_row);
+        assert(im_room_heap[im_state.lift_desc_off + 3u] == 0u);
+        assert(im_screen[orig_lift_off] == 0x49u &&
+               im_screen[orig_lift_off + 1u] == 0x4au &&
+               im_screen[orig_lift_off + 2u] == 0x4bu);
+        assert(im_color[orig_lift_off] == im_state.lift_color &&
+               im_color[orig_lift_off + 1u] == im_state.lift_color &&
+               im_color[orig_lift_off + 2u] == im_state.lift_color);
+
+        /* Verify Snooze Robots freezes robots & makes robot collisions harmless for ~12.7s */
+        saved_r4_x = im_sprites.x_lo[4];
+        saved_r4_y = im_sprites.y[4];
+        for (f = 0; f < 120; ++f) {
+            im_step_frame(0u, 0x12u /* sprite 4 vs agent 1 overlap! */, (uint8_t)(0xa0u + f));
+            assert(im_state.timeout == 0u); /* Harmless while snoozed! */
+            assert(im_sprites.x_lo[4] == saved_r4_x && im_sprites.y[4] == saved_r4_y);
+            assert(im_state.robot_plasma == 0u);
+        }
+        /* Advance until snooze expires (jump_state reaches $FF) */
+        for (f = 0; f < 700 && im_state.jump_state != 0xffu; ++f) {
+            im_step_frame(0u, 0u, (uint8_t)f);
+        }
+        assert(im_state.jump_state == 0xffu);
+        printf("Scene 10 (Security Terminal Snooze Robots + Reset Lifts): verified end-to-end!\n");
     }
 
     /* 6. Verify ESS speech phrases 2, 3, 1, 7 synthesize to audible PCM */

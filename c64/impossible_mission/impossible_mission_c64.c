@@ -46,8 +46,8 @@ enum {
     IM_FURN_UNIQUE = 126u,
     IM_ROOM_HEAP_SIZE = 3764u,
     IM_ITEM_EMPTY = 0xffu,
-    IM_ITEM_SNOOZE = 0xfcu,
-    IM_ITEM_LIFT = 0xfdu,
+    IM_ITEM_LIFT = 0xfcu,
+    IM_ITEM_SNOOZE = 0xfdu,
     IM_BLANK_TILE = 0x53u,
     IM_DEATH_NONE = 0x00u,
     IM_DEATH_ENEMY = 0x01u,
@@ -2374,8 +2374,8 @@ static uint8_t im_pick_empty_furniture_idx(uint8_t raster)
     }
 }
 
-/* $B263..$B299: Hide 36 puzzle pieces (0..35), 9 Snooze codes ($FC), and
- * 9 Lift Reset codes ($FD) across the searchable furniture slots. Writes both
+/* $B263..$B299: Hide 36 puzzle pieces (0..35), 9 Lift Reset codes ($FC), and
+ * 9 Snooze codes ($FD) across the searchable furniture slots. Writes both
  * im_furniture[126] and the live room descriptor heap im_room_heap. */
 void im_hide_items(uint8_t raster)
 {
@@ -2394,11 +2394,11 @@ void im_hide_items(uint8_t raster)
     }
     for (i = 0u; i < 9u; ++i) {
         idx = im_pick_empty_furniture_idx(raster);
-        im_furniture[im_furn_slot_map[idx]] = IM_ITEM_SNOOZE;
-        im_room_heap[im_furn_item_offsets[idx]] = IM_ITEM_SNOOZE;
-        idx = im_pick_empty_furniture_idx(raster);
         im_furniture[im_furn_slot_map[idx]] = IM_ITEM_LIFT;
         im_room_heap[im_furn_item_offsets[idx]] = IM_ITEM_LIFT;
+        idx = im_pick_empty_furniture_idx(raster);
+        im_furniture[im_furn_slot_map[idx]] = IM_ITEM_SNOOZE;
+        im_room_heap[im_furn_item_offsets[idx]] = IM_ITEM_SNOOZE;
     }
 }
 
@@ -2492,9 +2492,11 @@ static void im_draw_lift_stack(uint8_t *dst_scr, uint16_t off, uint8_t count, ui
             sp[0] = im_lift_tiles[0];
             sp[1] = im_lift_tiles[1];
             sp[2] = im_lift_tiles[2];
-            cp[0] = c;
-            cp[1] = c;
-            cp[2] = c;
+            if (im_state.term_ui_open == 0u) {
+                cp[0] = c;
+                cp[1] = c;
+                cp[2] = c;
+            }
         }
         sp -= 240u;
         cp -= 240u;
@@ -4451,8 +4453,8 @@ static void im_simon_step(uint8_t joy_mask, uint8_t raster)
         if (im_state.simon_timer == 0u) {
             im_sprites.enabled &= 0xfeu;
             if (im_state.simon_match == im_state.simon_level) {
-                /* Round solved! Award alternating Snooze / Lift code ($A86C..$A880). */
-                uint16_t slot = ((im_state.simon_level & 1u) == 0u) ? 0x0126u : 0x0133u;
+                /* Round solved! Award alternating Lift / Snooze code ($A86C..$A880). */
+                uint16_t slot = ((im_state.simon_level & 1u) == 0u) ? 0x0133u : 0x0126u;
                 im_state.codes_found = (uint8_t)(im_state.codes_found + 1u);
                 if (im_pocket_screen[slot] < 0x89u) {
                     im_pocket_screen[slot] = (uint8_t)(im_pocket_screen[slot] + 1u);
@@ -5345,6 +5347,9 @@ static void im_terminal_close(void)
     im_state.search_idx = 0xffu;
     im_state.fire_held = 1u;
     im_state.fire_action = 0u;
+    /* Re-stamp active room lifts so Reset Lifts writes authentic lift_color ($A177). */
+    im_heap_p = im_room_heap + im_state.lift_desc_off;
+    im_draw_all_lifts(im_screen, 0u);
 }
 
 /* $9D09..$9F66: Open Security Terminal CRT screen, saving live room state. */
@@ -5982,7 +5987,7 @@ static void im_ending_draw_score(uint8_t won)
     uint8_t *cp = im_color + 421u;
     im_compute_score();
     im_state.in_room = 1u;
-    im_state.charset_sel = 1u;
+    im_state.charset_sel = 0u;
     im_state.bg_color = 0x00u;
     im_state.bg1_color = 0x0cu;
     im_state.bg2_color = 0x0fu;
