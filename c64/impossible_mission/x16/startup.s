@@ -63,12 +63,6 @@ x16_entry:
     txs
     stz ROM_BANK
 
-    ldx #$3F
-@clr_stat:
-    stz $0700,x
-    dex
-    bpl @clr_stat
-
     lda #1
     sta x16_status
     cli
@@ -132,6 +126,14 @@ x16_entry:
     jsr x16_video_present
     jsr x16_audio_init
 
+    ; Start counting after the KERNAL loads and video initialization.
+    ; Clear both the completed frame count and queued ticks under SEI.
+    ldx #(x16_pending_ticks - x16_frame_count)
+@clr_ticks:
+    stz x16_frame_count,x
+    dex
+    bpl @clr_ticks
+
     ; Install 60 Hz VERA VSYNC IRQ handler
     lda $0314
     sta old_irq
@@ -142,6 +144,7 @@ x16_entry:
     lda #>x16_irq
     sta $0315
     lda #$01
+    sta $9F27               ; Discard a stale VSYNC from startup
     sta $9F26               ; VERA IEN: VSYNC only
 
     lda #3
@@ -151,9 +154,7 @@ x16_entry:
 x16_loop:
     lda x16_pending_ticks
     beq x16_loop
-    sei
-    dec x16_pending_ticks
-    cli
+    dec x16_pending_ticks   ; Atomic consume, even if VSYNC arrived after LDA
 
     jsr read_input
     jsr compute_overlap
@@ -187,6 +188,8 @@ x16_irq:
     beq @not_vsync
     sta $9F27               ; Acknowledge VSYNC
     inc x16_pending_ticks
+    bne @not_vsync
+    dec x16_pending_ticks   ; Saturate at $FF instead of wrapping to empty
 @not_vsync:
     jmp (old_irq)
 

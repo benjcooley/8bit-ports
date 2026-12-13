@@ -442,6 +442,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
         host(args.cc, temp, "test_c64")
+        host(args.cc, temp, "test_hw")
         print(f"{args.cc} ROM-free self-test passed", flush=True)
         trace = temp / "im.trace" if args.native and args.image else None
         if args.image:

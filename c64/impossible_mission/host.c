@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void im_host_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t volume);
+static void im_host_gate(uint8_t ch, uint8_t on);
+#define EB_HW_VOICE_WRITE im_host_voice
+#define EB_HW_VOICE_GATE im_host_gate
 #include "impossible_mission_c64.c"
 #include "../shared/c64_vic.h"
 #include "../shared/c64_sid.h"
@@ -197,27 +201,22 @@ static void im_host_sync_vic(c64_vic_view_t *view)
     view->row_splits = host_splits;
 }
 
-/* Translate logical elevator motor state into shared C64 SID registers ($85B3). */
-static void im_host_sync_sid(void)
+/* Each SID voice occupies seven registers. The shape bits sit in the
+ * high nibble of control. A pitch or shape update preserves the gate. */
+static void im_host_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t volume)
 {
-    host_sid_regs[0x18] = 0x0fu;
-    if (im_state.elev_motor_on != 0u) {
-        uint8_t jitter = (uint8_t)(im_state.lfsr_a >> 2);
-        uint8_t lo = (uint8_t)((im_state.lfsr_a & 1u) ? 0x80u : 0x00u);
-        host_sid_regs[0x00] = lo;
-        host_sid_regs[0x01] = (uint8_t)(im_state.elev_pitch_a ^ jitter);
-        host_sid_regs[0x04] = 0x21u; /* Voice 1 sawtooth gate */
-        host_sid_regs[0x05] = 0x00u;
-        host_sid_regs[0x06] = 0x8fu;
-        host_sid_regs[0x07] = lo;
-        host_sid_regs[0x08] = (uint8_t)(im_state.elev_pitch_b ^ jitter);
-        host_sid_regs[0x0b] = 0x81u; /* Voice 2 noise gate */
-        host_sid_regs[0x0c] = 0x00u;
-        host_sid_regs[0x0d] = 0x8fu;
-    } else {
-        host_sid_regs[0x04] = 0x00u;
-        host_sid_regs[0x0b] = 0x00u;
-    }
+    uint8_t *voice = host_sid_regs + 7u * ch;
+    voice[0] = (uint8_t)step;
+    voice[1] = (uint8_t)(step >> 8);
+    voice[4] = (uint8_t)((wave << 4) | (voice[4] & 1u));
+    /* Sustain and release match the three levels used by x16/audio.s. */
+    if (volume != 0u) voice[6] = volume == 15u ? 0x8fu : volume == 10u ? 0x6fu : 0x4fu;
+}
+
+static void im_host_gate(uint8_t ch, uint8_t on)
+{
+    uint8_t *control = &host_sid_regs[7u * ch + 4u];
+    *control = (uint8_t)((*control & 0xfeu) | on);
 }
 
 static int write_ppm(const char *path, const uint8_t *rgba)
@@ -245,6 +244,7 @@ int main(int argc, char **argv)
     }
 
     c64_sid_init(&host_sid, 48000u);
+    host_sid_regs[0x18] = 0x0fu;
     im_reset(0x37u);
     /* Enable cab (sprite 0), minimap cursor (sprite 6), cable (sprite 7). */
     im_sprites.enabled |= 0xc1u;
@@ -304,7 +304,7 @@ int main(int argc, char **argv)
     }
     im_host_sync_vic(&view);
     c64_vic_render_rgba(&view, rgba);
-    im_host_sync_sid();
+    im_hw_stage_audio();
     c64_sid_render(&host_sid, host_sid_regs, pcm, 800);
     {
         /* Verify ESS phrase 0 ("Another visitor") synthesis via shared c64_ess.h */

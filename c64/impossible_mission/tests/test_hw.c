@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+static uint8_t hw_frame_enabled;
+#define EB_HW_DISPLAY_VBLANK(enabled) (hw_frame_enabled = (enabled))
 #include <cc8b_hw.h>
 
 enum { HW_PITCH = EB_HW_TILE_STRIDE(40u), HW_CELLS = 25u * HW_PITCH };
@@ -139,6 +141,78 @@ static void stop_speech(uint8_t lane)
     hw_speech_log[hw_speech_count++] = 0xffu;
 }
 
+/* Motor takes priority over plasma, and footsteps over a robot turn.
+ * Changing shape on a sounding voice must not retrigger its gate. */
+static void check_voice_changes(void)
+{
+    uint8_t ch;
+    hw_voice_count = hw_gate_log_len = hw_commit_count = 0u;
+    im_state.lfsr_a = 0x83u;
+    im_state.elev_pitch_a = 0x18u;
+    im_state.elev_pitch_b = 0x37u;
+    im_state.elev_motor_on = im_state.robot_plasma = 1u;
+    im_state.footstep_sfx = im_state.robot_turn_sfx = 1u;
+    im_hw_stage_audio();
+    assert(hw_voice_wave[0] == EB_WAVE_SAW && hw_voice_step[0] == 0x3880u);
+    assert(hw_voice_wave[1] == EB_WAVE_NOISE && hw_voice_step[1] == 0x1780u);
+    assert(hw_voice_wave[2] == EB_WAVE_NOISE && hw_voice_step[2] == 0x0a00u);
+    assert(hw_voice_vol[2] == 10u && hw_committed_gates == 3u);
+    for (ch = 0u; ch < 3u; ++ch)
+        assert(hw_gate_log_ch[ch] == ch && hw_gate_log_on[ch] == 1u);
+
+    im_state.elev_motor_on = im_state.footstep_sfx = 0u;
+    im_hw_stage_audio();
+    assert(hw_voice_wave[0] == EB_WAVE_NOISE && hw_voice_step[0] == 0x1800u);
+    assert(hw_voice_wave[1] == EB_WAVE_NONE && hw_voice_step[1] == 0u);
+    assert(hw_voice_wave[2] == EB_WAVE_TRIANGLE && hw_voice_step[2] == 0x0400u);
+    assert(hw_voice_vol[0] == 15u && hw_voice_vol[1] == 0u && hw_voice_vol[2] == 8u);
+    assert(hw_committed_gates == 4u && hw_gate_log_ch[3] == 1u && hw_gate_log_on[3] == 0u);
+    im_hw_stage_audio();
+    assert(hw_committed_gates == 4u);
+
+    im_state.robot_plasma = im_state.robot_turn_sfx = 0u;
+    im_hw_stage_audio();
+    assert(hw_commit_count == 4u && hw_committed_voices == 12u && hw_committed_gates == 6u);
+    assert(hw_gate_log_ch[4] == 0u && hw_gate_log_on[4] == 0u);
+    assert(hw_gate_log_ch[5] == 2u && hw_gate_log_on[5] == 0u);
+    for (ch = 0u; ch < 3u; ++ch)
+        assert(hw_voice_wave[ch] == EB_WAVE_NONE && hw_voice_step[ch] == 0u && hw_voice_vol[ch] == 0u);
+
+    /* Restart between frames while all three voices are active. */
+    im_state.elev_motor_on = im_state.footstep_sfx = 1u;
+    im_hw_stage_audio();
+    assert(hw_gate_log_len == 9u);
+    im_boot();
+    assert(hw_gate_log_len == 12u);
+    for (ch = 0u; ch < 3u; ++ch)
+        assert(hw_gate_log_ch[9u + ch] == ch && hw_gate_log_on[9u + ch] == 0u);
+    im_hw_stage_audio();
+    assert(hw_committed_gates == 12u);
+}
+
+/* A test terminal spans cells 254..257, across the low-byte carry. The
+ * search probe uses the packed row width even on a padded output map. */
+static void check_furniture_offsets(void)
+{
+    static const uint8_t terminal[] = { 254u, 0u, 1u, 1u, 0xffu, 0u, 0xffu };
+    uint16_t i;
+    for (i = 0u; i < sizeof(terminal); ++i) im_room_furn[i] = terminal[i];
+    im_state.room_furn_len = 6u;
+    im_state.search_idx = 0xffu;
+    im_state.agent_pose = 14u;
+    im_state.elev_dir = 0x80u;
+    /* In the standing pose the probe is 11 pixels right and 25 down. */
+    im_sprites.y[1] = 50u + 6u * 8u - 25u;
+    for (i = 253u; i <= 258u; ++i) {
+        uint8_t expected = (uint8_t)(i >= 254u && i <= 257u);
+        im_screen[i] = 0u;
+        im_state.terminal_req = 0u;
+        im_spr_set_x(1u, (uint16_t)(24u + (i % IM_SCREEN_COLS) * 8u - 11u));
+        assert(im_search_step(IM_JOY_UP) == expected);
+        assert(im_state.terminal_req == expected);
+    }
+}
+
 int main(void)
 {
     uint16_t i;
@@ -147,6 +221,7 @@ int main(void)
     /* 1. Verify im_tile_solid bounds across row 25 (Y = 250..255) & edge X. */
     im_input.raster = 0x37u;
     im_boot();
+    assert(hw_frame_enabled == 1u);
     assert(hw_speech_count == 1u && hw_speech_log[0] == 0xffu);
     for (y = 248u; ; ++y) {
         for (i = 0u; i <= 360u; i = (uint16_t)(i + 8u)) {
@@ -211,8 +286,8 @@ int main(void)
     im_hw_frame(); /* odd */
     im_hw_frame(); /* even: starts elevator motor */
     assert(im_state.elev_motor_on == 1u);
-    assert(hw_voice_wave[0] == 0x21u && hw_voice_vol[0] == 15u);
-    assert(hw_voice_wave[1] == 0x81u && hw_voice_vol[1] == 15u);
+    assert(hw_voice_wave[0] == EB_WAVE_SAW && hw_voice_vol[0] == 15u);
+    assert(hw_voice_wave[1] == EB_WAVE_NOISE && hw_voice_vol[1] == 15u);
     assert(hw_gate_log_len == 2u);
     assert(hw_gate_log_ch[0] == 0u && hw_gate_log_on[0] == 1u);
     assert(hw_gate_log_ch[1] == 1u && hw_gate_log_on[1] == 1u);
@@ -238,6 +313,7 @@ int main(void)
     im_sprites.color[3] = 0x0au;
     im_sprites.color[4] = 0x07u;
     im_sprites.color[5] = 0x00u;
+    im_sprites.image[4] = 0xc0u;
     im_hw_stage_sprites();
 
     assert(hw_spr_x[0] == 255u && hw_spr_pal[0] == 0x0eu);
@@ -253,6 +329,7 @@ int main(void)
     assert(hw_spr_flags[3] == (EB_SPRITE_VISIBLE | EB_SPRITE_DOUBLE_X | EB_SPRITE_DOUBLE_Y));
 
     assert(hw_spr_x[4] == 40u && hw_spr_pal[4] == 0x07u);
+    assert(hw_spr_img[4] == 0xc0u);
     assert(hw_spr_flags[4] == (EB_SPRITE_VISIBLE | EB_SPRITE_MULTICOLOR));
 
     assert(hw_spr_x[5] == 0u && hw_spr_pal[5] == 0x00u);
@@ -308,6 +385,8 @@ int main(void)
     im_hw_stage_screen();
     assert(hw_tile_writes == IM_SCREEN_BYTES && hw_color_writes == IM_SCREEN_BYTES);
 
+    check_voice_changes();
+    check_furniture_offsets();
     puts("Impossible Mission <cc8b_hw.h> review checks passed (bounds, dirty staging, X=255/256, flags, overlap, gates, speech)");
     return 0;
 }

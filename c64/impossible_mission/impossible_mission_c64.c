@@ -1,13 +1,13 @@
 /*
  * Impossible Mission (Epyx / Dennis Caswell, 1984), Commodore 64.
  * Portable cc8b C99 translation of the core RNG, 6-hour BCD game clock,
- * raster IRQ scheduler, procedural 32-room underground complex generator,
+ * frame scheduler, procedural 32-room underground complex generator,
  * 9-card punchcard & 36-piece puzzle generator, furniture item distributor,
  * puzzle piece flip primitives, and elevator/pocket-computer screen routines.
  *
  * Addresses in comments refer to the unpacked C64 image ($0800..$FBFF, cold
- * entry $38D2). Hardware I/O (VIC-II, SID, CIA, ESS speech) is kept out of the
- * core so the same C source compiles cleanly with GCC, Clang, and cc8b for
+ * entry $38D2). Platform adapters own display, sound, speech and input.
+ * The same source compiles with GCC, Clang and cc8b for
  * 6502 (Commander X16 / C64) and Z80.
  */
 #include <stdint.h>
@@ -15,8 +15,8 @@
 #include <cc8b_hw_audio.h>
 #include <eightbit_contracts.h>
 
-/* The original C64 planes and all offsets saved by gameplay are packed.
- * Only physical display operations use the target's tile map pitch. */
+/* Simulation uses packed 40-column planes. Only the adapter writes use
+ * the target's tile map pitch. */
 #define TILE_STRIDE EB_HW_TILE_STRIDE(40u)
 
 enum {
@@ -26,11 +26,6 @@ enum {
     IM_SCREEN_BYTES = IM_SCREEN_ROWS * IM_SCREEN_STRIDE,
     IM_SPEECH_LANE = 0u,
     IM_SPRITE_COUNT = 8u,
-    IM_SPR_ENABLED = 0x01u,
-    IM_SPR_MULTICOLOR = 0x02u,
-    IM_SPR_EXPAND_X = 0x04u,
-    IM_SPR_EXPAND_Y = 0x08u,
-    IM_SPR_FLIP_X = 0x10u,
     IM_JOY_UP = 0x01u,
     IM_JOY_DOWN = 0x02u,
     IM_JOY_LEFT = 0x04u,
@@ -69,19 +64,20 @@ enum {
     IM_COMBINE_ALREADY_SOLVED = 0x04u
 };
 
-/* Logical sprite bank (Structure-of-Arrays for compact 6502 LDA/STA abs,X;
- * platform adapters map these fields to VIC-II, VERA, or SDL). */
+/* Game objects share eight slots. One array per field keeps indexed
+ * loads small. Each mask uses bit i for slot i. Adapters map the game's
+ * image and palette IDs to their own graphics storage. */
 typedef struct {
-    uint8_t x_lo[IM_SPRITE_COUNT];  /* Sprite X low byte ($D000,$D002..$D00E) */
-    uint8_t y[IM_SPRITE_COUNT];     /* Sprite Y byte ($D001,$D003..$D00F) */
-    uint8_t image[IM_SPRITE_COUNT]; /* Sprite image pointer ($43F8..$43FF) */
-    uint8_t color[IM_SPRITE_COUNT]; /* Sprite primary color ($D027..$D02E) */
-    uint8_t x_msb;                  /* Sprite X bit 8 mask ($D010) */
-    uint8_t enabled;                /* Sprite enable mask ($D015) */
-    uint8_t multicolor;             /* Sprite multicolor mask ($D01C) */
-    uint8_t expand_x;               /* Sprite double-width mask ($D01D) */
-    uint8_t expand_y;               /* Sprite double-height mask ($D017) */
-    uint8_t flip_x;                 /* Logical horizontal mirror mask */
+    uint8_t x_lo[IM_SPRITE_COUNT];
+    uint8_t y[IM_SPRITE_COUNT];
+    uint8_t image[IM_SPRITE_COUNT];
+    uint8_t color[IM_SPRITE_COUNT];
+    uint8_t x_msb;      /* Ninth X bit for each slot */
+    uint8_t enabled;
+    uint8_t multicolor;
+    uint8_t expand_x;
+    uint8_t expand_y;
+    uint8_t flip_x;
 } im_sprites_t;
 
 static const uint8_t im_bit_mask[8] = {
@@ -141,17 +137,17 @@ typedef struct {
     uint8_t pocket_req;     /* Nonzero when Fire in cab requests pocket computer */
     uint8_t sfx_stop_count; /* Incremented when sfx_timer expires */
     uint8_t room_ai_ticks;  /* Incremented on each in-room tick */
-    uint8_t bg_color;       /* $8D: active playfield background color ($D021) */
-    uint8_t spr_mc2_color;  /* $D026: sprite multicolor 2 */
-    uint8_t robot_color_a;    /* $4B: room robot sprite color */
-    uint8_t robot_color_b;   /* $4C: room descriptor flag */
-    uint8_t room_spr_en;    /* $8E: room sprite enable mask ($D015) */
+    uint8_t bg_color;       /* $8D: active playfield background color */
+    uint8_t spr_mc2_color;  /* Second shared sprite accent */
+    uint8_t robot_color_a;  /* $4B: room robot sprite color */
+    uint8_t robot_color_b;  /* $4C: alternate robot pulse color */
+    uint8_t room_spr_en;    /* $8E: visible slots on room entry */
     uint8_t lift_color;     /* $84: lift platform tile color ($0F or $09) */
     uint8_t orb_type;       /* $6E: active room orb type/speed */
     uint8_t entry_side;     /* $7F: 0=left door entry, 1=right door entry */
     uint8_t exit_side;      /* $80: 0=left exit, 1=right exit */
     uint8_t room_furn_len;  /* $86: byte length of active room furniture table */
-    uint8_t charset_sel;    /* 0=elevator ($4800), 1=room ($5000), 2=pocket ($5800) */
+    uint8_t charset_sel;    /* Tile set for the playfield, 0=elevator, 1=room */
     uint8_t pocket_mode;    /* 0=minimap, 1=puzzle pieces */
     uint16_t lift_desc_off; /* $81/$82: lift descriptors offset in im_room_heap */
     uint16_t furn_desc_off; /* $87/$88: furniture descriptors offset in im_room_heap */
@@ -186,8 +182,8 @@ typedef struct {
 
 typedef struct {
     uint8_t joy_mask;     /* Active-high IM_JOY_* bits from platform input */
-    uint8_t overlap_mask; /* Sprite-sprite overlap bits (VIC-II $D01E) */
-    uint8_t raster;       /* Entropy byte (e.g. raster line / frame counter) */
+    uint8_t overlap_mask; /* One bit per slot that overlapped another slot */
+    uint8_t raster;       /* Entropy byte supplied by the adapter */
     uint8_t term_opt;     /* Pending terminal menu selection (0..2, $FF=none) */
 } im_input_t;
 
@@ -224,16 +220,16 @@ static inline void im_spr_set_x(uint8_t idx, uint16_t x)
 }
 
 /* Bulk game RAM (kept outside hot state). */
-static CC8B_BSS uint8_t im_screen[IM_SCREEN_BYTES];    /* 40x25 logical tile grid ($4000..$43E7) */
-static CC8B_BSS uint8_t im_color[IM_SCREEN_BYTES];     /* 40x25 logical color grid ($D800..$DBE7) */
+static CC8B_BSS uint8_t im_screen[IM_SCREEN_BYTES];    /* Packed tile IDs */
+static CC8B_BSS uint8_t im_color[IM_SCREEN_BYTES];     /* Matching palette IDs */
 static CC8B_BSS uint8_t im_room_screen[IM_SCREEN_BYTES]; /* Offscreen tile buffer ($C100..$C4E7) */
 /* Per-robot bytecode VM state ($55..$6C, Structure-of-Arrays for compact 6502 LDA/STA abs,X). */
 typedef struct {
     uint8_t pc[4];       /* Program counter in im_robot_vm */
     uint8_t flags[4];    /* Bit 7: blocked at edge; bits 1..0: patrol speed */
     uint8_t opcode[4];   /* Active VM opcode/timer ($FF fetches next) */
-    uint8_t tile_lo[4];  /* Screen tile address low byte */
-    uint8_t tile_hi[4];  /* Screen tile address high byte ($40..$43) */
+    uint8_t tile_lo[4];  /* Low byte of the cell offset in im_screen */
+    uint8_t tile_hi[4];  /* High byte of the cell offset (0..3) */
     uint8_t sub_x[4];    /* Sub-tile horizontal pixel phase (0..7) */
 } im_robots_t;
 
@@ -335,11 +331,11 @@ static const uint8_t im_furn_slot_map[128] = {
     0x76u, 0x77u, 0x78u, 0x79u, 0x7au, 0x7bu, 0x7cu, 0x7du,
 };
 
-/* $9708..$970D: default sprite pointers ($43F9..$43FB) and colors ($D028..$D02A). */
-static const uint8_t im_spr_ptrs[3] = { 0x9eu, 0x9cu, 0x9du };
-static const uint8_t im_spr_cols[3] = { 0x01u, 0x0bu, 0x0bu };
+/* $9708..$970D: default images and colors for the agent's three slots. */
+static const uint8_t im_agent_images[3] = { 0x9eu, 0x9cu, 0x9du };
+static const uint8_t im_agent_colors[3] = { 0x01u, 0x0bu, 0x0bu };
 
-/* $7A55..$7A60: Color RAM offsets (relative to $D800) for the 6 preview slots. */
+/* $7A55..$7A60: color grid offsets for the six preview slots. */
 static const uint16_t im_slot_color_off[6] = {
     0x0287u, 0x028fu, 0x0296u, 0x02ffu, 0x0307u, 0x030eu
 };
@@ -366,7 +362,7 @@ static const uint8_t im_shaft_tiles[90] = {
     0x28u, 0x28u, 0x28u, 0x28u, 0x28u, 0x28u,
 };
 
-/* $0D5A..$0DB3: 15x6 central elevator shaft color RAM bytes. */
+/* $0D5A..$0DB3: 15x6 central elevator shaft colors. */
 static const uint8_t im_shaft_colors[90] = {
     0x08u, 0x08u, 0x00u, 0x00u, 0x08u, 0x08u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
@@ -461,7 +457,7 @@ static const uint8_t im_pocket_screen_init[400] = {
     0x38u, 0x39u, 0x3bu, 0xfeu,
 };
 
-/* $34A3..$3632: Initial 10x40 pocket-computer color RAM template. */
+/* $34A3..$3632: Initial 10x40 pocket-computer color grid. */
 static const uint8_t im_pocket_color_init[400] = {
     0x03u, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu,
     0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu, 0x0bu,
@@ -1136,7 +1132,7 @@ static const uint8_t im_orb_vm[250] = {
     0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x03u, 0x24u
 };
 
-/* $82D6..$82E6: 16-bit LFSR PRNG mixed with the VIC raster line ($D012). */
+/* $82D6..$82E6: mix a 16-bit LFSR with the adapter's timing sample. */
 uint8_t im_prng(uint8_t raster)
 {
     uint8_t lo = im_state.rng_lo;
@@ -1148,8 +1144,7 @@ uint8_t im_prng(uint8_t raster)
     return (uint8_t)(im_state.rng_lo ^ raster);
 }
 
-/* $84EA..$8515: Dual IRQ LFSRs ($E1 and $E3). Copy-protection check on $D024
- * is omitted so the portable core never jams on non-C64 hardware. */
+/* $84EA..$8515: advance both frame LFSRs ($E1 and $E3). */
 void im_lfsr_tick(void)
 {
     uint8_t e1 = im_state.lfsr_a;
@@ -1261,7 +1256,7 @@ static void im_copy_buf1000(uint8_t *dst, const uint8_t *src)
     }
 }
 
-/* $84C2/$84C4: Fill screen RAM ($4000..$43FF) with tile ch ($53 for clear). */
+/* $84C2/$84C4: Fill the tile grid with ch ($53 for clear). */
 void im_fill_screen(uint8_t ch)
 {
     im_fill_buf1000(im_screen, ch);
@@ -1272,13 +1267,13 @@ void im_clear_screen(void)
     im_fill_buf1000(im_screen, IM_BLANK_TILE);
 }
 
-/* $84D6: Fill color RAM ($D800..$DBFF) with $09 (brown/multicolor bit). */
+/* $84D6: Fill the color grid with the default palette ID. */
 void im_clear_color(void)
 {
     im_fill_buf1000(im_color, 0x09u);
 }
 
-/* $7218..$7235: Clear the 8x22 pocket-computer display area at $4286. */
+/* $7218..$7235: Clear the 8x22 pocket-computer window at row 16, column 6. */
 void im_clear_pocket_window(void)
 {
     uint16_t row_off = 0x0286u;
@@ -1298,8 +1293,8 @@ void im_sprite_defaults(void)
 {
     uint8_t i;
     for (i = 0u; i < 3u; ++i) {
-        im_sprites.image[i + 1u] = im_spr_ptrs[i];
-        im_sprites.color[i + 1u] = im_spr_cols[i];
+        im_sprites.image[i + 1u] = im_agent_images[i];
+        im_sprites.color[i + 1u] = im_agent_colors[i];
     }
 }
 
@@ -1330,7 +1325,7 @@ void im_reset_pocket_digits(void)
     im_pocket_screen[0x0133u] = 0x80u; /* $3439 + $0D -> '0' */
 }
 
-/* $72E5..$731B: Copy the 10x40 pocket computer UI into rows 15..24 ($4258/$DA58). */
+/* $72E5..$731B: Copy the pocket computer UI into rows 15..24. */
 void im_draw_pocket_chrome(void)
 {
     uint16_t i;
@@ -1342,7 +1337,7 @@ void im_draw_pocket_chrome(void)
     im_state.memory_slot = 0xffu;
 }
 
-/* $7857..$786C: Draw the 8-tile shaft top cap at row 0 cols 16..23 ($4010). */
+/* $7857..$786C: Draw the 8-tile shaft top cap at row 0 cols 16..23. */
 void im_draw_top_cap(void)
 {
     uint8_t i;
@@ -1465,7 +1460,7 @@ void im_scroll_shaft_up(void)
     }
 }
 
-/* $74C0..$75A4: Scroll left and right shaft sides of Screen RAM down by one row. */
+/* $74C0..$75A4: Move the tiles on both sides of the shaft down by one row. */
 void im_scroll_shaft_down_screen(void)
 {
     uint8_t row;
@@ -1486,7 +1481,7 @@ void im_scroll_shaft_down_screen(void)
     }
 }
 
-/* $7612: Paint 17 Color RAM cells on row (1..14) for side (0=right, 1=left). */
+/* $7612: Paint 17 cells on row (1..14) for side (0=right, 1=left). */
 static void im_paint_shaft_row17(uint8_t side, uint8_t row_idx, uint8_t color)
 {
     uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(row_idx + 1u), IM_SCREEN_STRIDE);
@@ -1498,7 +1493,7 @@ static void im_paint_shaft_row17(uint8_t side, uint8_t row_idx, uint8_t color)
     }
 }
 
-/* $75A5..$7611: Update Color RAM rows incrementally when scrolling shaft down. */
+/* $75A5..$7611: Update the colors incrementally when scrolling the shaft down. */
 void im_scroll_shaft_down_color(void)
 {
     uint8_t side_iter;
@@ -1606,7 +1601,7 @@ static void im_draw_shaft_side(uint8_t *scr, uint8_t *col_ram, uint8_t side,
     }
 }
 
-/* $7631..$7748: Draw newly exposed bottom row 14 ($4230/$DA30) on both sides. */
+/* $7631..$7748: Draw newly exposed bottom row 14 on both sides. */
 void im_draw_shaft_bottom_row(uint8_t raster)
 {
     uint8_t side_iter;
@@ -1646,7 +1641,7 @@ void im_draw_shaft_bottom_row(uint8_t raster)
     }
 }
 
-/* $7749..$784F: Draw newly exposed top row 0 ($4000/$D800) on both sides. */
+/* $7749..$784F: Draw newly exposed top row 0 on both sides. */
 void im_draw_shaft_top_row(uint8_t raster)
 {
     uint8_t side_iter;
@@ -1760,7 +1755,7 @@ void im_draw_intro_backdrop(uint8_t raster)
     }
 }
 
-/* $7A34/$7A37..$7A54: Set preview color and paint 3x6 cells in Color RAM. */
+/* $7A34/$7A37..$7A54: Set preview color and paint the slot's 3x6 cells. */
 void im_paint_piece_slot(uint8_t slot, uint8_t color)
 {
     uint16_t off;
@@ -2484,7 +2479,7 @@ static void im_load_room_robots_and_orb(uint8_t enable_orb)
         im_robots.flags[r_cnt] = 0x01u;
         im_robots.opcode[r_cnt] = 0xffu;
         im_robots.tile_lo[r_cnt] = (uint8_t)roff;
-        im_robots.tile_hi[r_cnt] = (uint8_t)(0x40u + (roff >> 8));
+        im_robots.tile_hi[r_cnt] = (uint8_t)(roff >> 8);
         im_robots.sub_x[r_cnt] = 0x03u;
         im_sprites.y[spr] = (uint8_t)((uint8_t)(rrow << 3) + 0x1fu);
         im_sprites.x_lo[spr] = (uint8_t)rx;
@@ -2582,7 +2577,7 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
     }
     im_state.in_room = (uint8_t)(im_state.in_room + 2u);
     im_fill_buf1000(im_room_screen, IM_BLANK_TILE);
-    im_state.charset_sel = 1u; /* $5000 room charset */
+    im_state.charset_sel = 1u; /* Room tile set */
 
     im_heap_p = im_room_heap + im_room_ptrs[room_id & 0x1fu];
     im_state.bg_color = im_heap_next();
@@ -2669,7 +2664,8 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
     im_draw_all_lifts(im_room_screen, 0u);
     im_state.furn_desc_off = (uint16_t)(im_heap_p - im_room_heap);
 
-    /* Furniture stamps & searchable table ($4F55) */
+    /* Search records store two inclusive offsets in the packed tile grid,
+     * followed by the search duration and item ID. */
     furn_len = 0u;
     while ((*im_heap_p & 0x80u) == 0u) {
         uint8_t frow = im_heap_next();
@@ -2681,11 +2677,10 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
         bot_off = im_stamp_furniture(im_room_screen, frow, fcol, fid,
                                      (uint8_t)(fitem == 0xf0u), 1u);
         if (fid != 0x18u && fid != 0x19u) {
-            uint16_t bl = (uint16_t)(0x4000u + bot_off);
-            uint16_t br = (uint16_t)(bl + im_furn_w[fid]);
+            uint16_t br = (uint16_t)(bot_off + im_furn_w[fid]);
             uint8_t *fp = im_room_furn + furn_len;
-            fp[0] = (uint8_t)bl;
-            fp[1] = (uint8_t)(bl >> 8);
+            fp[0] = (uint8_t)bot_off;
+            fp[1] = (uint8_t)(bot_off >> 8);
             fp[2] = (uint8_t)br;
             fp[3] = (uint8_t)(br >> 8);
             fp[4] = im_furn_stime[fid];
@@ -2759,7 +2754,7 @@ void im_room_curtain_finish(void)
 }
 
 /* $B68F..$B74B: Draw the pocket-computer mini-map into rows 16..23 cols 7..27
- * ($4287) and position sprite 6 as the "you are here" indicator. */
+ * and position sprite 6 as the "you are here" indicator. */
 void im_draw_minimap(void)
 {
     uint8_t *sp = im_screen + 0x0287u;
@@ -3060,9 +3055,8 @@ uint16_t im_agent_right(void)
 }
 
 /* $94FA..$95D9: In-room sprite/orb/robot collision logic.
- * overlap_mask has bit i set when sprite i overlapped another sprite (matching
- * VIC-II $D01E). Disambiguates orb-vs-agent from orb-vs-robot via Manhattan
- * distance to sprites 4..7. */
+ * Each bit identifies a sprite that overlapped another sprite. Compare
+ * Manhattan distances to distinguish agent hits from robot hits. */
 void im_check_room_collision(uint8_t overlap_mask)
 {
     uint8_t mask = overlap_mask;
@@ -3164,7 +3158,7 @@ void im_check_room_collision(uint8_t overlap_mask)
 }
 
 /* $8D05..$8D5C: Somersault jump sprite Y/X deltas (poses $10..$1B) and
- * 28-pose agent sprite image pointer table ($8D41). */
+ * 28-pose agent image IDs ($8D41). */
 static const uint8_t im_jump_dy1[12] = {
     0x00u, 0x0cu, 0xfeu, 0x01u, 0x00u, 0x00u, 0x01u, 0x00u,
     0xffu, 0xf8u, 0xfdu, 0x00u
@@ -3197,11 +3191,9 @@ static const uint8_t im_pose_spr_img[28] = {
  * Also outputs the tile byte and 40x25 screen offset when in bounds.
  *
  * Boundary note for Y = 250..255 (row 25): falling agents can reach Y up to
- * $FF before death triggers at $86A7 (bottom >= $F8). In the original C64 RAM
- * layout, row 25 reads $43E8..$440F ($53 screen padding, sprite pointers
- * $10..$35/$80..$C6, and sprite $10 bitmap bytes), none of which fall in the
- * solid tile range $45..$51. Clamping row >= 25 to non-solid (0) preserves
- * exact gameplay behavior across all 32 rooms without reading past im_screen. */
+ * $FF before death triggers at $86A7 (bottom >= $F8). In all 32 rooms the
+ * original reads values outside the solid range ($45..$51) beyond the
+ * last row. Treat it as open space without reading past im_screen. */
 uint8_t im_tile_solid(uint16_t x9, uint8_t y, uint8_t *out_tile, uint16_t *out_off)
 {
     uint8_t row;
@@ -3900,7 +3892,6 @@ uint8_t im_search_step(uint8_t joy_mask)
         uint16_t fx = (uint16_t)((uint16_t)((uint8_t)(im_agent_left() >> 1) + 3u) << 1);
         uint8_t tile = IM_BLANK_TILE;
         uint16_t off = 0u;
-        uint16_t addr;
         uint8_t fi = 0u;
         uint8_t heap_i = 0u;
 
@@ -3908,12 +3899,11 @@ uint8_t im_search_step(uint8_t joy_mask)
         if (tile == IM_BLANK_TILE) {
             return 0u;
         }
-        addr = (uint16_t)(0x4000u + off);
         fp = im_room_furn;
         while (fp[0] != 0xffu) {
             uint16_t bl = (uint16_t)(fp[0] | ((uint16_t)fp[1] << 8));
             uint16_t br = (uint16_t)(fp[2] | ((uint16_t)fp[3] << 8));
-            if (addr >= bl && addr <= br) {
+            if (off >= bl && off <= br) {
                 if (fp[4] == 0xffu) {
                     im_state.terminal_req = 1u;
                     return 1u;
@@ -4215,7 +4205,7 @@ void im_robot_ai_tick(uint8_t raster)
                 }
 
                 if (skip_move == 0u) {
-                    uint16_t tile_off = (uint16_t)(((uint16_t)(r_thi - 0x40u) << 8) | r_tlo);
+                    uint16_t tile_off = (uint16_t)(((uint16_t)r_thi << 8) | r_tlo);
                     uint16_t next_off = go_left ? (uint16_t)(tile_off - 1u) : (uint16_t)(tile_off + 1u);
                     uint8_t ahead = (next_off < IM_SCREEN_BYTES) ? im_screen[next_off] : 0u;
                     r_flags &= 0x7fu;
@@ -4226,7 +4216,7 @@ void im_robot_ai_tick(uint8_t raster)
                         if (r_sub < step_px) {
                             --tile_off;
                             r_tlo = (uint8_t)tile_off;
-                            r_thi = (uint8_t)(0x40u + (tile_off >> 8));
+                            r_thi = (uint8_t)(tile_off >> 8);
                             r_sub = (uint8_t)(r_sub - step_px + 8u);
                         } else {
                             r_sub = (uint8_t)(r_sub - step_px);
@@ -4242,7 +4232,7 @@ void im_robot_ai_tick(uint8_t raster)
                             r_sub = (uint8_t)(r_sub - 8u);
                             ++tile_off;
                             r_tlo = (uint8_t)tile_off;
-                            r_thi = (uint8_t)(0x40u + (tile_off >> 8));
+                            r_thi = (uint8_t)(tile_off >> 8);
                         }
                         nx = (uint8_t)(r_xlo + step_px);
                         if (nx < r_xlo) {
@@ -4764,14 +4754,23 @@ static inline uint8_t im_hw_default_actions(uint8_t player)
 #define EB_HW_VOICE_WRITE(ch, wave, step, vol) \
     ((void)(ch), (void)(wave), (void)(step), (void)(vol))
 #endif
-#ifndef EB_HW_VOICE_GATE
-#define EB_HW_VOICE_GATE(ch, on) ((void)(ch), (void)(on))
+#ifdef EB_HW_VOICE_GATE
+static CC8B_BSS uint8_t im_hw_gate_state[3];
+
+static void im_hw_emit_gate(uint8_t ch, uint8_t on)
+{
+    if (im_hw_gate_state[ch] != on) {
+        im_hw_gate_state[ch] = on;
+        EB_HW_VOICE_GATE(ch, on);
+    }
+}
+#else
+#define im_hw_emit_gate(ch, on) ((void)(ch), (void)(on))
 #endif
 
 static CC8B_BSS uint8_t im_hw_screen_synced;
 static CC8B_BSS uint8_t im_hw_tile_shadow[IM_SCREEN_BYTES];
 static CC8B_BSS uint8_t im_hw_color_shadow[IM_SCREEN_BYTES];
-static CC8B_BSS uint8_t im_hw_gate_state[3];
 
 static inline uint8_t im_hw_read_actions(void)
 {
@@ -4841,14 +4840,8 @@ void im_hw_stage_sprites(void)
     }
 }
 
-static void im_hw_emit_gate(uint8_t ch, uint8_t on)
-{
-    if (im_hw_gate_state[ch] != on) {
-        im_hw_gate_state[ch] = on;
-        EB_HW_VOICE_GATE(ch, on);
-    }
-}
-
+/* Publish the three shapes and pitches before changing any gates. Switching
+ * an active voice to a new shape keeps its gate open. */
 void im_hw_stage_audio(void)
 {
     uint8_t g0 = 0u;
@@ -4861,24 +4854,24 @@ void im_hw_stage_audio(void)
         uint16_t fb = (uint16_t)(((uint16_t)(im_state.elev_pitch_b ^ jitter) << 8) | lo);
         g0 = 1u;
         g1 = 1u;
-        EB_HW_VOICE_WRITE(0u, 0x21u, fa, 15u);
-        EB_HW_VOICE_WRITE(1u, 0x81u, fb, 15u);
+        EB_HW_VOICE_WRITE(0u, EB_WAVE_SAW, fa, 15u);
+        EB_HW_VOICE_WRITE(1u, EB_WAVE_NOISE, fb, 15u);
     } else if (im_state.robot_plasma != 0u) {
         g0 = 1u;
-        EB_HW_VOICE_WRITE(0u, 0x81u, 0x1800u, 15u);
-        EB_HW_VOICE_WRITE(1u, 0x00u, 0u, 0u);
+        EB_HW_VOICE_WRITE(0u, EB_WAVE_NOISE, 0x1800u, 15u);
+        EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
     } else {
-        EB_HW_VOICE_WRITE(0u, 0x00u, 0u, 0u);
-        EB_HW_VOICE_WRITE(1u, 0x00u, 0u, 0u);
+        EB_HW_VOICE_WRITE(0u, EB_WAVE_NONE, 0u, 0u);
+        EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
     }
     if (im_state.footstep_sfx != 0u) {
         g2 = 1u;
-        EB_HW_VOICE_WRITE(2u, 0x81u, 0x0a00u, 10u);
+        EB_HW_VOICE_WRITE(2u, EB_WAVE_NOISE, 0x0a00u, 10u);
     } else if (im_state.robot_turn_sfx != 0u) {
         g2 = 1u;
-        EB_HW_VOICE_WRITE(2u, 0x11u, 0x0400u, 8u);
+        EB_HW_VOICE_WRITE(2u, EB_WAVE_TRIANGLE, 0x0400u, 8u);
     } else {
-        EB_HW_VOICE_WRITE(2u, 0x00u, 0u, 0u);
+        EB_HW_VOICE_WRITE(2u, EB_WAVE_NONE, 0u, 0u);
     }
     im_hw_emit_gate(0u, g0);
     im_hw_emit_gate(1u, g1);
@@ -4916,9 +4909,10 @@ void im_reset(uint8_t raster)
         *sp++ = 0u;
     }
     im_hw_screen_synced = 0u;
-    im_hw_gate_state[0] = 0u;
-    im_hw_gate_state[1] = 0u;
-    im_hw_gate_state[2] = 0u;
+    /* Release each voice that was sounding before a warm restart. */
+    im_hw_emit_gate(0u, 0u);
+    im_hw_emit_gate(1u, 0u);
+    im_hw_emit_gate(2u, 0u);
     EB_HW_AUDIO_STOP(IM_SPEECH_LANE);
     im_state.corr_row[0] = 0xffu;
     im_state.corr_row[1] = 0xffu;
@@ -4981,6 +4975,8 @@ void im_boot(void)
 {
     im_input.term_opt = 0xffu;
     im_reset(im_input.raster);
+    /* The adapter delivers one logical tick per source frame. */
+    EB_HW_DISPLAY_VBLANK(1u);
 }
 
 void im_frame(void)

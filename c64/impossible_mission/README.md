@@ -33,8 +33,28 @@ packed cells. `im_hw_stage_screen` selects a constant output stride with
 `-DCC8B_VIDEO_X16` the tile and color writers receive 64-cell rows and
 leave all 24 padding cells untouched. The separate assembly adapter also
 uses the packed source planes and advances its VERA destination by 128 bytes.
+Robot positions and furniture search ranges use zero-based cell offsets
+in the packed grid. The differential tests add the original screen base
+only when comparing those offsets with the source program's pointers.
+The elevator scrolls its two side strips in the grid so the center shaft
+and pocket computer stay fixed.
+
+The C64 raster interrupt sequences the display. Outside rooms, line
+`$AA` selects the pocket computer graphics for row 15. Line `$F8` restores
+the playfield and queues one tick. In a room, only the frame event is
+armed. The X16 uses tiles for the split and queues one tick per VSYNC.
+Both adapters preserve pending ticks up to 255 and call `im_frame` from
+the main loop. A split never advances the clock or the sound sequence.
+
 Speech requests publish zero-based phrase IDs through `EB_HW_AUDIO_PLAY`
 while the legacy request byte retains its one-based encoding.
+
+`im_hw_stage_audio` sends three logical waveforms, pitch steps and levels
+through `EB_HW_VOICE_WRITE`. Gates change separately through
+`EB_HW_VOICE_GATE`, so switching from motor to plasma leaves the first
+voice sounding. A warm restart releases active gates. The desktop adapter
+packs these values into its synthesizer registers. The C64 and X16 assembly
+adapters read the game's effect and pitch fields directly.
 
 ## Build and verify
 
@@ -115,17 +135,16 @@ done
 | Dimension | Original C64 | Commander X16 target (`x16/`) | C64 rebuild target (`c64/`) |
 | --- | --- | --- | --- |
 | CPU | 6510 @ 1.023 MHz NTSC (~17,095 gross cyc/frame) | 65C02 @ 8 MHz (~133,333 cyc/frame; ~8× headroom) | 6510 @ 1.023 MHz (stock NMOS 6502 via `cc8b --target 6502`) |
-| Code (gameplay / all entries) | ~19,277 B gameplay (19,926 B total) | Core gameplay (`--outline`): **22,020 B CODE**, 4,639 B RODATA (Bank 1), 3,764 B DATA, 7,892 B BSS, 21 B ZP; all entries: **24,633 B CODE**; linked `IMPOSSIB.PRG`: **29,147 B** | Single self-contained `IMPOSSIB_C64.PRG` (**47,105 B**: `$0801..$8396` core/shell + `$8400..$BFFF` VIC Bank 3 assets) |
+| Code (gameplay / all entries) | ~19,277 B gameplay (19,926 B total) | The `--outline` build uses **22,293 B CODE**, 4,639 B RODATA (Bank 1), 3,764 B DATA, 8,020 B core BSS and 21 B ZP. Linked `IMPOSSIB.PRG` occupies **28,903 B** | Single self-contained `IMPOSSIB_C64.PRG` (**47,105 B**: `$0801..$8278` core/shell + `$8400..$BFFF` VIC Bank 3 assets) |
 | Video | 40×25 multicolor text (`$D011=$1B, $D016=$18`), VIC bank 1 (`$4000`), 8 hardware sprites, `$AA` raster split | VERA Layer 0 64×32 4bpp 1024-tile mode (flicker-free row-15 pocket split) + 8 dynamic 4bpp sprites — **booted & verified in `emulator/x16emu`** | Native VIC-II Bank 3 (`$C000..$FFFF`) + native `$AA`/`$F8` raster IRQ split — **verified via `c64/test_c64_prg.c`** |
 | Audio & Speech | 3-voice SID SFX + ESS 4-bit `$D418` NMI speech (`$0880..$0CFF`) | Shared `ports/c64/shared/x16_sid_psg.s` VERA PSG shim (ESS PCM on X16 pending) | Native SID `$D400` driver |
 | Timing (measured) | ~200 cyc/frame for vblank tick + clock + LFSR | Measured `im_tick()`: **190 cyc/frame** (< 0.15% of X16 frame); full mission gen peak 547,802 cyc (~68 ms one-shot at 8 MHz) | Full mission gen ~0.54 s one-shot at 1 MHz; `im_tick` ~1.1% of frame |
 
-Note on emulator testing: `emulator/x16emu` is available in this checkout for
-testing Commander X16 builds once the X16 adapter is added; a C64 emulator
-(such as VICE `x64sc`) is not currently installed on `PATH`, so C64 verification
-so far uses host Clang/GCC differential execution against the original 6502
-machine code plus native `cc8b` 6502 and Z80 execution in the compiler's
-instruction runners.
+The X16 boot check uses `emulator/x16emu`. The C64 PRG test calls the
+installed interrupt vector in the 6502 runner, including delayed raster
+service and a second interrupt between checking and consuming a tick.
+These checks exercise the scheduling logic. Physical display timing still
+needs testing on hardware.
 
 ## Verification coverage
 

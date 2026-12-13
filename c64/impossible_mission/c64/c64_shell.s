@@ -21,16 +21,17 @@
 .import im_boot, im_frame
 .import im_screen, im_color, im_map, im_piece_work, im_bitrev
 .import __BSS_RUN__, __BSS_SIZE__
-.export c64_entry, c64_loop, c64_step_once, c64_present
+.export c64_entry, c64_loop, c64_step_once, c64_present, c64_pending_ticks
+; Let the native test use the same packed offsets as the shell.
+.export IM_IN_ROOM, IM_CHARSET_SEL, IM_BG_COLOR, IM_BG1_COLOR, IM_BG2_COLOR
 
 ; Adapter zero page ($22..$33)
 c_src       = $22   ; 2B
 c_dst       = $24   ; 2B
 c_cnt       = $26
 c_tmp       = $27
-c_spr       = $28
-c_mask      = $29
-c_tick      = $2A
+c_irq_line  = $28   ; Scheduled compare line, independent of IRQ service latency
+c64_pending_ticks = $2A
 c_last_pkt  = $2B
 
 ; VIC-II, SID, CIA registers
@@ -158,7 +159,7 @@ c64_entry:
     sta VIC_MEMPTR
     lda #$00
     sta VIC_BORDER
-    sta c_tick
+    sta c64_pending_ticks
     lda #$FF
     sta c_last_pkt
 
@@ -184,6 +185,7 @@ c64_entry:
     sta IM_INPUT_TERM
     jsr im_boot
     jsr c64_present
+    jsr c64_playfield
 
     ; Install native 6502 raster IRQ at $FFFE/$FFFF (RAM vector under $01=$35)
     lda #<c64_irq
@@ -191,6 +193,7 @@ c64_entry:
     lda #>c64_irq
     sta $FFFF
     lda #$F8
+    sta c_irq_line
     sta VIC_RASTER
     lda #$01
     sta VIC_IMR
@@ -198,10 +201,11 @@ c64_entry:
     cli
 
 c64_loop:
-    lda c_tick
+    lda c64_pending_ticks
     beq c64_loop
-    lda #$00
-    sta c_tick
+    ; Only the main loop consumes ticks. DEC also keeps an IRQ that
+    ; arrived after the nonzero check queued for the next iteration.
+    dec c64_pending_ticks
     jsr c64_step_once
     jmp c64_loop
 
@@ -232,13 +236,13 @@ c64_step_once:
 ; =========================================================================
 c64_irq:
     pha
-    txa
-    pha
     lda #$01
     sta VIC_IRR             ; Ack raster IRQ
-    lda VIC_RASTER
-    cmp #$D0
-    bcs @vblank_irq
+    ; Reading $D012 returns the current raster, which may have advanced
+    ; during a banked copy. Dispatch the compare we actually armed.
+    lda c_irq_line
+    cmp #$F8
+    beq @vblank_irq
 
     ; Row 15 split ($AA): pocket computer charset ($D800) & colors
     lda #$06                ; Screen $C000, Pocket charset $D800
@@ -249,12 +253,28 @@ c64_irq:
     sta VIC_BG1
     lda #$06
     sta VIC_BG2
+@arm_vblank:
     lda #$F8
-    sta VIC_RASTER
-    jmp @irq_done
+    bne @arm
 
 @vblank_irq:
-    ; Top of frame: restore playfield charset & background colors
+    jsr c64_playfield
+    ; Only this edge queues a game frame. Saturate a full queue.
+    inc c64_pending_ticks
+    bne :+
+    dec c64_pending_ticks
+:   lda IM_IN_ROOM
+    bne @arm_vblank
+    lda #$AA                ; Row 15 pocket split outside rooms
+@arm:
+    sta c_irq_line
+    sta VIC_RASTER
+    pla
+    rti
+
+; Select the playfield at boot and at the frame boundary. A screen copy
+; can span the row 15 interrupt, so c64_present must leave the split alone.
+c64_playfield:
     lda IM_CHARSET_SEL
     bne @room_cs
     lda #$02                ; Elevator charset ($C800)
@@ -269,22 +289,7 @@ c64_irq:
     sta VIC_BG1
     lda IM_BG2_COLOR
     sta VIC_BG2
-    inc c_tick
-
-    lda IM_IN_ROOM
-    bne @no_split
-    lda #$AA                ; Arm row-15 pocket split
-    sta VIC_RASTER
-    jmp @irq_done
-@no_split:
-    lda #$F8
-    sta VIC_RASTER
-
-@irq_done:
-    pla
-    tax
-    pla
-    rti
+    rts
 
 ; =========================================================================
 ; c64_present: flush im_screen -> $C000, im_color -> $D800, sprites -> VIC-II
@@ -313,23 +318,11 @@ c64_present:
     cpx #$00
     bne @cp1
 
-    ; Sync VIC-II background/shared colors (for direct non-IRQ callers too)
-    lda IM_BG_COLOR
-    sta VIC_BG0
-    lda IM_BG1_COLOR
-    sta VIC_BG1
-    lda IM_BG2_COLOR
-    sta VIC_BG2
+    ; The sprite colors apply to both regions.
     lda IM_SPR_SHARED_COL
     sta VIC_SMC1
     lda IM_SPR_MC2_COLOR
     sta VIC_SMC2
-    lda IM_CHARSET_SEL
-    bne :+
-    lda #$02
-    bne :++
-:   lda #$04
-:   sta VIC_MEMPTR
 
     ; Sync live minimap (im_map -> $DC50 under I/O) once on mode change
     lda IM_IN_ROOM

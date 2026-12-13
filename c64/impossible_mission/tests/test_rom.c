@@ -685,6 +685,16 @@ static void test_hitbox_and_collision(void)
     }
 }
 
+/* Only the source machine places its tile grid at $4000. Compare all
+ * pointer bytes after translating the portable packed cell offsets. */
+static void assert_screen_cell(uint8_t lo, uint8_t hi, uint16_t source)
+{
+    uint16_t cell = (uint16_t)(lo | ((uint16_t)hi << 8));
+    uint16_t address = (uint16_t)(cpu.mem[source] | ((uint16_t)cpu.mem[source + 1u] << 8));
+    assert(cell < IM_SCREEN_BYTES);
+    assert(address == 0x4000u + cell);
+}
+
 static void assert_robots_match(void)
 {
     uint8_t r;
@@ -695,8 +705,7 @@ static void assert_robots_match(void)
         assert(im_robots.pc[r] == cpu.mem[base + 0u]);
         assert(im_robots.flags[r] == cpu.mem[base + 1u]);
         assert(im_robots.opcode[r] == cpu.mem[base + 2u]);
-        assert(im_robots.tile_lo[r] == cpu.mem[base + 3u]);
-        assert(im_robots.tile_hi[r] == cpu.mem[base + 4u]);
+        assert_screen_cell(im_robots.tile_lo[r], im_robots.tile_hi[r], (uint16_t)(base + 3u));
         assert(im_robots.sub_x[r] == cpu.mem[base + 5u]);
     }
 }
@@ -766,7 +775,16 @@ static void test_mission_init_and_rooms(void)
             (void)r_end;
             assert_robots_match();
             assert(im_state.room_furn_len == cpu.mem[0x86u]);
-            assert(memcmp(im_room_furn, &cpu.mem[0x4f55u], (size_t)im_state.room_furn_len + 1u) == 0);
+            assert(im_state.room_furn_len % 6u == 0u);
+            for (i = 0u; i < im_state.room_furn_len; i += 6u) {
+                const uint8_t *record = im_room_furn + i;
+                uint16_t source = (uint16_t)(0x4f55u + i);
+                assert_screen_cell(record[0], record[1], source);
+                assert_screen_cell(record[2], record[3], (uint16_t)(source + 2u));
+                assert(record[4] == cpu.mem[source + 4u]);
+                assert(record[5] == cpu.mem[source + 5u]);
+            }
+            assert(im_room_furn[i] == cpu.mem[0x4f55u + i]);
             assert((uint16_t)(0x0eb0u + im_state.lift_desc_off) ==
                    (uint16_t)(cpu.mem[0x81u] | ((uint16_t)cpu.mem[0x82u] << 8)));
             assert((uint16_t)(0x0eb0u + im_state.furn_desc_off) ==
