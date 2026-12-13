@@ -16,7 +16,12 @@ and two sound chips. It passes graphics, palettes, music tables and
 compressed samples to the adapter in memory. It removes executable
 regions from the sound data. All gameplay runs in the [C core](../dkong_arcade.c).
 
-The adapter inserts a coin and presses one-player Start. Use **F** or
+Press **A** or use `--attract` to start with the rankings, watch the
+scripted demo and see the title screen. Press **5** or **C** for a coin,
+then **1** or **Enter** for one player. The demo ignores gameplay inputs
+and invincibility. Inserting a coin interrupts any part of the demo.
+
+By default the adapter inserts a coin and presses one-player Start. Use **F** or
 `--fast` to run the opening at full speed until the first spawn. The arrow
 keys walk and climb, **Space** jumps, **R** restarts and **Esc** exits.
 Walk right from spawn to the first full ladder at X = 203 and hold **Up**.
@@ -54,7 +59,7 @@ Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 22 BMPs and
+`--check` exercises normal play and practice mode. It writes 26 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
@@ -75,6 +80,9 @@ root of the tools checkout. Ticks below count from the first spawn.
 * Practice mode repeats the first hit, then uses only direction inputs to
   climb all six ladders and reach board clear on tick 1,065 with three
   lives. Separate cases check a long fall and the timeout switch.
+
+* The attract replay checks the rankings, demo, title, return to the
+  rankings and transition from a coin and Start to actual play.
 
 The [audio checks](check_audio.h) run without speakers. They cover 14 cues,
 music latch repetition, pickup duration, the opening and the death

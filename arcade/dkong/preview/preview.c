@@ -6,7 +6,10 @@
 static uint8_t invincible;
 #define DK_INVINCIBLE (invincible && dk_game.mode == DK_PLAYING)
 static void audio_command(uint8_t command, uint8_t value);
-#define EB_HW_AUDIO_COMMAND audio_command
+/* The coin switch still sounds while the cabinet is in its silent demo. */
+#define EB_HW_AUDIO_COMMAND(command, value) do { \
+    if (!dk_game.no_credits || (command) == DK_AUDIO_COIN) audio_command(command, value); \
+} while (0)
 #include "../dkong_arcade.c"
 
 enum { WIDTH = 224, HEIGHT = 256, LEFT = 16, HZ = 60 };
@@ -86,12 +89,17 @@ static void tick(uint8_t controls, uint8_t switches)
     }
 }
 
-/* Use a real coin pulse and hold Start until the core accepts it. */
-static int start(void)
+static void power_on(void)
 {
     audio_reset();
     dk_reset();
     tick(0, 0);
+}
+
+/* Use a real coin pulse and hold Start until the core accepts it. */
+static int start(void)
+{
+    power_on();
     tick(0, DK_COIN);
     for (int i = 0; i < 16 && dk_game.mode != DK_PLAYING; ++i)
         tick(0, DK_START_ONE);
@@ -135,8 +143,12 @@ static void toggle_invincibility(void)
 static void update_title(SDL_Window *window, int muted)
 {
     char title[140];
+    if (dk_game.mode != DK_PLAYING) {
+        SDL_SetWindowTitle(window, "Donkey Kong | 5 coin | 1 start | R play now | Esc exit");
+        return;
+    }
     const char *state = stopped() ? (dk_game.phase == BOARD_CLEAR ? "Board clear" : "Last life lost")
-                                  : "F skip opening";
+                                  : "A attract | F skip";
     snprintf(title, sizeof title, "Donkey Kong | %s | %s | M %s | R restart | Esc exit",
              invincible ? "INVINCIBLE (I)" : "I invincibility", state, muted ? "unmute" : "mute");
     SDL_SetWindowTitle(window, title);
@@ -369,6 +381,28 @@ static int check_practice(void)
     return dk_game.phase == DEATH;
 }
 
+static int check_attract(void)
+{
+    /* Practice mode must never keep the demo alive. */
+    invincible = 1;
+    power_on();
+    tick(0, 0);
+    if (!capture("rankings.bmp")) return 0;
+    for (int i = 3; i <= 2705; ++i) {
+        tick(DK_LEFT | DK_JUMP, 0);
+        if (dk_game.mode != DK_ATTRACT) return 0;
+        if (i == 900 && (dk_game.phase != 3 || !capture("demo.bmp"))) return 0;
+        if (i == 2200 && (dk_game.phase != 7 || !capture("title.bmp"))) return 0;
+    }
+    if (dk_game.phase != 1 || dk_game.credits) return 0;
+    tick(0, DK_COIN);
+    for (int i = 0; i < 8; ++i) tick(0, 0);
+    if (dk_game.mode != DK_WAIT_START || dk_game.credits != 1 || !capture("start.bmp")) return 0;
+    for (int i = 0; i < 2 && dk_game.mode != DK_PLAYING; ++i) tick(0, DK_START_ONE);
+    invincible = 0;
+    return dk_game.mode == DK_PLAYING && !dk_game.credits && fast_forward();
+}
+
 #include "check_audio.h"
 
 static int check(int sound)
@@ -390,6 +424,10 @@ static int check(int sound)
     if (!check_practice()) {
         fprintf(stderr, "Practice replay failed at (%u,%u), phase %u\n",
                 dk_stage.player.x, dk_stage.player.y, dk_game.phase);
+        return 0;
+    }
+    if (!check_attract()) {
+        fprintf(stderr, "Attract replay failed in mode %u phase %u\n", dk_game.mode, dk_game.phase);
         return 0;
     }
     return !sound || check_audio();
@@ -464,12 +502,13 @@ static int preview(int fast, int sound)
                 flush_audio(device);
                 update_title(window, muted);
             }
-            if (key == SDLK_r) {
+            if (key == SDLK_a || key == SDLK_r) {
                 flush_audio(device);
-                if (!restart(fast)) ok = running = 0;
+                if (key == SDLK_a) power_on();
+                else if (!restart(fast)) ok = running = 0;
                 update_title(window, muted);
             }
-            if (key == SDLK_f && dk_game.phase < PLAY) {
+            if (key == SDLK_f && dk_game.mode == DK_PLAYING && dk_game.phase < PLAY) {
                 flush_audio(device);
                 if (!fast_forward()) ok = running = 0;
             }
@@ -486,7 +525,15 @@ static int preview(int fast, int sound)
         if (keys[SDL_SCANCODE_DOWN]) controls |= DK_DOWN;
         if (keys[SDL_SCANCODE_SPACE]) controls |= DK_JUMP;
         int was_running = !stopped();
-        play_step(controls);
+        if (dk_game.mode == DK_PLAYING) {
+            play_step(controls);
+        } else {
+            uint8_t switches = 0;
+            if (keys[SDL_SCANCODE_5] || keys[SDL_SCANCODE_C]) switches |= DK_COIN;
+            if (keys[SDL_SCANCODE_1] || keys[SDL_SCANCODE_RETURN]) switches |= DK_START_ONE;
+            tick(0, switches);
+            if (dk_game.mode == DK_PLAYING) update_title(window, muted);
+        }
         if (device && was_running && !play_audio(device, muted)) {
             ok = 0;
             break;
@@ -513,10 +560,11 @@ static int preview(int fast, int sound)
 
 int main(int argc, char **argv)
 {
-    int fast = 0, test = 0, sound = 1;
+    int fast = 0, test = 0, sound = 1, attract = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check")) test = 1;
         else if (!strcmp(argv[i], "--fast")) fast = 1;
+        else if (!strcmp(argv[i], "--attract")) attract = 1;
         else if (!strcmp(argv[i], "--invincible")) invincible = 1;
         else if (!strcmp(argv[i], "--mute")) sound = 0;
         else return 1;
@@ -531,7 +579,8 @@ int main(int argc, char **argv)
         return 1;
     }
     if (test) invincible = 0;
-    if (!start()) return 1;
+    if (attract) power_on();
+    else if (!start()) return 1;
     int ok = test ? check(sound) : preview(fast, sound);
     if (!ok && *SDL_GetError()) fprintf(stderr, "Preview failed: %s\n", SDL_GetError());
     return ok ? 0 : 1;

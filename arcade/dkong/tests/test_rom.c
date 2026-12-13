@@ -429,9 +429,8 @@ static void check_stage(void)
     check(0x63b8u, dk_game.timeout);
 }
 
-static void check_display(void)
+static void record_display(void)
 {
-    unsigned i;
     /* Store only observable original-machine output, never the C values.
      * Each record follows the corresponding frame and queue drain. */
     if (record) {
@@ -443,6 +442,12 @@ static void check_display(void)
             assert(fwrite(cpu.memory + 0x6200, 1u, 38u, trace) == 38u);
         }
     }
+}
+
+static void check_display(void)
+{
+    unsigned i;
+    record_display();
     check(0x6082, dk_game.impact);
     check(0x6089, dk_game.music);
     check(0x608a, dk_game.tune);
@@ -793,11 +798,127 @@ static void test_inputs(void)
     compare();
 }
 
+static void check_idle_screen(void)
+{
+    record_display();
+    check(0x7d86, dk_game.palette & 1u);
+    check(0x7d87, dk_game.palette >> 1);
+    check(0x638a, dk_stage.title_ticks);
+    check(0x638b, dk_stage.title_cycle);
+    check_region(0x7400u, dk_tiles, sizeof dk_tiles);
+    check_region(0x6900u, dk_sprites, sizeof dk_sprites);
+}
+
+/* Real power-on through two demonstrations. The second run uses the
+ * random state left by the first and takes a different path. */
+static void test_attract_loop(void)
+{
+    unsigned frame_number, loops = 0u;
+    record = trace != NULL;
+    boot(0x80u);
+    for (frame_number = 3u; loops < 2u; ++frame_number) {
+        assert(frame_number < 8000u);
+        frame(0u, 0u, 0u);
+        check_idle_screen();
+        if (dk_game.phase == 0u) ++loops;
+        if (frame_number == 2704u) assert(loops == 1u && dk_game.phase == 0u);
+    }
+    record = 0;
+}
+
+static void test_idle_screen(void)
+{
+    unsigned value, i;
+    for (value = 0; value < 256u; ++value) {
+        boot((uint8_t)value);
+        check_idle_screen();
+        for (i = 0; i < 20u; ++i) {
+            frame(0u, 0u, i & 1u ? 0u : DK_COIN);
+            check_idle_screen();
+        }
+        for (i = 0; i < 8u; ++i) {
+            frame(0u, 0u, 0u);
+            check_idle_screen();
+        }
+        frame(0u, 0u, DK_START_ONE);
+        check_idle_screen();
+    }
+    boot(0x80u);
+    cpu.memory[0x600a] = dk_game.phase = 5u;
+    for (i = 0; i < 615u; ++i) {
+        frame(0u, 0u, 0u);
+        check_idle_screen();
+    }
+}
+
+/* $1977. The first 15 inputs are followed by adjacent bytes if the
+ * character survives. Exercise all RNG seeds through the end of the
+ * death animation. The real controls must never override this script. */
+static void test_demo(void)
+{
+    unsigned seed, tick, phase, delay, longest = 0u;
+    for (seed = 0u; seed < 256u; ++seed) {
+        boot(0x80u);
+        dk_game.random = cpu.memory[0x6018] = (uint8_t)seed;
+        for (tick = 3u; tick <= 578u; ++tick) {
+            frame(DK_RESET | DK_JUMP, DK_RIGHT, 0u);
+            if (tick == 514u) assert(dk_game.phase == 2u && dk_game.wait_high == 64u);
+        }
+        assert(dk_game.phase == 3u && dk_stage.player.active);
+        delay = 0u;
+        while (dk_game.phase < 5u) {
+            ++tick;
+            assert(tick < 4096u);
+            phase = dk_game.phase;
+            frame(DK_LEFT | DK_JUMP, DK_UP, 0u);
+            if (phase == 4u) ++delay;
+            check(0x63ccu, dk_stage.demo_step);
+            check(0x63cdu, dk_stage.demo_ticks);
+            check_stage();
+            check_region(0x6900u, dk_sprites, sizeof(dk_sprites));
+            if (dk_stage.demo_step > longest) longest = dk_stage.demo_step;
+        }
+        assert(delay == 296u && dk_game.phase == 5u);
+        assert(dk_game.score[0] == 0x003700u);
+    }
+    assert(longest == 18u);
+}
+
+/* $073C, $075C. A completed credit preempts the demo before controls
+ * or death animation advance. The first prompt frame clears sprites. */
+static void test_demo_credit(void)
+{
+    unsigned phase, elapsed;
+    for (phase = 2u; phase <= 4u; ++phase) {
+        boot(0x80u);
+        for (elapsed = 0u; dk_game.phase != phase; ++elapsed) {
+            assert(elapsed < 3000u);
+            frame(DK_JUMP, DK_UP, 0u);
+        }
+        for (elapsed = 0u; elapsed < 16u; ++elapsed)
+            frame(DK_RESET, DK_RIGHT, 0u);
+        assert(dk_game.phase == phase);
+        frame(DK_LEFT, DK_JUMP, DK_COIN | DK_START_ONE);
+        assert(dk_game.mode == DK_WAIT_START && !dk_game.phase);
+        check(0x63ccu, dk_stage.demo_step);
+        check(0x63cdu, dk_stage.demo_ticks);
+        check(0x6082u, dk_game.impact);
+        check(0x6089u, dk_game.music);
+        check(0x608au, dk_game.tune);
+        check(0x608bu, dk_game.tune_ticks);
+        check_stage();
+        check_region(0x6900u, dk_sprites, sizeof(dk_sprites));
+        frame(0u, 0u, DK_START_ONE);
+        check_region(0x6900u, dk_sprites, sizeof(dk_sprites));
+        assert(!dk_game.no_credits && dk_game.phase == 1u);
+    }
+}
+
 static void test_frontend_edges(void)
 {
     unsigned i;
     boot(0x80u);
-    /* Take the last possible coin before the omitted demo setup. Vary the
+    /* Take the last possible coin before demo setup. Vary the
      * foreground schedule so the random generator sees different addends. */
     for (i = 0u; i < 511u; ++i) {
         frame(DK_JUMP, 0u, 0u);
@@ -1531,9 +1652,13 @@ int main(int argc, char **argv)
     test_launch();
     test_roaming();
     test_firehits();
+    test_attract_loop();
     if (trace != NULL) assert(fclose(trace) == 0);
     test_intro_clock();
     test_inputs();
+    test_idle_screen();
+    test_demo();
+    test_demo_credit();
     test_frontend_edges();
     test_scores();
     z80_call(&cpu, 0x0057u);

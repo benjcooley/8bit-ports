@@ -65,6 +65,7 @@ def main():
     parser.add_argument("archive", nargs="?", type=Path, default=Path.home() / "Downloads/dkong.zip")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--fast", action="store_true", help="fast-forward through the opening")
+    modes.add_argument("--attract", action="store_true", help="wait for a coin and Start (5 then 1)")
     modes.add_argument("--check", action="store_true", help="check graphics and audio without a window or speakers")
     parser.add_argument("--mute", action="store_true", help="skip audio loading and playback")
     parser.add_argument("--invincible", action="store_true", help="start with invincibility on (I toggles)")
@@ -78,6 +79,8 @@ def main():
                     "-I", ROOT / "compiler/include", HERE / "preview.c",
                     "-o", exe, *shlex.split(flags)], check=True)
     mode = ["--check"] if args.check else ["--fast"] if args.fast else []
+    if args.attract:
+        mode.append("--attract")
     if args.mute:
         mode.append("--mute")
     if args.invincible:

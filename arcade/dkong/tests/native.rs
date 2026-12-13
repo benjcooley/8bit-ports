@@ -112,7 +112,9 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
         costs[(count * 95 - 1) / 100],
         costs[count - 1]
     );
-    assert_eq!(images, 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226);
+    // The attract test records two consecutive cycles after the two boot frames.
+    let attract = 6_041 - 2;
+    assert_eq!(images, 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226 + attract);
     assert_eq!(player_states, 6 * 65 + 4 * 600 + 198 + 296);
     println!("{frames} native frames, {images} matching tile and sprite images, {player_states} matching player records");
 }

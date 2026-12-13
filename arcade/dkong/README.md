@@ -3,8 +3,8 @@
 **[Unfinished · Current progress and next checkpoint](UNFINISHED.md)**
 
 [dkong_arcade.c](dkong_arcade.c) is a headless C99 translation of the
-1981 Nintendo US set 1 main program. It handles power-on, the initial rankings
-wait, coin insertion, the start prompt, one- and two-player setup, score
+1981 Nintendo US set 1 main program. It handles power-on, the rankings, scripted
+demo, title cycle, coin insertion, the start prompt, one- and two-player setup, score
 accounting, the opening climb and the first girder board. Walk, jump, climb,
 pick up a hammer and hit barrels or fireballs. Losing a life plays the death
 animation and returns a solo player to the height screen for another turn.
@@ -21,6 +21,7 @@ python3 -B ports/arcade/dkong/preview/run.py --fast
 Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
 quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio).
 Press **I** to toggle invincibility or launch with `--invincible`.
+Use **A** or `--attract` for the attract loop, then **5** and **1** to play.
 Omit `--fast` to see and hear the opening. The preview stops at board clear or
 after the last life. The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.
@@ -133,7 +134,7 @@ the cabinet's original sprite records.
 
 The first board ends at phase 22. The last life stops at phase 14, before
 the game-over decision. Player handoff, progression, name entry, service
-mode, full attract play, hardware DMA and X16 audio output remain open.
+mode, hardware DMA and X16 audio output remain open.
 
 ## Reference and test boundaries
 
@@ -147,7 +148,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 771,318 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,325,710 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -164,10 +165,11 @@ updates. The end-of-board test covers the height threshold and timeout
 priority. A complete ascent with ordinary inputs remains unverified.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
-replays five original runs. Four cover the first 600 active ticks with
+replays six original runs. Four cover the first 600 active ticks with
 both start modes at DIP values 0 and 255. One upright solo run follows
-a stationary player through the first hit, death and respawn. Each linked
-target executes 8,451 frames, compares 8,090 complete tile and sprite
+a stationary player through the first hit, death and respawn. The last
+run covers two consecutive attract loops. Each linked target executes
+14,492 frames, compares 14,129 complete tile and sprite
 snapshots, and checks 3,284 player and motion records. The archive-free
 self-test also checks takeoff, landing, the first throw and level 22.
 

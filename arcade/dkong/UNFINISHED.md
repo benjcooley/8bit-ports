@@ -40,7 +40,7 @@ timings are approximate.
 
 Continue the last-life branch at `$130A`, complete the other player's turn
 and follow phase 22 through the award and next stage. Verify a full climb
-against the cabinet program. Later boards, ranking, full attract play,
+against the cabinet program. Later boards, high-score entry,
 X16 sound and a bootable X16 build remain unfinished.
 
 ## Verification
@@ -54,7 +54,7 @@ python3 -B ports/arcade/dkong/tests/run.py ~/Downloads/dkong.zip --native
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
-The host comparison covers 771,318 frames and 1,600 score cases. Each
-linked processor replays 8,451 frames. The [size and timing table](README.md#size-and-frame-cost)
+The host comparison covers 1,325,710 frames and 1,600 score cases. Each
+linked processor replays 14,492 frames. The [size and timing table](README.md#size-and-frame-cost)
 separates clock costs from instruction counts. The desktop renderer has
 separate checks for the sprite layout, facing, hazards and both respawns.
