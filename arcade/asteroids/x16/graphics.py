@@ -24,11 +24,12 @@ def extract(chip, out, cc):
             _, name, index = line.split()
             strokes = shapes[name, int(index)] = []
         else:
-            x, y, u, v, intensity = map(int, line.split())
-            if name == "notice":
-                # Shift the baseline to the center of four vector glyphs.
-                x, u, y, v = x - 44, u - 44, y + 12, v + 12
-            strokes.append((x, y, u, v, intensity))
+            x, y, u, v, intensity, moved = map(int, line.split())
+            if name in ("notice", "letter"):
+                # Shift the baseline to the center of one or four glyphs.
+                center = 44 if name == "notice" else 8
+                x, u, y, v = x - center, u - center, y + 12, v + 12
+            strokes.append(fx.Stroke(x, y, u, v, intensity, bool(moved)))
     return shapes, sine
 
 
@@ -44,7 +45,7 @@ def raster(strokes):
     """Scale 1024x768 to 640x480 with a bright core and a narrow halo."""
     width, height = dimensions(strokes)
     pixels = [bytearray(width) for _ in range(height)]
-    for x, y, u, v, intensity in strokes:
+    for x, y, u, v, intensity, *_ in strokes:
         x, u = (p * 0.625 + (width - 1) / 2 for p in (x, u))
         y, v = (p * 0.625 + (height - 1) / 2 for p in (y, v))
         dx, dy = u - x, v - y
@@ -57,6 +58,15 @@ def raster(strokes):
                 power = min(20, 2.6 * intensity) if span else 27
                 level = power * math.exp(-d2 * (1.8 if span else 1.1)) + 3*math.exp(-d2*0.45)
                 pixels[row][col] = max(pixels[row][col], min(15, round(level)))
+    # A brief dwell at a sharp turn brightens the beam. Keep the small
+    # halo visible even where the center has already reached white.
+    for x, y in fx.corners(strokes):
+        x = x * .625 + (width - 1) / 2
+        y = y * .625 + (height - 1) / 2
+        for row in range(round(y)-1, round(y)+2):
+            for col in range(round(x)-1, round(x)+2):
+                d2 = (row-y)**2 + (col-x)**2
+                pixels[row][col] = min(15, pixels[row][col] + round(4*math.exp(-1.3*d2)))
     return pixels
 
 
@@ -135,7 +145,8 @@ def generate(chip, out, cc, video):
         for i in range(0, len(values), 16):
             tables.append("    .byte " + ",".join(str(v) for v in values[i:i+16]))
     for name, count in (("ship", 256), ("thrust", 256), ("blast", 24),
-                        ("rock", 32), ("digit", 10), ("life", 1), ("shot", 1), ("notice", 9)):
+                        ("rock", 32), ("digit", 10), ("life", 1), ("shot", 1),
+                        ("saucer", 2), ("letter", 26), ("notice", 12)):
         table(name + "_id", [frames.get((name, i), 0) for i in range(count)])
     for label, values in zip(("image_lo", "image_hi", "flip_depth", "size_bits",
                               "half_width", "half_height"), zip(*attributes)):

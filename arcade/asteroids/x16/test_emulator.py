@@ -76,10 +76,12 @@ class Machine:
         return int.from_bytes(self.read(symbol, 2, offset), "little")
 
     def state(self):
-        # Packed asteroid state exported by cc8b, from credits to beat_gate.
+        # Packed asteroid state exported by cc8b, from credits to confirm_history.
         fields = ("credits", "lives", "tick", "previous", "angle", "vx_fraction",
                   "vy_fraction", "respawn", "warp", "rocks", "wave_size",
-                  "intermission", "beat_period", "beat_timer", "beat_latch", "status", "beat_gate")
+                  "intermission", "beat_period", "beat_timer", "beat_latch", "status", "beat_gate",
+                  "saucer_timer", "saucer_interval", "saucer_threshold", "saucer_quiet",
+                  "rank", "letter", "front_clock", "confirm_history")
         return dict(zip(fields, self.read("asteroid", len(fields), 6)))
 
     def coordinates(self):
@@ -164,9 +166,9 @@ def check_pixels(build, screenshot, tick):
     board = Board(build)
     for _ in range(tick):
         board.frame()
-    records = board.read("sprite_list", 384)
+    records = board.read("sprite_list", 392)
     expected = bytearray(640 * 480)
-    for slot in reversed(range(48)):
+    for slot in reversed(range(49)):
         item = records[slot*8:slot*8+8]
         if not item[6] & 12:
             continue
@@ -270,48 +272,42 @@ def game_over(machine):
         wait_for(f"{lives} ships", machine.state, lambda s: s["lives"] == lives, 90)
     wait_for("final explosion", machine.state, lambda s: s["status"] == 1)
     machine.snapshot("explosion")
-    final = wait_for("game over", machine.state, lambda s: s["status"] == 2, 10)
-    assert final["respawn"] == 0x10 and final["credits"] == final["lives"] == 0
+    final = wait_for("initials", machine.state, lambda s: s["status"] == 3, 10)
+    assert final["respawn"] == 0x10 and final["credits"] == final["lives"] == final["rank"] == 0
     assert machine.read("kind", 5, SHIP) == [0]*5
     score = machine.word("asteroid", 2)
-    # Collision times and rock sizes can vary. Each hit scores at least
-    # twenty points, with the result stored as packed BCD in tens.
     assert f"{score:04X}".isdecimal() and score >= 6, score
+    assert machine.word("high_scores") == score
+    assert machine.read("initials", 3) == [1, 0, 0]
 
-    def letters(image, region):
-        # Count bright glyphs separated by dark columns, ignoring the halo.
-        bright = image.crop(region).getchannel("R").point(lambda value: int(value >= 180))
-        columns, _ = bright.getprojection()
-        return sum(on and not prev for on, prev in zip(columns, [0] + columns))
-
-    heading = (200, 55, 440, 110)
-    prompt = (200, 224, 440, 270)
-    time.sleep(.1)  # Allow the sprite buffer to be published and scanned out.
-    ended, _ = machine.snapshot("insert-coin")
-    assert letters(ended, heading) == 8 and letters(ended, prompt) == 10
-    # The video loop stays responsive, while the simulation and score stop.
-    actors = machine.read("position_x", 64), machine.read("position_y", 64)
-    before = machine.word("ast_frames")
-    machine.keys("1")
-    time.sleep(.25)
-    assert machine.word("ast_frames") > before and machine.state() == final
-    assert actors == (machine.read("position_x", 64), machine.read("position_y", 64))
-    assert machine.snapshot("no-credit")[0] == ended
-
-    machine.keys("5")
-    wait_for("credit", machine.state, lambda s: s["credits"] == 1 and s["status"] == 2)
+    # Let the actual initials timeout expire. No edits to the idle clock.
     time.sleep(.1)
-    credited, _ = machine.snapshot("push-start")
-    assert credited.crop(heading) == ended.crop(heading) and letters(credited, prompt) == 9
+    editor, _ = machine.snapshot("initials")
+    assert editor.crop((200, 260, 440, 360)).getbbox(), "Missing entry controls"
+    machine.keys("1")  # A start with no credit must leave the table intact.
+    wait_for("high scores", machine.state, lambda s: s["status"] == 4, 90)
+    time.sleep(.1)
+    scores, _ = machine.snapshot("high-scores")
+    assert scores != editor and scores.crop((200, 100, 440, 150)).getbbox()
+    wait_for("attract mode", machine.state, lambda s: s["status"] == 5, 30)
+    time.sleep(.1)
+    moving, _ = machine.snapshot("insert-coin")
+    actors = machine.read("position_x", 66), machine.read("position_y", 66)
+    time.sleep(.1)
+    assert actors != (machine.read("position_x", 66), machine.read("position_y", 66))
+    assert moving != scores and moving.crop((200, 404, 440, 455)).getbbox()
+    machine.keys("5")
+    wait_for("credit", machine.state, lambda s: s["credits"] == 1 and s["status"] in (4, 5))
     assert machine.word("asteroid", 2) == score
     machine.keys("1")
     wait_for("next game", machine.state, lambda s: s["lives"] == 3 and
              s["credits"] == s["status"] == 0 and s["rocks"] == s["wave_size"] == 4)
     time.sleep(.1)
     assert machine.word("asteroid", 2) == 0 and machine.read("kind", 1, SHIP) == [1]
+    assert machine.word("high_scores") == score
     check_picture(machine.snapshot("next-game")[0])
     assert machine.word("ast_overruns") == 0
-    return {"final_score": f"{score:04X}0", "waiting": final, "frames": machine.word("ast_frames")}
+    return {"final_score": f"{score:04X}0", "initials": final, "frames": machine.word("ast_frames")}
 
 
 def audio(out, start, end):

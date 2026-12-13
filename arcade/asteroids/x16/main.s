@@ -5,7 +5,7 @@
 .importzp __cc8b_zp_bss_start, __cc8b_zp_bss_end, asteroid_update__arg0
 .import asteroid_reset_state, asteroid_update
 .import input_init, input_tick, buttons, exit_request, restart_request, pause_request
-.import audio_init, audio_tick, audio_pause, audio_stop
+.import audio_init, audio_tick, audio_pause, audio_stop, audio_sweep
 .import video_init, prepare_sprites, publish_sprites
 .export ast_boot, ast_ready, ast_tick, ast_frames, ast_overruns, ast_paused, ast_shutdown
 
@@ -75,9 +75,11 @@ start:
     sta isr
 ast_ready:
     lda #1
-:   bit isr
-    beq :-
-    sta isr
+    bit isr
+    bne :+
+    jsr audio_sweep          ; smooth pitch while waiting for the next frame
+    bra ast_ready
+:   sta isr
     ; Publish the previous complete snapshot inside vertical blank.
     jsr publish_sprites
     jsr input_tick

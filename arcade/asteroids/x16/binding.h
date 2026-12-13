@@ -7,9 +7,9 @@
  * list nor an image of the vector chip is needed in the running game. */
 #define AST_SINE(angle) ((int8_t)ast_sine[(uint8_t)(angle)])
 
-/* The first five bytes are consumed each tick. The beat is a level
- * held until the game closes its gate, including an early cutoff. */
-CC8B_BSS uint8_t ast_audio_events[6];
+/* The beat at index five stays latched until the game closes its
+ * gate. All other channels, including the siren, update each tick. */
+CC8B_BSS uint8_t ast_audio_events[7];
 
 static void ast_sound(uint8_t event, uint8_t value)
 {

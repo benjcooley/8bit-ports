@@ -19,13 +19,15 @@ static void snapshot(uint8_t buttons)
     word(asteroid.score);
     word(asteroid.display_end);
     /* The remaining state and the velocities are byte fields. */
-    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, beat_gate) + 1u
+    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, confirm_history) + 1u
            - offsetof(asteroid_t, credits), stdout);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_x[i]);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_y[i]);
     fwrite(speed_x, 1, SLOT_COUNT, stdout);
     fwrite(speed_y, 1, SLOT_COUNT, stdout);
     fwrite(kind, 1, SLOT_COUNT, stdout);
+    for (i = 0; i < SCORE_COUNT; ++i) word(high_scores[i]);
+    fwrite(initials, 1, 30, stdout);
     for (i = 0; i < asteroid.display_end; ++i) word(dvg_words[i]);
 }
 
@@ -69,19 +71,22 @@ static void input_and_timer_checks(void)
     assert(asteroid.credits == 1 && asteroid.status == AST_PLAYING);
 }
 
-/* Check the byte-sized collision test against the previous full-width
- * calculation. Cover every signed displacement and all six diagonal limits. */
+/* Compare the two inlined axes with signed, full-width arithmetic.
+ * Cover all displacements and the diagonal cut for every hit radius. */
 static void distance_checks(void)
 {
-    for (int offset = -8191; offset <= 8191; ++offset) {
-        uint16_t left = offset < 0 ? 0 : (uint16_t)offset;
-        uint16_t right = offset < 0 ? (uint16_t)-offset : 0;
-        int distance = (offset < 0 ? -offset - 1 : offset) / 2;
-        assert(separation(left, right) == (distance > 255 ? 255 : distance));
-    }
-    const uint8_t radii[] = {42, 72, 132, 70, 100, 160};
+    const uint8_t radii[] = {42, 72, 132, 70, 100, 160, 61, 91, 151, 79, 109, 169};
     for (unsigned i = 0; i < sizeof radii; ++i) {
         int r = radii[i];
+        for (int offset = -8191; offset <= 8191; ++offset) {
+            uint16_t left = offset < 0 ? 0 : (uint16_t)offset;
+            uint16_t right = offset < 0 ? (uint16_t)-offset : 0;
+            int distance = (offset < 0 ? -offset - 1 : offset) / 2;
+            position_x[0] = left;
+            position_y[0] = left;
+            assert(contact(0, right, left, radii[i]) == (distance <= r));
+            assert(contact(0, left, right, radii[i]) == (distance <= r));
+        }
         for (int dx = 0; dx <= 256; ++dx) {
             for (int dy = 0; dy <= 256; ++dy) {
                 position_x[0] = (uint16_t)(2 * dx);
@@ -164,7 +169,7 @@ static void clear_wave(void)
     }
     fprintf(stderr, "Clear replay: %u ticks, %u ships, %u rocks, %04X0 points\n",
             tick, asteroid.lives, asteroid.rocks, asteroid.score);
-    assert(tick == 855 && asteroid.score == 0x0208 && asteroid.lives == 3);
+    assert(tick == 1088 && asteroid.score == 0x0208 && asteroid.lives == 3);
     assert(asteroid.wave_size == 6 && asteroid.rocks == 6);
 }
 
@@ -201,13 +206,14 @@ static void play_to_end(void)
 {
     asteroid_reset();
     snapshot(255);
-    uint8_t stopped_at = 0;
     for (uint16_t frame = 1; frame <= 1200; ++frame) {
         uint8_t buttons = 0;
         if (frame == 3 || frame == 373) buttons = AST_HYPERSPACE;
         if (frame >= 741 && frame <= 908) buttons = AST_THRUST;
         if (frame == 920) buttons = AST_START;
-        if (frame >= 1101 && frame < 1197) buttons = AST_FIRE | AST_THRUST | AST_HYPERSPACE;
+        /* Three deliberate confirmations, with time to release the switch. */
+        if ((frame >= 1104 && frame <= 1106) || (frame >= 1112 && frame <= 1114) ||
+            (frame >= 1120 && frame <= 1122)) buttons = AST_HYPERSPACE;
         if (frame == 1197 || frame == 1200) buttons = AST_START;
         if (frame == 1198) buttons = AST_COIN | AST_START;
         asteroid_frame(buttons);
@@ -216,20 +222,22 @@ static void play_to_end(void)
         if (frame == 1200) {
             assert(asteroid.lives == 3 && !asteroid.score && !asteroid.credits);
             assert(asteroid.status == AST_PLAYING && kind[SHIP] == 1 && asteroid.rocks == 4);
+            assert(high_scores[0] == 2 && initials[0] == 1 && initials[1] == 1 && initials[2] == 1);
             continue;
         }
         assert(asteroid.lives == (frame < 50 ? 3 : frame < 420 ? 2 : frame < 908 ? 1 : 0));
         assert(asteroid.status == (frame < 909 ? AST_PLAYING :
-                                   frame < 1101 ? AST_GAME_OVER : AST_WAITING));
+                                   frame < 1101 ? AST_GAME_OVER :
+                                   frame == 1101 ? AST_WAITING :
+                                   frame < 1122 ? AST_INITIALS : AST_SCORES));
         if (frame >= 908) assert(asteroid.score == 2);
         if (frame == 1100) assert(asteroid.respawn == 128 && !kind[SHIP]);
-        if (frame == 1101) stopped_at = asteroid.tick;
         if (frame >= 1101) {
-            assert(asteroid.tick == stopped_at && asteroid.respawn == 16 && !kind[SHIP]);
+            assert(asteroid.respawn == 16 && !kind[SHIP] && high_scores[0] == 2);
             assert(asteroid.credits == (frame >= 1198));
         }
     }
-    fprintf(stderr, "Three deaths, final score 00020, GAME OVER, credit and restart passed\n");
+    fprintf(stderr, "Three deaths, 00020, GAME OVER, initials, high scores, credit and restart passed\n");
 }
 
 int main(void)

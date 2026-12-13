@@ -21,9 +21,11 @@ static SDL_AudioDeviceID cabinet_device;
 static struct {
     int thrust, beat, shot, blast, bonus;
     int beat_centihz, beat_duty, beat_phase, beat_filtered;
+    int saucer_sweep, saucer_phase, saucer_filtered;
     int shot_phase, bonus_phase;
     int rumble, blast_noise, sample_period;
     uint32_t noise;
+    uint8_t saucer_enabled, saucer_large;
     uint8_t paused;
 } cabinet_audio;
 static int speaker;
@@ -60,6 +62,11 @@ static void cabinet_sound(uint8_t event, uint8_t value)
         cabinet_audio.beat_phase = 0;
         cabinet_audio.beat = BEAT_SAMPLES;
         break;
+    case AST_SOUND_SAUCER:
+        /* $3c00 gates the sound independently of the size at $3c02. */
+        cabinet_audio.saucer_enabled = value != 0;
+        if (value) cabinet_audio.saucer_large = value == 2;
+        break;
     }
     if (cabinet_device) SDL_UnlockAudioDevice(cabinet_device);
 }
@@ -92,6 +99,26 @@ static int cabinet_heartbeat(void)
     return cabinet_audio.beat_filtered;
 }
 
+/* The slow 555 sweeps the 566 triangle oscillator through a 920 Hz
+ * range. Both phases keep advancing when the output is muted. Counting
+ * quarter-Hz steps gives 5.75 Hz for large saucers and 8.25 Hz for small. */
+static int cabinet_saucer(void)
+{
+    const int turn = 4 * CABINET_RATE;
+    int sweep = cabinet_audio.saucer_sweep;
+    int large = cabinet_audio.saucer_large;
+    int ramp = sweep < turn / 2 ? sweep : turn - sweep;
+    int hz = (large ? 500 : 750) + (920 * ramp + turn / 4) / (turn / 2);
+    int tone = cabinet_tone(&cabinet_audio.saucer_phase, hz) / 4;
+    sweep += large ? 23 : 33;
+    cabinet_audio.saucer_sweep = sweep >= turn ? sweep - turn : sweep;
+
+    /* The 10 us low-pass retains about 1/8 of the previous sample. */
+    if (!cabinet_audio.saucer_enabled) tone = 0;
+    cabinet_audio.saucer_filtered = (cabinet_audio.saucer_filtered + 7 * tone) / 8;
+    return cabinet_audio.saucer_filtered;
+}
+
 static int cabinet_mix(void)
 {
     cabinet_audio.noise = cabinet_audio.noise * 1664525u + 1013904223u;
@@ -111,6 +138,7 @@ static int cabinet_mix(void)
         --cabinet_audio.shot;
     }
     mix += cabinet_heartbeat();
+    mix += cabinet_saucer();
     if (cabinet_audio.bonus) {
         /* $7bb4 gates the extra-ship tone with frame counter bit two.
          * The preview starts on an audible half of the pulse train. */
@@ -126,9 +154,11 @@ static void SDLCALL cabinet_samples(void *unused, Uint8 *out, int bytes)
     (void)unused;
     while (bytes >= 2) {
         int mix = cabinet_audio.paused ? 0 : cabinet_mix();
-        /* Smooth abrupt gates, pause and reset. Even all five effects
-         * at their peaks sum to at most 31,384 in signed 16-bit PCM. */
+        /* Smooth abrupt gates, pause and reset. Limit the final sum if
+         * all six effects coincide at their peaks. */
         speaker = (5 * speaker + mix) / 6;
+        if (speaker > INT16_MAX) speaker = INT16_MAX;
+        if (speaker < INT16_MIN) speaker = INT16_MIN;
         int16_t sample = (int16_t)speaker;
         memcpy(out, &sample, sizeof sample);
         out += 2;

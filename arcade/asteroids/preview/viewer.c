@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <SDL.h>
+#define VECTOR_CORNERS
 #include "vector.h"
 static void cabinet_sound(uint8_t event, uint8_t value);
 #define AST_SOUND(event, value) cabinet_sound((event), (value))
@@ -60,6 +61,7 @@ static void phosphor(void)
     /* Weights indexed by squared distance from the beam, including the
      * outer glow two pixels away. Only visible samples need a brush. */
     static const uint8_t line[] = {23, 5, 3, 0, 1, 1, 0, 0, 0};
+    static const uint8_t corner[] = {31, 10, 5, 0, 2, 1, 0, 0, 0};
     static const uint8_t spot[] = {42, 26, 13, 0, 6, 3, 0, 0, 1};
     memset(light, 0, sizeof light);
     for (int y = 0; y < VECTOR_HEIGHT; ++y) {
@@ -74,7 +76,8 @@ static void phosphor(void)
                     if ((dx || dy) && vector_pixels[y + dy][x + dx]) isolated = 0;
                 }
             }
-            const uint8_t *brush = isolated ? spot : line;
+            int sharp = vector_corners[y][x / 8] & (1u << (x % 8));
+            const uint8_t *brush = isolated ? spot : sharp ? corner : line;
             for (int dy = -2; dy <= 2; ++dy) {
                 if (y + dy < 0 || y + dy >= VECTOR_HEIGHT) continue;
                 for (int dx = -2; dx <= 2; ++dx) {

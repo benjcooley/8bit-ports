@@ -14,6 +14,58 @@ static int waiting;
 #include "../preview/viewer.c"
 #undef main
 
+/* Compare the same raster with and without a continuous beam path.
+ * A blank move back to the same vertex must still break the join. */
+static int turn_light(int x, int split)
+{
+    int row = VECTOR_HEIGHT - 1 - 16;
+    vector_clear();
+    vector_move(8, 16);
+    vector_draw(16, 16, 3);
+    if (split == 1) vector_move(16, 16);
+    if (split == 2) vector_draw(16, 16, 0);
+    vector_draw(x, 24, 3);
+    phosphor();
+    assert(vector_pixels[row][16] == 3);
+    return light[row][16];
+}
+
+static void check_corners(void)
+{
+    int right = turn_light(16, 0);
+    assert(right > turn_light(16, 1));
+    assert(right > turn_light(16, 2));
+    int acute = turn_light(12, 0);
+    assert(acute > turn_light(12, 1));
+    int obtuse = turn_light(20, 0);
+    assert(obtuse == turn_light(20, 1));
+
+    /* A square's first corner lights up only when its last side closes
+     * the path. The dot at (48, 8) keeps the wider shot highlight. */
+    int row = VECTOR_HEIGHT - 1 - 8;
+    vector_clear();
+    vector_move(8, 8);
+    vector_draw(24, 8, 3);
+    vector_draw(24, 24, 3);
+    vector_draw(8, 24, 3);
+    phosphor();
+    assert(light[row][8] == light[row - 16][8]);
+    assert(light[row][8] < light[row][24]);
+    vector_draw(8, 8, 3);
+    vector_move(48, 8);
+    vector_draw(48, 8, 3);
+    phosphor();
+    assert(light[row][8] == right && light[row][24] == right);
+    assert(light[row][48] == 3 * 42 && light[row][49] == 3 * 26);
+    assert(vector_pixels[row][48] == 3 && !vector_pixels[row][49]);
+    vector_clear();
+    vector_move(8, 8);
+    vector_draw(24, 8, 3);
+    phosphor();
+    assert(light[row][8] == light[row][24] && !light[row][48]);
+    assert(light[row][8] == 3 * (23 + 5 + 1));
+}
+
 static int scripted_event(SDL_Event *event)
 {
     static unsigned step;
@@ -67,6 +119,7 @@ static int scripted_event(SDL_Event *event)
 
 int main(int argc, char **args)
 {
+    check_corners();
     static const SDL_Scancode keys[] = {
         SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP,
         SDL_SCANCODE_SPACE, SDL_SCANCODE_H, SDL_SCANCODE_5, SDL_SCANCODE_1
@@ -85,6 +138,6 @@ int main(int argc, char **args)
     waiting = argc == 2 && !strcmp(args[1], "--paused");
     char *argv[] = {"viewer", waiting ? "--paused" : "--play", NULL};
     int status = preview_main(2, argv);
-    if (!status) puts("SDL dummy video, input latch, pause, reset and quit passed");
+    if (!status) puts("Vector corners, SDL dummy video, input latch, pause, reset and quit passed");
     return status;
 }

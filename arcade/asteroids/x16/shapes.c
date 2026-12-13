@@ -4,17 +4,21 @@
 #include <stdio.h>
 #include <stdint.h>
 
-static int last_x, last_y;
+/* A blank move breaks a path even when it returns to the same point. */
+static int last_x, last_y, moved;
 static void move_to(int x, int y)
 {
     last_x = x;
     last_y = y;
+    moved = 1;
 }
 
 static void line_to(int x, int y, int intensity)
 {
-    printf("%d %d %d %d %d\n", last_x, -last_y, x, -y, intensity);
-    move_to(x, y);
+    printf("%d %d %d %d %d %d\n", last_x, -last_y, x, -y, intensity, moved);
+    last_x = x;
+    last_y = y;
+    moved = 0;
 }
 
 #define AST_VECTOR_MOVE(x, y) move_to(x, y)
@@ -69,15 +73,23 @@ int main(void)
     for (unsigned i = 0; i < 24; ++i)
         object("blast", i, 0, (uint8_t)(0xa0 + i * 4), 0u);
     object("shot", 0, FIRST_SHOT, 18u, 0u);
+    for (uint8_t size = 1; size <= 2; ++size)
+        object("saucer", size - 1, SAUCER, size, 0u);
     for (unsigned i = 0; i < 10; ++i) {
         printf("@ digit %u\n", i);
         beam_position(0u, 0u, 1u);
         digit((uint8_t)i);
         finish();
     }
-    /* Four glyphs occupy 88 by 24 vector units. Split each notice
-     * into three pieces so it fits in the unused ship icon slots. */
-    for (unsigned i = 0; i < 9; ++i) {
+    for (unsigned i = 0; i < 26; ++i) {
+        printf("@ letter %u\n", i);
+        beam_position(0u, 0u, 1u);
+        emit(dvg_words[FONT_CALLS + 11u + i]);
+        finish();
+    }
+    /* Four glyphs occupy 88 by 24 vector units. Split the three
+     * prompts and the leaderboard heading into three pieces each. */
+    for (unsigned i = 0; i < 12; ++i) {
         printf("@ notice %u\n", i);
         beam_position(0u, 0u, 1u);
         letters((uint8_t)(4*i), 4u);

@@ -2,7 +2,7 @@
 ; from hardware lines or shaded art. Both use the same game loop.
 .setcpu "65C02"
 .include "layout.inc"
-.import position_x, position_y, kind
+.import position_x, position_y, kind, high_scores, initials
 .export video_init, prepare_sprites, publish_sprites, sprite_list
 addr_l = $9f20
 addr_m = $9f21
@@ -19,6 +19,7 @@ temp   = $2b
 ; During upload the sprite destination pointer is available as scratch.
 pass   = dest
 ink    = dest+1
+corner = slot
 
 .segment "RODATA"
 .include "sprites.inc"
@@ -34,7 +35,18 @@ glow_offset:
     .byte $ff,0, $ff,0, $ff,0, $ff,0    ; left
 .endif
 .segment "BSS"
-sprite_list: .res 48 * 8
+; Actor sprite indices match the object arrays. Keep the score and
+; eleven life icons after the last object, including the saucer.
+saucer_slot = 32
+actor_count = saucer_slot + 1
+first_life = actor_count + 5
+sprite_bytes = (first_life + 11) * 8
+sprite_list: .res sprite_bytes
+
+; Cabinet phases from asteroid_t.status that affect the sprite layout.
+final_frame = 2
+editing_name = 3
+attract_mode = 5
 
 .segment "CODE"
 .proc video_init
@@ -122,11 +134,15 @@ stroke:
     lda #6
     sta ctrl                    ; DCSEL 3, ADDR0
     lda (src),y
-    beq finished
-    sta addr_h                  ; minor-axis step
+    bne :+
+    jmp finished
+:   sta addr_h                  ; minor-axis step
     iny
     lda #7
     sta ctrl                    ; DCSEL 3, ADDR1
+    lda (src),y
+    and #8
+    sta corner
     lda #$44
     ldx pass
     bne dim
@@ -174,14 +190,28 @@ dim:
     iny
     lda (src),y
     tax
+    ; The first pixel at a sharp corner gets a white core and a
+    ; slightly stronger halo. No extra records or per-frame work.
+    lda corner
+    beq line
+    lda pass
+    beq :+
+    lda #$77
+    bra :++
+:   lda #$ff
+:   sta data1
+    dex
+    beq next
+line:
     lda ink
 :   sta data1                   ; FX chooses the destination nibble
     dex
     bne :-
+next:
     iny                         ; eight bytes per record
-    bne stroke
+    bne :+
     inc src+1
-    bra stroke
+:   jmp stroke
 finished:
     sec
     lda pass
@@ -333,12 +363,18 @@ advance:
     bmi explosion
     cpx #27
     beq player
-    bcs bullet
+    bcc rock
+    cpx #saucer_slot
+    beq saucer
+    ldx shot_id
+    jmp place
+rock:
     tay
     ldx rock_id,y
     jmp place
-bullet:
-    ldx shot_id
+saucer:
+    tay
+    ldx saucer_id-1,y         ; 1 small, 2 large
     jmp place
 player:
     ldy AST_ANGLE
@@ -361,23 +397,68 @@ explosion:
     jmp place
 .endproc
 
+; Both scores in RAM and the current score store four BCD digits in tens.
+.proc digit_pair
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr number
+    pla
+.endproc
 .proc number
     and #15
     tay
     ldx digit_id,y
     jsr place
+.endproc
+next_column:
     clc
     lda pos_x
     adc #15
     sta pos_x
+    bcc :+
+    inc pos_x+1
+:   rts
+
+.proc current_score
+    stz pos_x+1
+    stz pos_y+1
+    lda #62
+    sta pos_x
+    lda #27
+    sta pos_y
+    lda AST_SCORE+1
+    jsr digit_pair
+    lda AST_SCORE
+    jsr digit_pair
+    lda #0
+    jmp number
+.endproc
+
+; End screens reuse the fixed 49 records. Hide any records left over
+; from a previous screen, including partially filled score pages.
+.proc clear_tail
+:   lda dest
+    cmp #<(sprite_list+sprite_bytes)
+    bne more
+    lda dest+1
+    cmp #>(sprite_list+sprite_bytes)
+    beq done
+more:
+    jsr hide
+    bra :-
+done:
     rts
 .endproc
 
-; The last ship frees all eleven life slots. Use three for GAME OVER,
-; then three more for INSERT COIN or PUSH START after the explosion.
-; X selects the first four-letter piece. All text lies in columns 256..511.
+; X selects the first four-letter piece. These headings and prompts
+; occupy three records each, centered in columns 256..511.
 .proc message
     sta pos_x
+    lda #1
+    sta pos_x+1
     stx slot
     lda #3
     sta temp
@@ -394,33 +475,186 @@ explosion:
     rts
 .endproc
 
-.proc end_notice
-    lda #<(sprite_list+37*8)
-    sta dest
-    lda #>(sprite_list+37*8)
-    sta dest+1
-    inc pos_x+1
-    lda #79
+.proc prompt
+    lda #<429
     sta pos_y
-    ldx #0
-    lda #<277
-    jsr message
-    lda AST_STATUS
-    cmp #2
-    bne done
-    lda #249
-    sta pos_y
+    lda #>429
+    sta pos_y+1
     lda AST_CREDITS
     bne credited
     ldx #3
     lda #<267
-    jmp message
+    bra show
 credited:
+    lda AST_TICK
+    and #32
+    bne done
     ldx #6
     lda #<275
-    jmp message
+show:
+    jsr message
 done:
+    jmp clear_tail
+.endproc
+
+.proc letter
+    beq space
+    tay
+    ldx letter_id-1,y       ; 1..26 select A..Z
+    jsr place
+    jmp next_column
+space:
+    jsr hide
+    jmp next_column
+.endproc
+
+; The pattern upload pointer is free once VERA starts scanning out.
+rank = src
+rows_left = src+1
+.proc name
+    lda rank
+    asl
+    adc rank
+    sta slot
+    stz temp
+next:
+    lda AST_STATUS
+    cmp #editing_name
+    bne visible
+    lda temp
+    cmp AST_LETTER
+    bne visible
+    lda AST_TICK
+    and #16
+    beq visible
+    lda #0
+    bra draw
+visible:
+    ldx slot
+    lda initials,x
+draw:
+    jsr letter
+    inc slot
+    inc temp
+    lda temp
+    cmp #3
+    bne next
     rts
+.endproc
+
+.segment "RODATA"
+hints: .byte "LEFT RIGHT", "H TO ENTER"
+.segment "CODE"
+
+.proc hint
+    lda #250
+    sta pos_x
+    stz pos_x+1
+    lda #10
+    sta temp
+:   ldx slot
+    lda hints,x
+    sec
+    sbc #('A'-1)
+    bcs :+
+    lda #0
+:   jsr letter
+    inc slot
+    dec temp
+    bne :--
+    rts
+.endproc
+
+.proc enter_initials
+    lda AST_RANK
+    sta rank
+    lda #<305
+    sta pos_x
+    lda #>305
+    sta pos_x+1
+    lda #186
+    sta pos_y
+    jsr name
+    jsr current_score
+    stz slot
+    lda #>281
+    sta pos_y+1
+    lda #<281
+    sta pos_y
+    jsr hint
+    lda #<321
+    sta pos_y
+    jsr hint
+    jmp clear_tail
+.endproc
+
+; Five rows fit together with the heading and prompt. Only page the
+; table if there really is a sixth score. Each half lasts 128 ticks.
+.proc leaderboard
+    stz rank
+    lda high_scores+10
+    ora high_scores+11
+    bne pages
+    jsr hide
+    bra rows
+pages:
+    lda #<447
+    sta pos_x
+    lda #77
+    sta pos_y
+    lda #1
+    bit AST_TICK
+    bpl :+
+    ldx #5
+    stx rank
+    inc a
+:   jsr number
+rows:
+    lda #5
+    sta rows_left
+    lda #119
+    sta pos_y
+next:
+    lda rank
+    asl
+    tax
+    lda high_scores,x
+    ora high_scores+1,x
+    beq done
+    lda #230
+    sta pos_x
+    stz pos_x+1
+    phx
+    lda high_scores+1,x
+    jsr digit_pair
+    plx
+    lda high_scores,x
+    jsr digit_pair
+    lda #0
+    jsr number
+    ; Digits use the original baseline. Letter sprites are centered.
+    sec
+    lda pos_y
+    sbc #8
+    sta pos_y
+    bcs :+
+    dec pos_y+1
+:   lda #<370
+    sta pos_x
+    lda #>370
+    sta pos_x+1
+    jsr name
+    clc
+    lda pos_y
+    adc #60
+    sta pos_y
+    bcc :+
+    inc pos_y+1
+:   inc rank
+    dec rows_left
+    bne next
+done:
+    jmp prompt
 .endproc
 
 .proc prepare_sprites
@@ -430,10 +664,24 @@ done:
     sta dest+1
     stz slot
     lda AST_STATUS
-    cmp #2
-    bne actors
-    ; The final score stays visible while the cabinet waits for start.
-    ldx #32
+    cmp #final_frame
+    bcc actors
+    beq final
+    cmp #attract_mode
+    beq actors
+    stz pos_y+1
+    lda #69
+    sta pos_y
+    ldx #9
+    lda #<265
+    jsr message
+    lda AST_STATUS
+    cmp #editing_name
+    bne :+
+    jmp enter_initials
+:   jmp leaderboard
+final:
+    ldx #actor_count
 :   jsr hide
     dex
     bne :-
@@ -442,28 +690,22 @@ actors:
     jsr object
     inc slot
     lda slot
-    cmp #32
+    cmp #actor_count
     bne actors
 score:
-    ; The score holds four packed decimal digits in tens of points.
-    stz pos_x+1
-    stz pos_y+1
-    lda #62
-    sta pos_x
-    lda #27
+    jsr current_score
+    lda AST_STATUS
+    beq lives
+    cmp #attract_mode
+    bne :+
+    jmp prompt
+:   lda #79
     sta pos_y
-    .repeat 2, byte_index
-        lda AST_SCORE + 1-byte_index
-        lsr
-        lsr
-        lsr
-        lsr
-        jsr number
-        lda AST_SCORE + 1-byte_index
-        jsr number
-    .endrepeat
-    lda #0
-    jsr number
+    ldx #0
+    lda #<277
+    jsr message
+    jmp clear_tail
+lives:
     lda #100
     sta pos_x
     lda #52
@@ -487,10 +729,7 @@ more:
     lda slot
     cmp #11
     bcc next_life
-    lda AST_STATUS
-    beq :+
-    jmp end_notice
-:   rts
+    rts
 .endproc
 
 .proc publish_sprites
@@ -500,7 +739,7 @@ more:
     sta addr_m
     lda #$11
     sta addr_h
-    ; One full page of actors followed by half a page of HUD records.
+    ; One full page, then the remaining eight-byte records.
     ldx #0
 :   .repeat 16, i
         lda sprite_list+i,x
@@ -511,14 +750,15 @@ more:
     adc #16
     tax
     bne :-
-:   .repeat 16, i
+:   .repeat 8, i
         lda sprite_list+256+i,x
         sta data0
     .endrepeat
     txa
     clc
-    adc #16
+    adc #8
     tax
-    bpl :-
+    cpx #<sprite_bytes
+    bne :-
     rts
 .endproc

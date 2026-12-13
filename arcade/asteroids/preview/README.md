@@ -16,8 +16,12 @@ stay under `build/asteroids-vector/`.
 
 The [unfinished preview](../UNFINISHED.md) starts directly in one-player play.
 Use `--paused` to wait on the first frame until you press **P**.
-After **GAME OVER**, the final score stays on screen. **5** changes
-**INSERT COIN** to **PUSH START**. Press **1** or **Return** for a new game.
+After **GAME OVER**, qualifying scores open initials entry. Turn to
+choose a letter, hold **H** for three ticks to confirm and release it
+before confirming the next. Without input this screen times out after
+about a minute. The top ten scores and silent rock field then alternate.
+**5**, then **1** or **Return**, starts a new game and keeps the table.
+**R** clears it.
 The window title shows points, ships and credits. Sound effects are synthesized
 approximations. Gameplay continues if the audio device cannot open.
 
@@ -26,7 +30,7 @@ approximations. Gameplay continues if the audio device cannot open.
 | Left / right or A / D | Turn |
 | Up or W | Thrust |
 | Space | Fire |
-| H or either Shift | Hyperspace |
+| H or either Shift | Hyperspace or confirm an initial |
 | 5, then 1 or Return | Add a credit and start after game over |
 | P | Pause or resume |
 | R | Restart directly |
@@ -59,6 +63,9 @@ Unused words receive HALT. Invalid return-stack operations and lists that run
 longer than 16,384 instructions report an error. The alignment chart exercises
 all intensities, short and long spans, and line clipping. Static modes use a
 linear gray scale. Gameplay adds a narrow glow and wider isolated points.
+A separate one-bit mask marks joints with an included angle of 90° or
+less, including the closing vertex. The phosphor pass adds a brighter
+spot at those corners. Blank moves and stationary dots break the path.
 
 ## Beam interface
 

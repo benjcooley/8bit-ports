@@ -88,6 +88,47 @@ static void check_heartbeat(void)
     }
 }
 
+static void check_saucer(void)
+{
+    for (int size = 1; size <= 2; ++size) {
+        quiet();
+        cabinet_sound_reset();
+        cabinet_sound(AST_SOUND_SAUCER, size);
+        samples(output, CABINET_RATE);
+        assert(peak(0, CABINET_RATE) > 2000 && peak(0, CABINET_RATE) <= 3000);
+
+        /* Count complete carrier cycles in each quarter of the sweep
+         * for one second. A linear ramp averages 1/4 or 3/4 of the
+         * 920 Hz excursion, with one edge of uncertainty per window. */
+        int quarters = size == 1 ? 33 : 23;
+        int base = size == 1 ? 750 : 500;
+        int start = 0;
+        for (int n = 0; n < quarters; ++n) {
+            int end = (n + 1) * CABINET_RATE / quarters;
+            int mean = base + (n % 4 == 0 || n % 4 == 3 ? 230 : 690);
+            int count = rising(start, end - start);
+            assert(abs(count * quarters - mean) <= quarters);
+            start = end;
+        }
+
+        /* Repeated latch writes leave both phases running, including
+         * through an interval with the amplifier switched off. */
+        cabinet_sound(AST_SOUND_SAUCER, 0);
+        samples(reference, 256);  /* Drain the speaker before the replay. */
+        cabinet_sound_reset();
+        for (int frame = 0; frame < 60; ++frame) {
+            int muted = frame >= 20 && frame < 30;
+            cabinet_sound(AST_SOUND_SAUCER, muted ? 0 : size);
+            samples(reference + frame * CABINET_FRAME, CABINET_FRAME);
+        }
+        assert(!memcmp(reference, output, 20 * CABINET_FRAME * sizeof *output));
+        for (int i = 20 * CABINET_FRAME + 128; i < 30 * CABINET_FRAME; ++i)
+            assert(reference[i] == 0);
+        for (int i = 30 * CABINET_FRAME + 128; i < CABINET_RATE; ++i)
+            assert(reference[i] == output[i]);
+    }
+}
+
 static void effects(void)
 {
     quiet();
@@ -127,6 +168,7 @@ static void chord(void)
     cabinet_sound(AST_SOUND_EXPLODE, 4);
     cabinet_sound(AST_SOUND_BEAT, 1);
     cabinet_sound(AST_SOUND_EXTRA, 1);
+    cabinet_sound(AST_SOUND_SAUCER, 2);
 }
 
 static void delivery(void)
@@ -206,10 +248,11 @@ int main(void)
         dvg_words[i] = (uint16_t)(lo | (hi << 8));
     }
     check_heartbeat();
+    check_saucer();
     effects();
     delivery();
     controls();
     dummy_device();
-    puts("Five sound events, gate timing, callback boundaries, pause, reset and SDL dummy playback passed");
+    puts("Six sound events, both saucer sweeps, gate timing, callback boundaries, pause, reset and SDL dummy playback passed");
     return 0;
 }

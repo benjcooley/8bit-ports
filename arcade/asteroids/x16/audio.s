@@ -1,13 +1,13 @@
-; Asteroids effects at one update per display tick. The game sends six
+; Asteroids effects at one update per display tick. The game sends seven
 ; byte latches. Separate noise voices keep a rock hit from cancelling a
 ; ship explosion on the same tick. The heartbeat uses mono PCM.
 ; Pitch, amplitude and VERA noise rates approximate the analogue circuits.
 ;
 ; IRQs masked, FX disabled. Clobbers A, X, Y and VERA address generator 0.
-; Five PSG voices occupy $1f9c0..$1f9d3. No zero page is reserved.
+; Six PSG voices occupy $1f9c0..$1f9d7. No zero page is reserved.
 .setcpu "65C02"
 .import ast_audio_events
-.export audio_init, audio_tick, audio_pause, audio_stop
+.export audio_init, audio_tick, audio_pause, audio_stop, audio_sweep
 
 addr_l = $9f20
 addr_m = $9f21
@@ -25,7 +25,9 @@ rock   = 2
 ship   = 3
 bonus  = 4
 beat   = 5
-voices = 5
+siren  = 5                     ; PSG voice, independent of the PCM latch
+saucer = 6                     ; event index
+voices = 6
 
 .segment "BSS"
 state:
@@ -34,6 +36,9 @@ target:    .res voices
 playing:   .res voices
 changing:  .res 1
 beat_playing: .res 1
+sweep_phase: .res 2
+sweep_bin:   .res 1
+sweep_size:  .res 1
 state_size = * - state
 
 .segment "RODATA"
@@ -51,6 +56,8 @@ initial:
     .byte 0, noise
     .word 8053                 ; extra ship, 3000 Hz
     .byte 0, triangle
+    .word 0                    ; saucer siren
+    .byte 0, triangle
 .assert * - initial = 4 * voices, error, "Incomplete PSG voice table"
 
 ; The 1050 to 150 Hz sweep sampled at each frame's midpoint, in reverse.
@@ -61,6 +68,25 @@ shot_pitch:
 rock_pitch: .word 16106,8053,4027    ; 6000, 3000 and 1500 Hz noise clocks
 
 .include "thump.inc"
+
+; One turn is 65536. VGA runs at 25 MHz / (800 * 525) frames/s.
+; A large saucer sweeps 500..1420 Hz at 5.75 Hz and a small saucer
+; sweeps 750..1670 Hz at 8.25 Hz. Fold the phase to index a half wave.
+large_step = 6331
+small_step = 9083
+step_low:  .byte <small_step, <large_step
+step_high: .byte >small_step, >large_step
+sweep_offset:
+    .repeat 8, bin
+        .byte (bin * small_step + 1024) / 2048
+    .endrepeat
+    .repeat 8, bin
+        .byte (bin * large_step + 1024) / 2048
+    .endrepeat
+siren_pitch:
+    .repeat 128, pos
+        .word 1342 + (2470 * pos + 63) / 127
+    .endrepeat
 
 ; Nearest PSG gain for each linear amplitude from 0/63 through 63/63.
 ; Include both stereo gates only for audible samples.
@@ -109,7 +135,8 @@ select_psg:
     rts
 
 consume:
-    ldx #voices-1
+    stz ast_audio_events+saucer
+    ldx #bonus
 :   stz ast_audio_events,x
     dex
     bpl :-
@@ -193,6 +220,7 @@ breakup:
 
 heartbeat:
     jsr beat_tick
+    jsr siren_tick
     jsr consume
     bra present
 
@@ -305,4 +333,83 @@ play:
     sta pcm_ctrl
     lda #pcm_speed
     sta pcm_rate
+    rts
+
+; Only change pitch between ticks. Tying phase to the video clock keeps
+; the sweep at the same rate even when a busy frame skips a pitch write.
+siren_tick:
+    stz target+siren
+    lda ast_audio_events+saucer
+    beq silent
+    dec a
+    sta sweep_size
+    lda #32
+    sta target+siren
+silent:
+    ldx sweep_size
+    clc
+    lda sweep_phase
+    adc step_low,x
+    sta sweep_phase
+    lda sweep_phase+1
+    adc step_high,x
+    sta sweep_phase+1
+    stz sweep_bin
+    lda target+siren
+    beq done_sweep
+    lda #0
+    bra tune
+
+; Scanline bit 8 lives in IEN, bits 7..0 in IRQLINE_L. Update at most
+; once per 64 lines. The next VSYNC starts a fresh frame at bin zero.
+audio_sweep:
+    lda target+siren
+    beq done_sweep
+    lda $9f26
+    and #$40
+    cmp #$40
+    lda $9f28
+    ror
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    cmp sweep_bin
+    bcc done_sweep
+    beq done_sweep
+    sta sweep_bin
+    pha
+    jsr select_psg
+    pla
+tune:
+    ldx sweep_size
+    beq :+
+    ora #8
+:   tax
+    lda sweep_offset,x
+    clc
+    adc sweep_phase+1
+    bpl :+
+    eor #$ff
+:   asl
+    tax
+    lda #psg+4*siren
+    sta addr_l
+    lda sweep_size
+    beq small
+    lda siren_pitch,x
+    sta data0
+    lda siren_pitch+1,x
+    sta data0
+    rts
+small:
+    clc
+    lda siren_pitch,x
+    adc #<671                   ; small saucer adds 250 Hz
+    sta data0
+    lda siren_pitch+1,x
+    adc #>671
+    sta data0
+done_sweep:
     rts
