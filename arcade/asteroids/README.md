@@ -1,0 +1,130 @@
+# Asteroids arcade
+
+[Unfinished](UNFINISHED.md) · [SDL preview and controls](preview/README.md)
+
+The one-player preview runs a C translation of part of the rev 4 board
+program. Turn, thrust, fire and try hyperspace. Large rocks split into
+smaller ones. Clearing a field starts a larger wave. The preview starts
+directly in play with three ships.
+
+From the cc8b checkout, with SDL2, `sdl2-config`, Python 3 and a C99
+compiler installed, run the following command.
+
+```sh
+python3 ports/arcade/asteroids/preview/run.py
+```
+
+The launcher defaults to `~/Downloads/asteroid.zip` and accepts another
+path as its first argument. It loads only the 2,048-byte vector chip
+`035127-02.np3` for graphics, lettering and a sine table. The original
+CPU program is used for comparison tests. Supply your own local archive.
+
+Use **Left** and **Right** to turn, **Up** to thrust, **Space** to fire
+and **H** to enter hyperspace. After losing the last ship, press **5** then
+**1** for another game. **P** pauses, **R** resets and **Esc** closes.
+
+## Source and data
+
+[asteroids_arcade.c](asteroids_arcade.c) contains the game core and the
+digital vector display-list reader. The caller loads the vector words
+little-endian starting at word index `0x800`. Call `asteroid_reset()` once
+and `asteroid_frame(buttons)` for each game tick. The core writes a new
+list from word zero. The adapter clears its drawing surface, resets the
+beam with `dvg_reset()` and calls `dvg_step()` until HALT or a fault.
+A separate command limit prevents an invalid list from trapping the host.
+
+The instruction format follows the [Hitch-Hacker’s Guide to the Atari
+Digital Vector Generator](https://arcarc.xmission.com/PDF_Arcade_Atari_Kee/Hitch-Hacker%E2%80%99s%20Guide%20to%20the%20Atari%20Digital%20Vector%20Generator.pdf).
+This reader computes integer endpoints. Twelve-bit signed positions,
+truncating displacements, out-of-range scale handling and checked return
+stack errors are implementation conventions awaiting hardware validation.
+The SDL adapter owns rendering, keys, the preview clock and synthesized
+audio. The core uses 21 bytes of frequently accessed game state, 18 bytes
+of beam state, 224 bytes of object arrays and 8 KiB of display memory.
+Only the desktop adapter allocates a full-resolution intensity buffer.
+
+## Checks
+
+Run from a cc8b checkout containing this repository under `ports/`. Build
+the release tools and ensure GNU GCC, Clang, Rust, ca65 and ld65 are on
+the path. Only the original-instruction comparison requires py65.
+
+```sh
+cargo build --release --manifest-path compiler/Cargo.toml --bins
+game=ports/arcade/asteroids
+python3 "$game/tests/rom.py"
+python3 "$game/tests/run.py"
+python3 -m venv build/asteroids/env
+build/asteroids/env/bin/python -m pip install py65
+build/asteroids/env/bin/python "$game/tests/original.py" --cc clang
+python3 "$game/tests/vector.py" --archive ~/Downloads/asteroid.zip
+python3 "$game/tests/sound.py"
+```
+
+- `rom.py` verifies the three CPU chips, vector chip and C8 timing PROM.
+  It joins EF2, H2 and J2 at `$6800`, creates local raw and annotated
+  listings plus a function index, then reassembles each listing with
+  as8b. Both match all 6,144 CPU bytes. da8b identified 71 routines
+  and reached 5,489 bytes with no overlapping instructions. The one
+  stopped path is a known false fallthrough. At `$76eb`, `LDY #0` sets
+  the zero flag and the following `BEQ` always branches. The byte at
+  `$76ef` stays data and the aim calculation starts at `$76f0`.
+  Generated data and listings stay outside Git.
+- `run.py` runs both GCC and Clang, then compares the traces against linked
+  6502 and Z80 code at `-O1` and `-O0 --debug-contracts`. The 65816 check
+  links only. Host cases cover all 65,536 first words at all 16 global
+  scales with a generated second operand. Native execution checks 196,632
+  beam snapshots, including one scale per first word and boundary cases.
+  Inactive stack entries are ignored. Separate host checks inject collisions,
+  a score rollover, a final fragment and a ship death. After reset, 1,024
+  uninjected game ticks plus the initial snapshot compare live game state,
+  every object slot and every emitted display word. The script finished with
+  160 points and two ships.
+- `vector.py` checks geometry, fault handling, SDL event handling and a
+  separate 300-frame display replay. `sound.py` exercises the synthesizer
+  and dummy audio device. [Preview checks](preview/README.md#checks)
+  describe the adapter tests.
+
+### Board comparison
+
+`original.py` runs the supplied instructions on a test CPU and compares
+selected effects with both host C and linked cc8b 6502. Inputs cover every
+random seed, angle and signed rock speed, all angles and steering switches
+at both tick parities and four velocity pairs, and six wave sizes with
+256 seeds each. Wave probes start after the intermission with no saucer
+and seeded low position bytes. These routine checks cover part of the board behavior. Full-game
+equivalence remains unverified.
+
+Each pair below is the board followed by cc8b. Sizes count distinct
+executed opcode bytes. Mean instructions and cycles include helpers and
+RTS, excluding caller setup.
+
+| Routine | Cases | Bytes | Instructions | Cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Random sequence | 65,536 | 28 / 63 | 11.5 / 27.0 | 42.0 / 80.0 |
+| Sine | 256 | 29 / 96 | 10.5 / 47.0 | 32.5 / 128.5 |
+| Rock speed | 256 | 28 / 52 | 6.8 / 12.1 | 19.3 / 31.6 |
+| Steering | 16,384 | 212 / 362 | 33.2 / 94.4 | 101.0 / 265.4 |
+| Wave launch | 1,536 | 228 / 563 | 1,165.6 / 3,152.5 | 4,248.8 / 9,537.1 |
+
+Counting shared instructions once gives 444 and 935 bytes. Checking sign
+before comparing byte limits reduced the translated rock speed routine
+from 103 to 52 executed bytes. The next gaps include address arithmetic
+for the odd-byte sine table, temporary storage for word shifts and
+repeated random draws during wave launch.
+
+### Linked core cost
+
+`-O1` code sizes include the list reader. The run totals cover only
+`asteroid_frame` over the 1,024-tick test. They exclude display-list
+execution, rasterization, audio, reset and caller setup.
+
+| Target | Code bytes | Instructions | Total clocks | Peak clocks per tick |
+| --- | ---: | ---: | ---: | ---: |
+| NMOS 6502 | 5,232 | 10,048,288 | 29,177,843 | 43,411 |
+| Z80 | 3,791 | 7,163,464 | 60,910,992 | 89,983 |
+| 65816 | 5,290 | Link only | — | — |
+
+A target still needs enough time for drawing and clearing lines. The
+desktop surface alone occupies 768 KiB. Measure a reduced-resolution
+renderer and an erase strategy before choosing a retro target.

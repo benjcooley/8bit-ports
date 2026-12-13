@@ -1,0 +1,180 @@
+/* Exercise the same event binding and SDL callback as the cabinet. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <SDL.h>
+
+static void cabinet_sound(uint8_t event, uint8_t value);
+#define AST_SOUND(event, value) cabinet_sound((event), (value))
+#include "../asteroids_arcade.c"
+#include "../preview/sound.h"
+
+enum { SAMPLES = 90 * CABINET_FRAME };
+static int16_t reference[SAMPLES], output[SAMPLES];
+
+static void samples(int16_t *dest, int count)
+{
+    cabinet_samples(NULL, (Uint8 *)dest, (int)(count * sizeof *dest));
+}
+
+static int peak(int start, int end)
+{
+    int high = 0;
+    for (int i = start; i < end; ++i) {
+        int value = abs(output[i]);
+        if (value > high) high = value;
+    }
+    return high;
+}
+
+static int rising(int start, int length)
+{
+    int count = 0;
+    for (int i = start + 1; i < start + length; ++i)
+        if (output[i - 1] <= 0 && output[i] > 0) ++count;
+    return count;
+}
+
+static void quiet(void)
+{
+    cabinet_sound_reset();
+    samples(output, 256);
+    assert(!peak(128, 256));
+}
+
+static void effects(void)
+{
+    int low = 0;
+    for (int pitch = 1; pitch <= 2; ++pitch) {
+        quiet();
+        cabinet_sound(AST_SOUND_BEAT, pitch);
+        samples(output, SAMPLES);
+        assert(peak(0, 800) > 2000 && !peak(4 * CABINET_FRAME + 128, SAMPLES));
+        int crossings = rising(0, 4 * CABINET_FRAME);
+        if (pitch == 1) low = crossings;
+        else assert(low && crossings > low);
+    }
+    quiet();
+    cabinet_sound(AST_SOUND_FIRE, 1);
+    samples(output, SAMPLES);
+    assert(rising(0, 3200) > 2 * rising(9600, 3200));
+    assert(peak(0, 800) > 2000 && !peak(16 * CABINET_FRAME + 128, SAMPLES));
+    for (int size = 0; size <= 4; size = size ? size * 2 : 1) {
+        quiet();
+        cabinet_sound(AST_SOUND_EXPLODE, size);
+        samples(output, SAMPLES);
+        assert(peak(0, 800) > peak(60 * CABINET_FRAME, 63 * CABINET_FRAME));
+        assert(!peak(63 * CABINET_FRAME + 128, SAMPLES));
+    }
+    quiet();
+    cabinet_sound(AST_SOUND_EXTRA, 1);
+    samples(output, SAMPLES);
+    for (int frame = 0; frame < 90; ++frame) {
+        int level = peak(frame * CABINET_FRAME + 128, (frame + 1) * CABINET_FRAME);
+        if (frame < 88 && !(frame & 4)) assert(level > 500);
+        else assert(level == 0);
+    }
+    quiet();
+    cabinet_sound(AST_SOUND_THRUST, 1);
+    samples(output, SAMPLES);
+    assert(peak(0, 800) > 200 && peak(SAMPLES - 800, SAMPLES) > 200);
+    cabinet_sound(AST_SOUND_THRUST, 0);
+    samples(output, 800);
+    assert(!peak(400, 800));
+}
+
+static void chord(void)
+{
+    quiet();
+    cabinet_sound(AST_SOUND_THRUST, 1);
+    cabinet_sound(AST_SOUND_FIRE, 1);
+    cabinet_sound(AST_SOUND_EXPLODE, 4);
+    cabinet_sound(AST_SOUND_BEAT, 1);
+    cabinet_sound(AST_SOUND_EXTRA, 1);
+}
+
+static void delivery(void)
+{
+    /* No video ticks during 1.5 seconds of sound. Buffer boundaries
+     * must not affect pitch, noise, note gates or the filter tail. */
+    chord();
+    samples(reference, SAMPLES);
+    chord();
+    for (int pos = 0; pos < SAMPLES;) {
+        int count = 1 + (pos * 73) % 1024;
+        if (count > SAMPLES - pos) count = SAMPLES - pos;
+        samples(output + pos, count);
+        pos += count;
+    }
+    assert(!memcmp(reference, output, sizeof output));
+    assert(peak(0, SAMPLES) < 32000);
+    chord();
+    samples(output, 512);
+    int remaining = cabinet_audio.shot;
+    cabinet_sound_pause(1);
+    samples(output, 1024);
+    assert(cabinet_audio.shot == remaining && !peak(128, 1024));
+    cabinet_sound_pause(0);
+    samples(output, 1024);
+    assert(cabinet_audio.shot == remaining - 1024 && peak(0, 1024));
+    quiet();
+}
+
+static void controls(void)
+{
+    quiet();
+    asteroid_reset();
+    asteroid_frame(AST_COIN);
+    asteroid_frame(AST_START);
+    int beat = 0, thrust = 0, shot = 0;
+    for (int frame = 0; frame < 90; ++frame) {
+        asteroid_frame(frame < 20 ? AST_THRUST | (frame == 8 ? AST_FIRE : 0) : 0);
+        beat |= cabinet_audio.beat;
+        thrust |= cabinet_audio.thrust;
+        shot |= cabinet_audio.shot;
+        samples(output, CABINET_FRAME);
+    }
+    assert(beat && thrust && shot && !cabinet_audio.thrust);
+    asteroid.score = 0x0990;
+    kind[0] = 1;
+    break_rock(0);
+    assert(cabinet_audio.bonus && cabinet_audio.blast);
+}
+
+/* Never use a real output device. Check that the device thread keeps
+ * consuming a shot even while the main thread does no work. */
+static void dummy_device(void)
+{
+    assert(!SDL_setenv("SDL_AUDIODRIVER", "dummy", 1));
+    assert(cabinet_sound_open());
+    assert(!strcmp(SDL_GetCurrentAudioDriver(), "dummy"));
+    cabinet_sound(AST_SOUND_FIRE, 1);
+    Uint32 start = SDL_GetTicks();
+    for (;;) {
+        SDL_LockAudioDevice(cabinet_device);
+        int done = !cabinet_audio.shot;
+        SDL_UnlockAudioDevice(cabinet_device);
+        if (done) break;
+        assert(SDL_GetTicks() - start < 3000);
+        SDL_Delay(10);
+    }
+    cabinet_sound_close();
+    SDL_Quit();
+}
+
+int main(void)
+{
+    for (int i = 0x800; i < 0xc00; ++i) {
+        int lo = getchar(), hi = getchar();
+        assert(hi != EOF);
+        dvg_words[i] = (uint16_t)(lo | (hi << 8));
+    }
+    effects();
+    delivery();
+    controls();
+    dummy_device();
+    puts("Five sound events, gate timing, callback boundaries, pause, reset and SDL dummy playback passed");
+    return 0;
+}
