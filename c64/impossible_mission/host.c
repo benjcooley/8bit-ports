@@ -564,14 +564,34 @@ static void im_host_sync_vic(c64_vic_view_t *view)
             /* $B646..$B68D: map live corridor map + frame tiles into $5C50..$5FAF */
             memcpy(&pocket_charset[0x0450u], im_map, IM_MAP_BYTES);
             memcpy(&pocket_charset[0x0780u], minimap_border_tiles, sizeof(minimap_border_tiles));
+            /* $B716..$B725: sprite $36 ($4D80) = 2x3 pixel minimap cursor */
+            memset(&host_sprites[0x0d80u], 0, 64u);
+            host_sprites[0x0d80u] = 0xc0u;
+            host_sprites[0x0d83u] = 0xc0u;
+            host_sprites[0x0d86u] = 0xc0u;
         } else {
             memcpy(&pocket_charset[0x0450u], im_piece_work, IM_WORK_BYTES);
+            if (im_state.pocket_ui == 2u && im_state.pocket_drag < IM_PIECE_SLOTS) {
+                /* $3FA9..$3FFF: pack 6x3-tile dragged piece into sprites $36 (left) & $37 (right). */
+                const uint8_t *src = &im_piece_work[(uint16_t)im_state.pocket_drag * IM_CARD_BYTES];
+                uint8_t *s36 = &host_sprites[0x36u * 64u];
+                uint8_t *s37 = &host_sprites[0x37u * 64u];
+                uint8_t y;
+                memset(s36, 0, 64u);
+                memset(s37, 0, 64u);
+                for (y = 0u; y < 21u; ++y) {
+                    uint8_t tr = (uint8_t)(y >> 3);
+                    uint8_t py = (uint8_t)(y & 7u);
+                    const uint8_t *row_p = src + (uint16_t)tr * 48u + py;
+                    s36[y * 3u + 0u] = row_p[0u];
+                    s36[y * 3u + 1u] = row_p[8u];
+                    s36[y * 3u + 2u] = row_p[16u];
+                    s37[y * 3u + 0u] = row_p[24u];
+                    s37[y * 3u + 1u] = row_p[32u];
+                    s37[y * 3u + 2u] = row_p[40u];
+                }
+            }
         }
-        /* $B716..$B725: sprite $36 ($4D80) = 2x3 pixel minimap cursor */
-        memset(&host_sprites[0x0d80u], 0, 64u);
-        host_sprites[0x0d80u] = 0xc0u;
-        host_sprites[0x0d83u] = 0xc0u;
-        host_sprites[0x0d86u] = 0xc0u;
         for (i = 15u; i < 25u; ++i) {
             host_splits[i].enabled = 1u;
             host_splits[i].bg_color = 0x00u;
@@ -591,7 +611,7 @@ static void im_host_sync_vic(c64_vic_view_t *view)
         if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu ||
             im_state.search_popup != 0u) {
             /* $5000..$508F: Simon-Says rooms AND search popup box overlay tiles $00..$11. */
-            memcpy(room_charset, im_simon_buf, sizeof(im_simon_buf));
+            memcpy(room_charset, im_simon_buf, 144u);
             view->charset = room_charset;
         } else {
             view->charset = &vic_bank1[0x1000u];

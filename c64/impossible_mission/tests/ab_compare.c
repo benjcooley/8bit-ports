@@ -272,7 +272,7 @@ static void render_port_rgba(uint8_t *rgba)
     view.color = im_color;
     if (im_state.charset_sel == 1u) {
         if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu) {
-            memcpy(port_room_charset, im_simon_buf, sizeof(im_simon_buf));
+            memcpy(port_room_charset, im_simon_buf, 144u);
             view.charset = port_room_charset;
         } else {
             view.charset = &vic_bank1[0x1000u];

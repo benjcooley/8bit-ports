@@ -317,7 +317,8 @@ def main() -> None:
         "im_generate_cards", "im_compose_puzzle_piece", "im_generate_puzzles",
         "im_simon_fill_board", "im_simon_light_cell", "im_search_box_io",
         "im_init_bitrev", "im_check_puzzle_solved", "im_pocket_combine_slots",
-        "im_flip_piece_h", "im_flip_piece_v", "im_mul144",
+        "im_flip_piece_h", "im_flip_piece_v", "im_mul144", "im_minimap_cursor_tick",
+        "im_draw_minimap",
     }
     bank5_all = bank5_tramp | {
         "im_apply_card_border", "im_apply_cutout_mask", "im_flip_buf_h", "im_flip_buf_v",
@@ -330,7 +331,7 @@ def main() -> None:
     }
     bank6_all = bank6_tramp | {
         "im_pocket_open", "im_pocket_refresh_tray", "im_pocket_sync_frame",
-        "im_pocket_save_undo", "im_pocket_beep", "im_ending_draw_score",
+        "im_pocket_draw_clock", "im_pocket_save_undo", "im_pocket_beep", "im_ending_draw_score",
         "im_end_puts", "im_score_add_bcd", "im_bcd_sub8",
         "im_copy144", "im_zero144",
         "im_terminal_open", "im_terminal_close", "im_term_rle_decode",
