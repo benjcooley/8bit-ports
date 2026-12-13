@@ -42,14 +42,25 @@ uint16_t galaga_step_screen(uint16_t address)
     return (uint16_t)(address - 0x20u);
 }
 
+/* An adapter with a block transfer can clear the 28 by 32 interior in
+ * one operation. Keep the four edge rows and their score cells intact. */
+#ifndef GALAGA_CLEAR_INTERIOR
+static void galaga_clear_interior(void)
+{
+    uint16_t i;
+    for (i = 0x40u; i < 0x3c0u; ++i) EB_HW_TILE_WRITE(i, 0x24u);
+    for (i = 0x40u; i < 0x3c0u; ++i) EB_HW_COLOR_WRITE(i, 0u);
+}
+#define GALAGA_CLEAR_INTERIOR() galaga_clear_interior()
+#endif
+
 /* $0160..0184. Each overlapping LDIR propagates the initial byte through
  * 0x380 cells. HL ends on the last copied byte, so the first RST $18 fill
  * overwrites color $87bf. The final cell at $87ff stays untouched. */
 void galaga_clear_screen(void)
 {
     uint16_t i;
-    for (i = 0x40u; i < 0x3c0u; ++i) EB_HW_TILE_WRITE(i, 0x24u);
-    for (i = 0x40u; i < 0x3c0u; ++i) EB_HW_COLOR_WRITE(i, 0u);
+    GALAGA_CLEAR_INTERIOR();
     for (i = 0x3bfu; i < 0x3dfu; ++i) EB_HW_COLOR_WRITE(i, 4u);
     for (i = 0x3dfu; i < 0x3ffu; ++i) EB_HW_COLOR_WRITE(i, 0x4eu);
 }

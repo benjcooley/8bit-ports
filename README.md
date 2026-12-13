@@ -11,7 +11,7 @@ its own graphics, sound, input and timing code.
 | [Pac-Man](arcade/pacman/README.md) | Playable on desktop and Commander X16 | [Source](arcade/pacman/pacman_arcade.c) |
 | [Donkey Kong](arcade/dkong/README.md) | Playable on [Commander X16](arcade/dkong/x16/README.md) and [desktop](arcade/dkong/preview/README.md). All four boards, alternating two-player games and high-score entry. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
 | [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Inputs, sound commands, spawn and the first active-play interrupt. Movement remains open. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
-| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop preview](arcade/galaga/preview/README.md) through the first formation clear. Five entry groups, steering, shooting and scoring. Enemy attacks and audio remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
+| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop](arcade/galaga/preview/README.md) and [Wildbits K2](arcade/galaga/k2/README.md) previews through the first formation clear. Five entry groups, steering, shooting and scoring. Enemy attacks and audio remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
 
 ## Pac-Man · Arcade to Commander X16
 

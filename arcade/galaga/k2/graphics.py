@@ -1,0 +1,127 @@
+"""Pack the preview's verified display data for a sideways K2 tilemap and sprites."""
+from collections import defaultdict
+from struct import pack
+
+
+def pen(strip, row):
+    bits = strip >> (3 - (row & 3))
+    return (bits & 1) | ((bits >> 3) & 2)
+
+
+def tilemap():
+    """Map every board address once, including the 16 invisible corner cells."""
+    address = [None] * 1024
+    # Opaque black frame. A sprite entering the playfield cannot leak into it.
+    screen = bytearray([128, 7] * (40 * 30))
+    for y in range(28):
+        for x in range(36):
+            if x < 2:
+                cell = 0x3c0 + x * 32 + y + 2
+            elif x >= 34:
+                cell = (x - 34) * 32 + y + 2
+            else:
+                cell = (y + 2) * 32 + x - 2
+            offset = 2 * ((y + 1) * 40 + x + 2)
+            address[cell] = 0x8000 + offset
+            screen[offset:offset+2] = bytes(2)
+    spare = 0x8000 + len(screen)
+    for i, value in enumerate(address):
+        if value is None:
+            address[i] = spare
+            spare += 2
+    if len(set(address)) != 1024 or spare != 0x8980:
+        raise ValueError("Rotated tile map lost a board cell")
+    return pack("<1024H", *address), screen
+
+
+def tile_sets(art, lookup, cluts):
+    # One physical tile set can share four palettes as long as every
+    # transparent pen agrees. Pen zero need not be the transparent one.
+    groups = defaultdict(list)
+    for i in range(0, 256, 4):
+        colors = lookup[i:i+4]
+        group = groups[tuple(c == 15 for c in colors)]
+        if colors not in group:
+            group.append(colors)
+    attributes = {}
+    tiles = bytearray()
+    for mask, choices in groups.items():
+        for first in range(0, len(choices), 4):
+            bank = len(tiles) // 8192
+            if bank >= 8:
+                raise ValueError("Too many tile sets")
+            base = 4 + bank * 4
+            for palette, colors in enumerate(choices[first:first+4]):
+                attributes[colors] = bank | (palette << 3)
+                for i, index in enumerate(colors):
+                    cluts[palette][base + i] = 16 + index
+            pens = [0 if clear else base + i for i, clear in enumerate(mask)]
+            for code in range(128):
+                for y in range(8):
+                    for x in range(8):
+                        strip = art[16 * code + y + (8 if x < 4 else 0)]
+                        tiles.append(pens[pen(strip, x)])
+    return bytes(attributes[lookup[i:i+4]] for i in range(0, 256, 4)), tiles
+
+
+def picture(art, code, flags, base):
+    """Rotate one object left. Wide points labels occupy a padded 32×32 square."""
+    size = 32 if flags & 8 else 16
+    height = 32 if flags & 4 else 16
+    image = bytearray(size * size)
+    for y in range(size):
+        u = size - y - 1 if flags & 2 else y
+        for x in range(height):
+            v = height - x - 1 if flags & 1 else x
+            part = (code + 2 * (u // 16) + v // 16) & 127
+            offset = (u & 7) + ((u & 8) << 2) + ((v & 12) << 1)
+            color = pen(art[64 * part + offset], v)
+            if color:
+                image[size * y + x] = base + color
+    return image
+
+
+def segments(data):
+    """Yield PGZ segments in CPU address space. VICKY sees contiguous RAM."""
+    messages, chars, objects = data[:539], data[539:4635], data[4635:12827]
+    rgb, tiles, sprites = data[-544:-512], data[-512:-256], data[-256:]
+    cluts = [[None] * 64 for _ in range(4)]
+    inks, atlas = tile_sets(chars, tiles, cluts)
+    cells, screen = tilemap()
+    yield 0x6000, messages
+    yield 0x6300, inks
+    yield 0x6800, cells
+    yield 0x7000, bytes([0x24, inks[0]]) * 32
+    yield 0x8000, screen
+    yield 0x10000, atlas
+    yield 0x20000, bytes([1]) * 64  # set 7, tile 128, opaque border
+    # A quartet shares the same pens across CLUTs. All sprite shades used
+    # in the opening wave have transparent pen zero. Shade 15 is unused.
+    small = bytearray()
+    for group in range(4):
+        base = 40 + 4 * group
+        for palette in range(4):
+            ink = 4 * group + palette
+            colors = sprites[4 * ink:4 * ink + 4]
+            if ink < 15 and (colors[0] != 15 or 15 in colors[1:]):
+                raise ValueError("Unexpected sprite transparency")
+            for i, index in enumerate(colors):
+                cluts[palette][base + i] = index
+        for flags in range(4):
+            for code in range(128):
+                small.extend(picture(objects, code, flags, base))
+        # The large object path in the current core emits only full blasts
+        # at $44/$48 and half-height score cards starting at $3b.
+        for code in (0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x44, 0x48):
+            flags = 12 if code in (0x44, 0x48) else 8
+            yield 0x400000 + (group << 16) + (code - 0x38) * 1024, picture(
+                objects, code, flags, base)
+    yield 0x200000, small
+    levels = (0, 33, 71, 104, 151, 184, 222, 255)
+    blue = (0, 81, 174, 255)
+    palette = bytearray()
+    for clut in cluts:
+        for entry in clut:
+            value = 0 if entry is None else rgb[entry]
+            palette.extend((blue[value >> 6], levels[(value >> 3) & 7], levels[value & 7], 0))
+    yield 0x6400, palette

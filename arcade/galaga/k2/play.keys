@@ -1,0 +1,24 @@
+# Before each game tick (tick 1 starts at 0). Buy one credit, then start.
+0 5 down
+1 5 up
+3 1 down
+4 1 up
+# Two shots converge on the same tick. Inspect hits and large blasts.
+460 Space down
+461 Space up
+472 Space down
+473 Space up
+# Hold one direction across a shot, and tap fire within a single poll.
+550 Right down
+560 Space down
+561 Space up
+566 Right up
+574 Left down
+580 Space down
+580 Space up
+596 Left up
+# Both directions pressed, then release just one.
+750 Left down
+753 Right down
+755 Left up
+759 Right up

@@ -1,6 +1,6 @@
 # Galaga · Stage 1 opening
 
-[Play the desktop preview](preview/README.md) · [C source](galaga_arcade.c) · [Unfinished work](UNFINISHED.md)
+[Play on the Wildbits K2](k2/README.md) · [Desktop preview](preview/README.md) · [C source](galaga_arcade.c) · [Unfinished work](UNFINISHED.md)
 
 Insert a credit, start, steer and fire through all five entry groups.
 Enemies settle into a moving formation. You can shoot them in flight or
@@ -121,7 +121,7 @@ after building cc8b.
 
 ```sh
 mkdir -p build/galaga
-for cpu in z80 6502; do
+for cpu in z80 6502 65816; do
     compiler/target/release/cc8b --whole-program --target "$cpu" -O1 --link \
         --entry galaga_reset --entry galaga_frame ports/arcade/galaga/galaga_arcade.c \
         -o "build/galaga/$cpu.bin"
@@ -130,8 +130,9 @@ done
 
 | CPU | Code bytes | Constant bytes | Image bytes | BSS bytes | Zero page bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 | 10,560 | 538 | 11,098 | 3,504 | — |
-| 6502 | 11,808 | 572 | 12,380 | 3,391 | 140 |
+| Z80 | 10,546 | 538 | 11,084 | 3,504 | — |
+| 6502 | 11,775 | 572 | 12,347 | 3,391 | 140 |
+| 65816 | 11,541 | 572 | 12,113 | 3,391 | 140 |
 
 These sizes include the RAM video planes in BSS. The image excludes the
 caller-supplied message table, graphics, color PROMs and platform drivers.
@@ -143,10 +144,10 @@ each session, excluding input polling, display transfer and sound output.
 
 | CPU and input | Mean instructions | Mean clocks | Peak clocks |
 | --- | ---: | ---: | ---: |
-| Z80, idle | 5,025.9 | 43,867.0 | 85,361 |
-| Z80, moving and firing | 8,505.1 | 70,586.1 | 115,423 |
-| 6502, idle | 5,370.1 | 15,586.2 | 30,008 |
-| 6502, moving and firing | 7,431.7 | 21,119.2 | 35,897 |
+| Z80, idle | 5,010.9 | 43,723.0 | 85,217 |
+| Z80, moving and firing | 8,490.1 | 70,442.1 | 115,279 |
+| 6502, idle | 5,082.9 | 14,451.2 | 27,249 |
+| 6502, moving and firing | 7,193.2 | 20,177.6 | 33,141 |
 
 At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
 room to investigate an X16 adapter. Actual target timing, future attack
