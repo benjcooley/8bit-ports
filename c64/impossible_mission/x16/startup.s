@@ -19,6 +19,7 @@
 .import x16_video_init, x16_video_present
 .import x16_audio_init, x16_audio_update, x16_audio_silence
 .import __BSS_RUN__, __BSS_SIZE__
+.import __HIRAM_BSS_RUN__, __HIRAM_BSS_SIZE__
 .export x16_entry, x16_loop, x16_irq
 .export x16_status, x16_frame_count, x16_pending_ticks
 
@@ -110,6 +111,31 @@ x16_entry:
     sta (s_ptr),y
     bne @bss_tail
 @bss_done:
+    ; Zero HIRAM_BSS segment in Bank 1
+    lda #<__HIRAM_BSS_RUN__
+    sta s_ptr
+    lda #>__HIRAM_BSS_RUN__
+    sta s_ptr+1
+    ldy #0
+    ldx #>__HIRAM_BSS_SIZE__
+    lda #0
+    cpx #0
+    beq @hbss_rem
+@hbss_page:
+    sta (s_ptr),y
+    iny
+    bne @hbss_page
+    inc s_ptr+1
+    dex
+    bne @hbss_page
+@hbss_rem:
+    ldy #<__HIRAM_BSS_SIZE__
+    beq @hbss_done
+@hbss_tail:
+    dey
+    sta (s_ptr),y
+    bne @hbss_tail
+@hbss_done:
 
     lda #2
     sta x16_status

@@ -163,6 +163,10 @@ typedef struct {
     uint8_t search_idx;     /* Active im_room_furn index ($FF if not searching) */
     uint8_t search_heap_off;/* Offset in room furn list for erasing searched item */
     uint8_t terminal_req;   /* Nonzero when room computer terminal triggered */
+    uint8_t term_ui_open;   /* Nonzero while CRT security terminal UI is active */
+    uint8_t term_cursor;    /* $8A: active terminal menu option (0=lifts, 1=snooze, 2=logoff) */
+    uint8_t term_msg_timer; /* Countdown frames for PASSWORD ACCEPTED/REQUIRED banner */
+    uint8_t term_joy_lock;  /* $83: terminal up/down edge debounce */
     uint8_t simon_req;      /* Nonzero when Simon-Says terminal triggered */
     uint8_t control_req;    /* Nonzero when Elvin control-room door triggered */
     uint8_t speech_req;     /* Pending ESS request, 0 = none, otherwise phrase + 1 */
@@ -250,6 +254,9 @@ static CC8B_BSS uint8_t im_piece_work[IM_WORK_BYTES];  /* $5C50..$5FAF */
 static CC8B_BSS uint8_t im_furniture[IM_FURN_UNIQUE];  /* Searchable slots via $30F3 */
 static CC8B_BSS uint8_t im_password[9];                /* $4FB5..$4FBD */
 static CC8B_BSS uint8_t im_pocket_screen[400];         /* $3313..$34A2 (mutable template) */
+static CC8B_BSS uint8_t im_term_color_bak[IM_SCREEN_BYTES / 2u]; /* Nibble-packed room color backup */
+static CC8B_BSS im_sprites_t im_term_spr_bak;          /* Saved room sprites during terminal */
+static CC8B_BSS uint8_t im_term_pal_bak[6];            /* Saved bg/bg1/bg2/smc1/smc2/charset */
 
 /* $208E..$20D5: Eight 9-letter passwords in game charset ($66='A'..$7F='Z'):
  * SWORDFISH, ASPARAGUS, ARTICHOKE, CROCODILE,
@@ -4537,13 +4544,270 @@ uint8_t im_pocket_combine_slots(uint8_t dst_slot, uint8_t src_slot)
     return im_check_puzzle_solved(dst_slot);
 }
 
+/* $3633..$37A8: Security Terminal CRT monitor bezel screen RLE (25 rows). */
+static const uint8_t im_term_screen_rle[374] = {
+    0x02u, 0x28u, 0x21u, 0x60u, 0x02u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x1eu, 0x28u,
+    0x00u, 0x61u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x62u, 0x1bu, 0x63u, 0x00u, 0x64u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u, 0x00u, 0x66u, 0x1bu, 0x53u, 0x00u, 0x67u,
+    0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u, 0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x28u,
+    0x00u, 0x68u, 0x1bu, 0x69u, 0x00u, 0x6au, 0x00u, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x01u, 0x28u, 0x01u, 0x60u, 0x00u, 0x6bu, 0x1eu, 0x65u, 0x01u, 0x60u, 0x01u, 0x28u,
+    0x02u, 0x28u, 0x21u, 0x60u, 0x02u, 0x28u, 0x27u, 0x28u, 0x00u, 0x28u, 0x00u, 0x6cu,
+    0x00u, 0x6du, 0x04u, 0x65u, 0x17u, 0x28u, 0x04u, 0x65u, 0x00u, 0x6eu, 0x00u, 0x6fu,
+    0x00u, 0x28u, 0x00u, 0x6du, 0x06u, 0x65u, 0x17u, 0x28u, 0x06u, 0x65u, 0x00u, 0x6eu,
+    0x27u, 0x70u,
+};
+
+/* $37A9..$3850: Security Terminal CRT color RLE ($FF = room bg | $08). */
+static const uint8_t im_term_color_rle[168] = {
+    0x27u, 0xffu, 0x03u, 0xffu, 0x1fu, 0x08u, 0x03u, 0xffu, 0x03u, 0xffu, 0x1fu, 0x08u,
+    0x03u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu,
+    0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u,
+    0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu,
+    0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u,
+    0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu,
+    0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u,
+    0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu,
+    0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u,
+    0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu,
+    0x01u, 0x08u, 0x1bu, 0x07u, 0x05u, 0xffu, 0x03u, 0xffu, 0x01u, 0x08u, 0x1bu, 0x07u,
+    0x05u, 0xffu, 0x03u, 0xffu, 0x1fu, 0x08u, 0x03u, 0xffu, 0x03u, 0xffu, 0x1fu, 0x08u,
+    0x03u, 0xffu, 0x27u, 0xffu, 0x07u, 0xffu, 0x17u, 0x08u, 0x07u, 0xffu, 0x07u, 0xffu,
+    0x17u, 0x08u, 0x07u, 0xffu, 0x07u, 0xffu, 0x17u, 0x08u, 0x07u, 0xffu, 0x27u, 0x08u,
+};
+
+/* $9EE8..$9F00: Bezel corner sprite positions (x, y) * 8, x_msb ($AA), images. */
+static const uint8_t im_term_spr_xy[16] = {
+    0x28u, 0x32u, 0x40u, 0x32u, 0x28u, 0xd2u, 0x40u, 0xd2u,
+    0x38u, 0x3au, 0x1fu, 0x3au, 0x2du, 0xc6u, 0x2cu, 0xc6u,
+};
+static const uint8_t im_term_spr_img[8] = {
+    0x18u, 0x19u, 0x1au, 0x1bu, 0x1cu, 0x1du, 0x1du, 0x1cu,
+};
+
+/* $9FF0..$9FFE: 15 menu row text offsets (drawn bottom-up index 14..0 -> rows 3..17). */
+static const uint8_t im_term_row_idx[15] = {
+    0xa8u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x90u, 0x78u, 0x00u, 0x60u, 0x48u, 0x00u,
+    0x30u, 0x00u, 0x18u,
+};
+
+/* $A011..$A0D0: 8x24-tile Security Terminal menu strings. */
+static const uint8_t im_term_text[192] = {
+    0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u,
+    0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u,
+    0x83u, 0x75u, 0x73u, 0x85u, 0x82u, 0x79u, 0x84u, 0x89u, 0x53u, 0x84u, 0x75u, 0x82u,
+    0x7du, 0x79u, 0x7eu, 0x71u, 0x7cu, 0x53u, 0x8bu, 0x8bu, 0x53u, 0x95u, 0x95u, 0x95u,
+    0x53u, 0x53u, 0x83u, 0x75u, 0x7cu, 0x75u, 0x73u, 0x84u, 0x53u, 0x76u, 0x85u, 0x7eu,
+    0x73u, 0x84u, 0x79u, 0x7fu, 0x7eu, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u,
+    0x82u, 0x75u, 0x83u, 0x75u, 0x84u, 0x53u, 0x7cu, 0x79u, 0x76u, 0x84u, 0x79u, 0x7eu,
+    0x77u, 0x53u, 0x80u, 0x7cu, 0x71u, 0x84u, 0x76u, 0x7fu, 0x82u, 0x7du, 0x83u, 0x53u,
+    0x53u, 0x53u, 0x79u, 0x7eu, 0x53u, 0x84u, 0x78u, 0x79u, 0x83u, 0x53u, 0x82u, 0x7fu,
+    0x7fu, 0x7du, 0xfeu, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u,
+    0x84u, 0x75u, 0x7du, 0x80u, 0x7fu, 0x82u, 0x71u, 0x82u, 0x79u, 0x7cu, 0x89u, 0x53u,
+    0x74u, 0x79u, 0x83u, 0x71u, 0x72u, 0x7cu, 0x75u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u,
+    0x53u, 0x53u, 0x82u, 0x7fu, 0x72u, 0x7fu, 0x84u, 0x83u, 0x53u, 0x79u, 0x7eu, 0x53u,
+    0x84u, 0x78u, 0x79u, 0x83u, 0x53u, 0x82u, 0x7fu, 0x7fu, 0x7du, 0xfeu, 0x53u, 0x53u,
+    0x7cu, 0x7fu, 0x77u, 0x53u, 0x7fu, 0x76u, 0x76u, 0xfeu, 0x53u, 0x53u, 0x53u, 0x53u,
+    0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u, 0x53u,
+};
+
+/* $A21C..$A241: " PASSWORD REQUIRED " (0..18) and " PASSWORD ACCEPTED " (19..37). */
+static const uint8_t im_term_msgs[38] = {
+    0x53u, 0x80u, 0x71u, 0x83u, 0x83u, 0x87u, 0x7fu, 0x82u, 0x74u, 0x53u, 0x82u, 0x75u,
+    0x81u, 0x85u, 0x79u, 0x82u, 0x75u, 0x74u, 0x53u, 0x53u, 0x80u, 0x71u, 0x83u, 0x83u,
+    0x87u, 0x7fu, 0x82u, 0x74u, 0x53u, 0x71u, 0x73u, 0x73u, 0x75u, 0x80u, 0x84u, 0x75u,
+    0x74u, 0x53u,
+};
+
+static const uint16_t im_term_cursor_off[3] = { 0x011eu, 0x0196u, 0x02aeu };
+
+static void im_copy_small(uint8_t *dst, const uint8_t *src, uint8_t n)
+{
+    while (n != 0u) {
+        *dst++ = *src++;
+        --n;
+    }
+}
+
+static void im_term_unpack_rle(uint8_t *dst, const uint8_t *src, uint8_t hi_repl)
+{
+    uint8_t row = IM_SCREEN_ROWS;
+    while (row != 0u) {
+        uint8_t col = IM_SCREEN_COLS;
+        while (col != 0u) {
+            uint8_t cnt = *src++;
+            uint8_t val = *src++;
+            if (hi_repl != 0u && (val & 0x80u) != 0u) {
+                val = hi_repl;
+            }
+            do {
+                *dst++ = val;
+                if (--col == 0u) break;
+            } while (cnt-- != 0u);
+        }
+        --row;
+    }
+}
+
+static void im_term_draw_cursor(uint8_t idx, uint8_t show)
+{
+    uint8_t *p = im_screen + im_term_cursor_off[idx];
+    uint8_t a = (show != 0u) ? 0x96u : IM_BLANK_TILE;
+    uint8_t b = (show != 0u) ? 0x97u : IM_BLANK_TILE;
+    p[0] = a;
+    p[1] = a;
+    p[2] = b;
+}
+
+static void im_term_draw_row24(uint8_t *dst, uint8_t text_off)
+{
+    im_copy_small(dst, im_term_text + text_off, 24u);
+}
+
+/* $9E62..$9ED9: Close Security Terminal UI and restore saved room screen/sprites. */
+static void im_terminal_close(void)
+{
+    uint8_t *dst = im_color;
+    const uint8_t *src = im_term_color_bak;
+    uint16_t i;
+    im_copy_buf1000(im_screen, im_room_screen);
+    for (i = 0u; i < IM_SCREEN_BYTES / 2u; ++i) {
+        uint8_t b = *src++;
+        *dst++ = (uint8_t)(b & 0x0fu);
+        *dst++ = (uint8_t)(b >> 4);
+    }
+    im_copy_small((uint8_t *)&im_sprites, (const uint8_t *)&im_term_spr_bak, (uint8_t)sizeof(im_sprites));
+    im_state.bg_color = im_term_pal_bak[0];
+    im_state.bg1_color = im_term_pal_bak[1];
+    im_state.bg2_color = im_term_pal_bak[2];
+    im_state.spr_shared_col = im_term_pal_bak[3];
+    im_state.spr_mc2_color = im_term_pal_bak[4];
+    im_state.charset_sel = im_term_pal_bak[5];
+    im_state.terminal_req = 0u;
+    im_state.term_ui_open = 0u;
+    im_state.term_msg_timer = 0u;
+    im_state.search_idx = 0xffu;
+    im_state.fire_held = 1u;
+    im_state.fire_action = 0u;
+}
+
+/* $9D09..$9F66: Open Security Terminal CRT screen, saving live room state. */
+static void im_terminal_open(void)
+{
+    uint8_t *dst;
+    const uint8_t *src;
+    uint16_t k;
+    uint8_t i;
+    uint8_t bg_fill = (uint8_t)((im_state.bg_color & 0x0fu) | 0x08u);
+    uint8_t wall_col = (uint8_t)(im_state.bg1_color & 0x0fu);
+
+    im_copy_buf1000(im_room_screen, im_screen);
+    src = im_color;
+    dst = im_term_color_bak;
+    for (k = 0u; k < IM_SCREEN_BYTES / 2u; ++k) {
+        uint8_t lo = (uint8_t)(*src++ & 0x0fu);
+        uint8_t hi = (uint8_t)(*src++ << 4);
+        *dst++ = (uint8_t)(lo | hi);
+    }
+    im_copy_small((uint8_t *)&im_term_spr_bak, (const uint8_t *)&im_sprites, (uint8_t)sizeof(im_sprites));
+    im_term_pal_bak[0] = im_state.bg_color;
+    im_term_pal_bak[1] = im_state.bg1_color;
+    im_term_pal_bak[2] = im_state.bg2_color;
+    im_term_pal_bak[3] = im_state.spr_shared_col;
+    im_term_pal_bak[4] = im_state.spr_mc2_color;
+    im_term_pal_bak[5] = im_state.charset_sel;
+
+    im_state.robot_plasma = 0u;
+    im_state.robot_turn_sfx = 0u;
+    im_state.footstep_sfx = 0u;
+
+    /* Unpack 25-row CRT bezel screen + color RLE ($9DF8..$9E40). */
+    im_term_unpack_rle(im_screen, im_term_screen_rle, 0u);
+    im_term_unpack_rle(im_color, im_term_color_rle, bg_fill);
+
+    /* Configure CRT palette, charset ($4800), and 8 bezel corner sprites ($9D83..$9DD5). */
+    im_state.bg_color = 0x09u;
+    im_state.bg1_color = wall_col;
+    im_state.bg2_color = (wall_col == 0x0cu) ? 0x0bu : 0x0cu;
+    im_state.spr_shared_col = 0x00u;
+    im_state.spr_mc2_color = 0x00u;
+    im_state.charset_sel = 0u;
+
+    im_sprites.expand_x = 0x00u;
+    im_sprites.expand_y = 0x00u;
+    im_sprites.multicolor = 0x00u;
+    im_sprites.flip_x = 0x00u;
+    im_sprites.enabled = 0xffu;
+    im_sprites.x_msb = 0xaau;
+    for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
+        im_sprites.x_lo[i] = im_term_spr_xy[i * 2u];
+        im_sprites.y[i] = im_term_spr_xy[i * 2u + 1u];
+        im_sprites.image[i] = im_term_spr_img[i];
+        im_sprites.color[i] = (i < 4u) ? wall_col : 0x0fu;
+    }
+
+    /* Draw 15 rows of Security Terminal menu text + 2-digit room ID ($9F01..$9F5A). */
+    im_screen[0x007eu] = 0x95u;
+    im_screen[0x007fu] = 0x95u;
+    im_screen[0x0080u] = 0x95u;
+    dst = im_screen + 0x0082u;
+    for (i = 14u; ; --i) {
+        im_term_draw_row24(dst, im_term_row_idx[i]);
+        dst += IM_SCREEN_COLS;
+        if (i == 0u) break;
+    }
+    {
+        uint8_t tens = 0u;
+        uint8_t ones = im_state.room_mode;
+        while (ones >= 10u) {
+            ones = (uint8_t)(ones - 10u);
+            ++tens;
+        }
+        im_screen[0x0094u] = (uint8_t)(0x8bu + tens);
+        im_screen[0x0095u] = (uint8_t)(0x8bu + ones);
+    }
+
+    im_state.term_ui_open = 1u;
+    im_state.term_cursor = 2u;
+    im_state.term_msg_timer = 0u;
+    im_state.term_joy_lock = 1u;
+    im_state.fire_held = 1u;
+    im_term_draw_cursor(2u, 1u);
+}
+
 /* $A0D1..$A1D0: Execute a Room Computer Terminal action:
  * 0 = Reset Lifts in current room, 1 = Snooze Robots, 2 = Log Off.
  * Returns 1 if the action succeeded, 0 if no code available. */
 uint8_t im_terminal_exec(uint8_t option)
 {
     if (option == IM_TERM_LOG_OFF) {
-        im_state.terminal_req = 0u;
+        if (im_state.term_ui_open != 0u) {
+            im_terminal_close();
+        } else {
+            im_state.terminal_req = 0u;
+        }
         return 1u;
     }
     if (option == IM_TERM_SNOOZE_ROBOTS) {
@@ -4553,12 +4817,17 @@ uint8_t im_terminal_exec(uint8_t option)
         im_pocket_screen[0x0126u] = (uint8_t)(im_pocket_screen[0x0126u] - 1u);
         im_state.jump_state = 0x40u;
         if ((im_state.orb_active & 0x80u) != 0u) {
-            im_sprites.enabled &= 0xfeu;
+            if (im_state.term_ui_open != 0u) {
+                im_term_spr_bak.enabled &= 0xfeu;
+            } else {
+                im_sprites.enabled &= 0xfeu;
+            }
         }
         return 1u;
     }
     if (option == IM_TERM_RESET_LIFTS) {
         const uint8_t *src = im_lift_reset_data;
+        uint8_t *target_scr = (im_state.term_ui_open != 0u) ? im_room_screen : im_screen;
         uint8_t i;
         if (im_pocket_screen[0x0133u] < 0x81u) {
             return 0u;
@@ -4566,7 +4835,7 @@ uint8_t im_terminal_exec(uint8_t option)
         im_pocket_screen[0x0133u] = (uint8_t)(im_pocket_screen[0x0133u] - 1u);
 
         im_heap_p = im_room_heap + im_state.lift_desc_off;
-        im_draw_all_lifts(im_screen, 1u);
+        im_draw_all_lifts(target_scr, 1u);
 
         for (i = 0u; i < 29u; ++i) {
             uint16_t dst_off = im_lift_reset_offsets[i];
@@ -4585,10 +4854,82 @@ uint8_t im_terminal_exec(uint8_t option)
         }
 
         im_heap_p = im_room_heap + im_state.lift_desc_off;
-        im_draw_all_lifts(im_screen, 0u);
+        im_draw_all_lifts(target_scr, 0u);
         return 1u;
     }
     return 0u;
+}
+
+/* $9F68..$A247: Per-frame interactive Security Terminal menu step. */
+static void im_terminal_step(uint8_t joy_mask)
+{
+    if (im_state.term_ui_open == 0u) {
+        im_terminal_open();
+        return;
+    }
+
+    if (im_state.term_msg_timer > 0u) {
+        im_state.term_msg_timer = (uint8_t)(im_state.term_msg_timer - 1u);
+        if (im_state.term_msg_timer == 0u) {
+            uint8_t *p = im_screen + ((im_state.term_cursor == 0u) ? 0x0122u : 0x019au);
+            uint8_t t0 = (im_state.term_cursor == 0u) ? 0x48u : 0x78u;
+            im_term_draw_row24(p, t0);
+            im_term_draw_row24(p + IM_SCREEN_COLS, (uint8_t)(t0 + 0x18u));
+            im_term_draw_row24(p + 2u * IM_SCREEN_COLS, 0x00u);
+        }
+        return;
+    }
+
+    /* Fire / Space activates the highlighted terminal function ($9F68..$9F84). */
+    if ((joy_mask & IM_JOY_FIRE) != 0u) {
+        if (im_state.fire_held == 0u) {
+            uint8_t opt = im_state.term_cursor;
+            im_state.fire_held = 1u;
+            if (opt == IM_TERM_LOG_OFF) {
+                im_terminal_close();
+                return;
+            }
+            {
+                uint8_t ok = im_terminal_exec(opt);
+                uint8_t *p = im_screen + ((opt == 0u) ? 0x0122u : 0x019au);
+                uint8_t *mid = p + IM_SCREEN_COLS + 1u;
+                uint8_t r;
+                uint8_t c;
+                for (r = 0u; r < 3u; ++r) {
+                    for (c = 0u; c < 21u; ++c) {
+                        p[c] = 0xfdu;
+                    }
+                    p[21] = IM_BLANK_TILE;
+                    p[22] = IM_BLANK_TILE;
+                    p += IM_SCREEN_COLS;
+                }
+                im_copy_small(mid, (ok != 0u) ? (im_term_msgs + 19u) : im_term_msgs, 19u);
+                im_state.term_msg_timer = 45u;
+            }
+            return;
+        }
+    } else {
+        im_state.fire_held = 0u;
+    }
+
+    /* Up / Down moves the --> cursor between options 0, 1, 2 ($9F89..$9FDD). */
+    {
+        uint8_t ud = (uint8_t)(joy_mask & (IM_JOY_UP | IM_JOY_DOWN));
+        if (ud == 0u || ud == (IM_JOY_UP | IM_JOY_DOWN)) {
+            im_state.term_joy_lock = 0u;
+        } else if (im_state.term_joy_lock == 0u) {
+            im_state.term_joy_lock = 1u;
+            if ((ud & IM_JOY_UP) != 0u && im_state.term_cursor > 0u) {
+                im_term_draw_cursor(im_state.term_cursor, 0u);
+                im_state.term_cursor = (uint8_t)(im_state.term_cursor - 1u);
+                im_term_draw_cursor(im_state.term_cursor, 1u);
+            } else if ((ud & IM_JOY_DOWN) != 0u && im_state.term_cursor < 2u) {
+                im_term_draw_cursor(im_state.term_cursor, 0u);
+                im_state.term_cursor = (uint8_t)(im_state.term_cursor + 1u);
+                im_term_draw_cursor(im_state.term_cursor, 1u);
+            }
+        }
+    }
 }
 
 /* $AA40..$AA4E: Check if all 9 password letters have been revealed to unlock
@@ -4722,6 +5063,8 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
         if ((im_state.frame & 1u) == 0u) {
             im_room_step(joy_mask, raster);
         }
+    } else {
+        im_terminal_step(joy_mask);
     }
 }
 

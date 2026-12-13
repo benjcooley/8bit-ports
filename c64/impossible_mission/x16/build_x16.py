@@ -40,6 +40,22 @@ def run(cmd: list[str], cwd: Path | None = None) -> str:
     return res.stdout
 
 
+def patch_chargen_alnum(mem: bytearray) -> None:
+    """Apply $39B1..$39D4 C64 CHARGEN A-Z & 0-9 glyph copies from shared c64_chargen_alnum.h."""
+    hdr = (IM_DIR.parent / "shared/c64_chargen_alnum.h").read_text()
+    def parse_arr(name: str) -> bytes:
+        m = re.search(rf"{name}\[[^\]]*\]\s*=\s*\{{(.*?)\}};", hdr, re.S)
+        if not m:
+            raise RuntimeError(f"Could not parse {name} from c64_chargen_alnum.h")
+        return bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})u", m.group(1)))
+    az = parse_arr("c64_chargen_az")
+    dg = parse_arr("c64_chargen_09")
+    mem[0x4B88:0x4B88 + len(az)] = az
+    mem[0x5B30:0x5B30 + len(az)] = az
+    mem[0x4C58:0x4C58 + len(dg)] = dg
+    mem[0x5C00:0x5C00 + len(dg)] = dg
+
+
 def load_c64_ram(src: Path) -> bytes:
     """Return a 65536-byte C64 RAM image from .prg/.bin or impossible_mission.zip."""
     if src.suffix.lower() == ".zip":
@@ -48,16 +64,21 @@ def load_c64_ram(src: Path) -> bytes:
         raw = test_run.extract_clean_image(src)
         mem = bytearray(65536)
         mem[0x0800:0x0800 + len(raw)] = raw
+        patch_chargen_alnum(mem)
         return bytes(mem)
     data = src.read_bytes()
     mem = bytearray(65536)
     if len(data) == 65536:
-        return data
+        mem[:] = data
+        patch_chargen_alnum(mem)
+        return bytes(mem)
     if len(data) == 62466 and data[0] == 0x00 and data[1] == 0x08:
         mem[0x0800:0xFC00] = data[2:]
+        patch_chargen_alnum(mem)
         return bytes(mem)
     if len(data) >= 62464:
         mem[0x0800:0xFC00] = data[:62464]
+        patch_chargen_alnum(mem)
         return bytes(mem)
     raise ValueError(f"Unrecognized C64 image format: {src} ({len(data)} bytes)")
 
@@ -227,6 +248,17 @@ def main() -> None:
         str(source_path), str(core_s),
     ])
     print(stats.strip())
+    # Place core-only cold BSS tables (im_cards + im_room_screen = 2,296 B, never
+    # read by video.s while RAM_BANK != 1) into free HiRAM Bank 1 after RODATA.
+    s_txt = core_s.read_text()
+    for sym in ("im_cards", "im_room_screen"):
+        s_txt = re.sub(
+            rf"^((?:__eb_obj_)?{sym}:\n\s+\.res\s+\d+)$",
+            r'.segment "HIRAM_BSS"\n\1\n.segment "BSS"',
+            s_txt,
+            flags=re.M,
+        )
+    core_s.write_text(s_txt)
 
     print("4. Assembling with ca65...")
     objs = []

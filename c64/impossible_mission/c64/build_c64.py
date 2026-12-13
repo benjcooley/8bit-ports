@@ -98,17 +98,17 @@ def main() -> None:
     raw_bytes = raw_prg.read_bytes()
     load_addr = struct.unpack_from("<H", raw_bytes, 0)[0]
     code_end = load_addr + (len(raw_bytes) - 2)
-    if code_end > 0x8400:
-        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $8400!")
+    if code_end > 0x9000:
+        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $9000!")
 
-    # Pad from code_end to $8400 and append 15,360-byte VIC Bank 3 assets ($8400..$BFFF)
-    pad = bytes(0x8400 - code_end)
+    # Pad from code_end to $9000 and append 15,360-byte VIC Bank 3 assets ($9000..$CBFF)
+    pad = bytes(0x9000 - code_end)
     final_prg = out_dir / "IMPOSSIB_C64.PRG"
     final_prg.write_bytes(raw_bytes + pad + bytes(vic_assets))
 
     print(
         f"Built {final_prg} ({final_prg.stat().st_size} bytes: "
-        f"$0801..${code_end - 1:04X} core + $8400..$BFFF VIC Bank 3 assets)"
+        f"$0801..${code_end - 1:04X} core + $9000..$CBFF VIC Bank 3 assets)"
     )
     mtxt = map_path.read_text()
     seg = re.search(r"Segment list:.*?\n\n", mtxt, re.S)

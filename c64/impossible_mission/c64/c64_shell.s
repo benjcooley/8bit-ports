@@ -91,17 +91,17 @@ c64_entry:
     lda CIA2_ICR
 
     ; Bank out BASIC, KERNAL, and I/O ($01 = $34) to copy 15,360 B ($3C pages)
-    ; of VIC Bank 3 assets from $8300..$BEFF -> $C400..$FFFF.
+    ; of VIC Bank 3 assets top-down from $9000..$CBFF -> $C400..$FFFF.
     lda #$34
     sta CPU_PORT
 
     lda #$00
     sta c_src
-    lda #$84
+    lda #$CB
     sta c_src+1
     lda #$00
     sta c_dst
-    lda #$C4
+    lda #$FF
     sta c_dst+1
     ldx #$3C                ; 60 pages = 15,360 bytes
     ldy #$00
@@ -110,8 +110,8 @@ c64_entry:
     sta (c_dst),y
     iny
     bne @cp_vic
-    inc c_src+1
-    inc c_dst+1
+    dec c_src+1
+    dec c_dst+1
     dex
     bne @cp_vic
 

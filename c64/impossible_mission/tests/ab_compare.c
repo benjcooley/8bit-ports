@@ -35,6 +35,7 @@ static void ab_gate(uint8_t ch, uint8_t on);
 #include "../../shared/c64_vic.h"
 #include "../../shared/c64_sid.h"
 #include "../../shared/c64_ess.h"
+#include "../../shared/c64_chargen_alnum.h"
 
 static uint8_t orig_image[62464];
 static uint8_t vic_bank1[16384];
@@ -100,6 +101,7 @@ static int load_prg(const char *path)
     memcpy(vic_bank1, orig_image + (0x4000u - 0x0800u), sizeof(vic_bank1));
     memcpy(minimap_border_tiles, orig_image + (0xb563u - 0x0800u), sizeof(minimap_border_tiles));
     memcpy(ess_tables, orig_image + (0xe000u - 0x0800u), sizeof(ess_tables));
+    c64_chargen_patch_im_bank1(vic_bank1);
     memcpy(port_sprites, vic_bank1, sizeof(port_sprites));
     free(buf);
     return 1;
@@ -444,6 +446,45 @@ int main(int argc, char **argv)
         write_ab_ppm(path, port_rgba, port_rgba, 0, NULL);
         printf("Scene 4 (Room 0 audio): hum_rms=%.1f foot_triggers=%d foot_rms=%.1f plasma_rms=%.1f\n",
                hum_rms, foot_ons, foot_rms, plasma_rms);
+    }
+
+    /* 5b. Scene 5: Open Security Terminal CRT screen, navigate, trigger banner, and Log Off */
+    {
+        uint8_t saved_scr[IM_SCREEN_BYTES];
+        int f;
+        memcpy(saved_scr, im_screen, IM_SCREEN_BYTES);
+        im_state.terminal_req = 1u;
+        im_step_frame(0u, 0u, 0x37u); /* opens CRT UI, cursor on LOG OFF (2) */
+        assert(im_state.term_ui_open == 1u && im_state.term_cursor == 2u);
+        assert(im_state.charset_sel == 0u);
+        render_port_rgba(port_rgba);
+        snprintf(path, sizeof(path), "%s/05_terminal.ppm", out_dir);
+        write_ab_ppm(path, port_rgba, port_rgba, 0, NULL);
+
+        /* Move UP twice -> cursor 0 (RESET LIFTING PLATFORMS), press FIRE -> PASSWORD REQUIRED */
+        im_step_frame(0u, 0u, 0x38u);
+        im_step_frame(IM_JOY_UP, 0u, 0x39u);
+        assert(im_state.term_cursor == 1u);
+        im_step_frame(0u, 0u, 0x3au);
+        im_step_frame(IM_JOY_UP, 0u, 0x3bu);
+        assert(im_state.term_cursor == 0u);
+        im_step_frame(0u, 0u, 0x3cu);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x3du);
+        assert(im_state.term_msg_timer == 45u);
+        for (f = 0; f < 46; ++f) im_step_frame(0u, 0u, (uint8_t)(0x3eu + f));
+        assert(im_state.term_msg_timer == 0u);
+
+        /* Move DOWN twice -> cursor 2 (LOG OFF), press FIRE -> restores room cleanly! */
+        im_step_frame(IM_JOY_DOWN, 0u, 0x70u);
+        im_step_frame(0u, 0u, 0x71u);
+        im_step_frame(IM_JOY_DOWN, 0u, 0x72u);
+        assert(im_state.term_cursor == 2u);
+        im_step_frame(0u, 0u, 0x73u);
+        im_step_frame(IM_JOY_FIRE, 0u, 0x74u);
+        assert(im_state.terminal_req == 0u && im_state.term_ui_open == 0u);
+        assert(im_state.charset_sel == 1u);
+        assert(memcmp(im_screen, saved_scr, IM_SCREEN_BYTES) == 0);
+        printf("Scene 5 (Security Terminal UI): opened, navigated, banner shown, logged off & restored room!\n");
     }
 
     /* 6. Verify ESS speech phrases 2, 3, 1, 7 synthesize to audible PCM */

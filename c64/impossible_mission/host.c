@@ -31,6 +31,7 @@ static void im_host_gate(uint8_t ch, uint8_t on);
 #include "../shared/c64_vic.h"
 #include "../shared/c64_sid.h"
 #include "../shared/c64_ess.h"
+#include "../shared/c64_chargen_alnum.h"
 
 #ifdef IM_SDL
 #include <SDL.h>
@@ -97,6 +98,7 @@ static int load_game_assets(const char *path)
         free(buf);
         return 0;
     }
+    c64_chargen_patch_im_bank1(vic_bank1);
     memcpy(host_sprites, vic_bank1, sizeof(host_sprites));
     memcpy(pocket_charset, &vic_bank1[0x1800u], sizeof(pocket_charset));
     free(buf);
