@@ -104,7 +104,8 @@ typedef struct {
     uint8_t tick_aux;       /* $3E: secondary frame counter incremented per tick */
     uint8_t agent_pose;     /* $3F: agent animation pose 0..27 ($0E standing) */
     uint8_t speed_val;      /* $40: timing scalar ($03) */
-    uint8_t timeout;        /* $43: $FF clock timeout, $01 in-room death trigger */
+    uint8_t timeout;        /* $43: $FF clock timeout, $01 enemy, $02 fall, $03 lift */
+    uint8_t death_timer;    /* Nonzero during $95E8..$966B electrocution / fall-scream pause */
     uint8_t jump_state;     /* $47: $FF grounded/vulnerable to robots, else jumping */
     uint8_t elev_dir;       /* $50: agent facing ($80 right, $00 left) */
     uint8_t fire_action;    /* $51: fire-edge jump/action latch */
@@ -3627,6 +3628,36 @@ static uint8_t im_check_doorways(uint8_t raster)
     }
 }
 
+/* $A0F5..$A193: Reset all lifting platforms in the current room back to their
+ * starting stop positions and redraw them onto target_scr. */
+static void im_reset_room_lifts(uint8_t *target_scr)
+{
+    const uint8_t *src = im_lift_reset_data;
+    uint8_t i;
+
+    im_heap_p = im_room_heap + im_state.lift_desc_off;
+    im_draw_all_lifts(target_scr, 1u);
+
+    for (i = 0u; i < 29u; ++i) {
+        uint16_t dst_off = im_lift_reset_offsets[i];
+        uint8_t prev = 0u;
+        uint8_t *dst = im_room_heap + dst_off;
+        uint8_t match = (uint8_t)(dst_off == im_state.lift_desc_off);
+        for (;;) {
+            uint8_t b = *src++;
+            if (match) {
+                *dst++ = b;
+            }
+            if (b == 0xffu && prev == 0xffu) break;
+            prev = b;
+        }
+        if (match) break;
+    }
+
+    im_heap_p = im_room_heap + im_state.lift_desc_off;
+    im_draw_all_lifts(target_scr, 0u);
+}
+
 /* $95DA..$9707: Handle agent death (10-min penalty + reset room entities & agent
  * back to the entry doorway). */
 void im_agent_respawn(void)
@@ -3640,9 +3671,10 @@ void im_agent_respawn(void)
         im_state.timeout = 0u;
         return;
     }
-    if (im_state.timeout == 0x02u) {
+    if (im_state.timeout == 0x02u && im_state.death_timer == 0u) {
         im_request_speech(7u); /* Falling scream */
     }
+    im_reset_room_lifts(im_screen);
 
     /* Re-locate entry coords, robots, and orb in the current room descriptor */
     im_heap_p = im_room_heap + im_room_ptrs[im_state.room_mode & 0x1fu] + 4u;
@@ -4826,35 +4858,12 @@ uint8_t im_terminal_exec(uint8_t option)
         return 1u;
     }
     if (option == IM_TERM_RESET_LIFTS) {
-        const uint8_t *src = im_lift_reset_data;
         uint8_t *target_scr = (im_state.term_ui_open != 0u) ? im_room_screen : im_screen;
-        uint8_t i;
         if (im_pocket_screen[0x0133u] < 0x81u) {
             return 0u;
         }
         im_pocket_screen[0x0133u] = (uint8_t)(im_pocket_screen[0x0133u] - 1u);
-
-        im_heap_p = im_room_heap + im_state.lift_desc_off;
-        im_draw_all_lifts(target_scr, 1u);
-
-        for (i = 0u; i < 29u; ++i) {
-            uint16_t dst_off = im_lift_reset_offsets[i];
-            uint8_t prev = 0u;
-            uint8_t *dst = im_room_heap + dst_off;
-            uint8_t match = (uint8_t)(dst_off == im_state.lift_desc_off);
-            for (;;) {
-                uint8_t b = *src++;
-                if (match) {
-                    *dst++ = b;
-                }
-                if (b == 0xffu && prev == 0xffu) break;
-                prev = b;
-            }
-            if (match) break;
-        }
-
-        im_heap_p = im_room_heap + im_state.lift_desc_off;
-        im_draw_all_lifts(target_scr, 0u);
+        im_reset_room_lifts(target_scr);
         return 1u;
     }
     return 0u;
@@ -5057,6 +5066,42 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
             }
         }
     } else if (im_state.terminal_req == 0u) {
+        if (im_state.timeout != 0u && im_state.timeout != 0xffu) {
+            if (im_state.death_timer == 0u) {
+                im_state.robot_plasma = 0u;
+                im_state.robot_turn_sfx = 0u;
+                im_state.footstep_sfx = 0u;
+                if (im_state.timeout == IM_DEATH_FALL) {
+                    im_sprites.enabled &= 0xf1u;
+                    im_request_speech(7u);
+                    im_state.death_timer = 150u;
+                } else {
+                    im_state.death_timer = 56u;
+                }
+            } else if (im_state.death_timer == 1u) {
+                im_agent_respawn();
+                im_state.death_timer = 0u;
+            } else {
+                im_state.death_timer = (uint8_t)(im_state.death_timer - 1u);
+                if (im_state.timeout != IM_DEATH_FALL) {
+                    if (im_state.death_timer > 10u) {
+                        uint8_t c0 = (im_state.death_timer > 32u) ? 0x0fu : 0x01u;
+                        uint8_t c1 = (im_state.death_timer > 32u) ? 0x0cu : 0x0bu;
+                        if ((im_state.death_timer & 2u) != 0u) {
+                            uint8_t t = c0;
+                            c0 = c1;
+                            c1 = t;
+                        }
+                        im_sprites.color[1] = c0;
+                        im_sprites.color[2] = c1;
+                        im_sprites.color[3] = c1;
+                    } else {
+                        im_sprites.enabled &= 0xf1u;
+                    }
+                }
+            }
+            return;
+        }
         im_robot_ai_tick(raster);
         im_orb_ai_tick();
         im_check_room_collision(overlap_mask);
@@ -5212,6 +5257,27 @@ void im_hw_stage_audio(void)
     uint8_t g0 = 0u;
     uint8_t g1 = 0u;
     uint8_t g2 = 0u;
+    if (im_state.death_timer != 0u) {
+        EB_HW_VOICE_WRITE(0u, EB_WAVE_NONE, 0u, 0u);
+        if (im_state.timeout != IM_DEATH_FALL && im_state.death_timer > 10u) {
+            /* $979A..$97D6: Electrocution sizzle (Voice 1 pulse + Voice 2 noise). */
+            g1 = 1u;
+            g2 = 1u;
+            EB_HW_VOICE_WRITE(1u, EB_WAVE_PULSE, 0x0400u, 15u);
+            EB_HW_VOICE_PULSE(1u, 0x0f00u);
+            EB_HW_VOICE_ENVELOPE(1u, 0u, 0u, 15u, 0u);
+            EB_HW_VOICE_WRITE(2u, EB_WAVE_NOISE, 0xe000u, 10u);
+            EB_HW_VOICE_ENVELOPE(2u, 0u, 0u, 7u, 0u);
+        } else {
+            EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
+            EB_HW_VOICE_WRITE(2u, EB_WAVE_NONE, 0u, 0u);
+        }
+        im_hw_emit_gate(0u, g0);
+        im_hw_emit_gate(1u, g1);
+        im_hw_emit_gate(2u, g2);
+        EB_HW_AUDIO_COMMIT();
+        return;
+    }
     if (im_state.elev_motor_on != 0u) {
         uint8_t jitter = (uint8_t)(im_state.lfsr_a >> 2);
         uint16_t lo = (im_state.lfsr_a & 1u) ? 0x0080u : 0x0000u;

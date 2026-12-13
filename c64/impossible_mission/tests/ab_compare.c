@@ -433,6 +433,8 @@ int main(int argc, char **argv)
         assert(foot_ons >= 2 && foot_rms > 400.0);
 
         /* Verify plasma pulse audio ($9265) */
+        im_state.timeout = 0u;
+        im_state.death_timer = 0u;
         im_state.robot_plasma = 1u;
         im_state.frame = 0x60u;
         im_hw_stage_audio();
@@ -440,6 +442,18 @@ int main(int argc, char **argv)
         plasma_rms = calc_rms(pcm, 2400);
         assert(plasma_rms > 600.0);
         im_state.robot_plasma = 0u;
+
+        /* Verify electrocution death sequence ($9610..$97D6): flash + sizzle SFX + respawn */
+        im_state.timeout = IM_DEATH_ENEMY;
+        im_state.death_timer = 0u;
+        im_step_frame(0u, 0u, 0x40u);
+        assert(im_state.death_timer == 56u);
+        im_step_frame(0u, 0u, 0x41u);
+        im_hw_stage_audio();
+        c64_sid_render(&ab_sid, ab_sid_regs, pcm, 2400);
+        assert(calc_rms(pcm, 2400) > 600.0);
+        for (f = 0; f < 60; ++f) im_step_frame(0u, 0u, (uint8_t)(0x42u + f));
+        assert(im_state.timeout == 0u && im_state.death_timer == 0u);
 
         render_port_rgba(port_rgba);
         snprintf(path, sizeof(path), "%s/04_room0_run.ppm", out_dir);
