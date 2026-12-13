@@ -1,4 +1,4 @@
-"""Record the desktop formation-clear test as a keyboard-only replay."""
+"""Record the two clears and challenge results as a keyboard-only replay."""
 import subprocess
 
 from reference import commands, executable
@@ -10,7 +10,7 @@ KEY = {"L": "Left", "R": "Right", "F": "Space", ".": None}
 
 
 def replay(data, build, cc="cc"):
-    """Return (key script, completed tick count), including the last explosions."""
+    """Return (key script, completed tick count), through the results screen."""
     # Wait for all five groups to land before aiming. The controller chooses
     # at most one control per tick, including a neutral tick to release fire.
     program = data + b"".join(commands(OPENING, SETTLED)) + b"clear\n"

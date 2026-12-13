@@ -1,11 +1,12 @@
-# Galaga · Stage 1 opening
+# Galaga · Stages 1–3
 
 [Play on the Wildbits K2](k2/README.md) · [Desktop preview](preview/README.md) · [C source](galaga_arcade.c) · [Unfinished work](UNFINISHED.md)
 
 Insert a credit, start, steer and fire through all five entry groups.
-Enemies settle into a moving formation. You can shoot them in flight or
-clear the formation after it settles. The preview stops after the first
-clear. Enemy attacks, deaths, alternating turns and audio are still open.
+Clear the first two formations to reach the challenge round. Hit enemies
+in flight before they leave the screen. The preview ends at the results,
+with a bonus of 100 points per hit or 10,000 for all 40. Press **R** to
+play again. Enemy attacks, player loss and alternating turns remain open.
 
 ## Play on a desktop
 
@@ -21,8 +22,8 @@ once per shot. Press **R** to reset or **Esc** to exit. Two credits and
 **2** select the two-player score display and start the first fighter.
 See the [preview guide](preview/README.md) for controller mappings.
 
-The launcher verifies seven chips and supplies the message table, graphics
-and color data to the adapter. [The portable C99 source](galaga_arcade.c)
+The launcher verifies nine chips and supplies messages, graphics, color
+tables, note events and waveforms to the adapter. [The portable C99 source](galaga_arcade.c)
 runs the game logic. The original CPU programs are used for reference tests.
 
 ## Driving the core
@@ -48,6 +49,9 @@ for the default destination or a board tile address. Continuation strings
 | Sub `$08D3`, `$06F5`, `$0749` | Flight paths, shot movement and contact scan |
 | Main `$1DEC`, `$2A90`, `$1DB9`, `$23DD` | Formation motion, hit acceptance, animation and counts |
 | Main `$1F8F`, `$1F0E`, `$0728` | Steering, fire and scoring |
+| Main `$080B`, `$049F`, `$04DC`, `$0632` | Wait for the final effects, announce the next stage and open its entry stream |
+| Main `$0650–$06C5` | Challenge hit count, bonus and perfect result |
+| Sound `$0581–$06AA` | [Three-voice note sequencer](sound.h) |
 
 The frame routine orders the two processors' tasks explicitly. Launches
 use the previous active flight count. The clipping pass at `$254D` reads
@@ -69,7 +73,14 @@ draw the updated tiles over them. `EB_HW_SPRITE_WRITE` publishes score-card
 and bonus illustrations. For live sprites the preview reads the object
 planes directly. `EB_HW_AUDIO_COMMAND` records sound requests, including
 repeated cues. IDs 0–23 correspond to the request block and 24 carries the
-credit increment. The preview is silent.
+credit increment. [The sequencer](sound.h) advances twice per frame.
+The desktop uses the supplied waveforms and K2 uses its square-wave PSG.
+Priority for overlapping commands is approximate.
+
+[Star controls](starfield.h) select two of four banks, change one bank
+every eight ticks and ramp the scroll rate after launch. A [seeded
+generator](preview/stars.py) approximates the hardware dot positions
+and colors without consuming gameplay randomness.
 
 ## Reproduce the checks
 
@@ -82,6 +93,7 @@ with the installed GNU C executable as needed.
 game=ports/arcade/galaga
 archive="$HOME/Downloads/galaga.zip"
 python3 -B "$game/preview/run.py" "$archive" --check
+python3 -B "$game/tests/sound.py" "$archive" --cc clang
 python3 -B "$game/tests/run.py" "$archive" --cc gcc-16
 cargo build --release --manifest-path compiler/Cargo.toml --bin cc8b
 python3 -B "$game/tests/run.py" "$archive" --cc clang --native
@@ -100,7 +112,7 @@ specified input states. Highlights from the full archive run follow.
 | Grid anchors and enemy seeds | 131,072 | 131,072 |
 | Deterministic wave streams | 272 | 272 |
 | Launch and gate cases | 10,240 | 10,240 |
-| Flight record updates | 5,229 | 5,229 |
+| Flight record updates | 26,504 | 26,504 |
 | Single and dual shot offsets, states, colors and overlaps | 132,128 | 2,456 |
 | Formation ticks including clipping | 16,384 | 1,024 |
 | Score and bonus cases | 4,096 | 4,096 |
@@ -111,8 +123,15 @@ The first leaves 40 enemies in formation. The second resets, starts with
 two credits and sweeps the screen while firing, recording 33 hits, 3,030
 points and 10 enemies left. A three-frame regression starts with two
 occupied shot slots and checks a simultaneous hit and fire press. The
-[desktop replay](preview/check.h) also clears the settled formation
-through player inputs alone, scoring 2,880 points in 44 hits.
+[desktop replay](preview/check.h) clears two formations with player
+inputs alone, then reaches 9,560 points with 14 challenge hits. A separate
+host test seeds all 41 possible challenge hit counts, verifies the bonus
+and checks that another 128 ticks cannot award it twice.
+
+The [sound check](tests/test_sound.c) runs the original sound interrupt
+for 900 updates per isolated cue. It compares three voices over 17 cues
+(45,900 comparisons), checking volume, pitch while gated and waveform
+while audible. It does not test simultaneous cue arbitration.
 
 ## Size and timing
 
@@ -130,13 +149,13 @@ done
 
 | CPU | Code bytes | Constant bytes | Image bytes | BSS bytes | Zero page bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 | 10,546 | 538 | 11,084 | 3,504 | — |
-| 6502 | 11,775 | 572 | 12,347 | 3,391 | 140 |
-| 65816 | 11,541 | 572 | 12,113 | 3,391 | 140 |
+| Z80 | 11,233 | 664 | 11,897 | 3,511 | — |
+| 6502 | 12,616 | 714 | 13,330 | 3,392 | 152 |
+| 65816 | 12,368 | 714 | 13,082 | 3,392 | 152 |
 
 These sizes include the RAM video planes in BSS. The image excludes the
-caller-supplied message table, graphics, color PROMs and platform drivers.
-Both builds have zero initialized data bytes.
+caller-supplied message table, graphics, color PROMs, audio and drivers.
+All three builds have zero initialized data bytes.
 
 The optimized native test build exports additional entry points. Its
 runner counts the complete `galaga_frame` call for frames 449–1,800 of
@@ -144,10 +163,10 @@ each session, excluding input polling, display transfer and sound output.
 
 | CPU and input | Mean instructions | Mean clocks | Peak clocks |
 | --- | ---: | ---: | ---: |
-| Z80, idle | 5,010.9 | 43,723.0 | 85,217 |
-| Z80, moving and firing | 8,490.1 | 70,442.1 | 115,279 |
-| 6502, idle | 5,082.9 | 14,451.2 | 27,249 |
-| 6502, moving and firing | 7,193.2 | 20,177.6 | 33,141 |
+| Z80, idle | 4,996.7 | 43,600.5 | 84,930 |
+| Z80, moving and firing | 8,479.2 | 70,348.6 | 114,992 |
+| 6502, idle | 5,083.1 | 14,447.7 | 27,246 |
+| 6502, moving and firing | 7,194.6 | 20,176.4 | 33,139 |
 
 At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
 room to investigate an X16 adapter. Actual target timing, future attack

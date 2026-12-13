@@ -9,19 +9,19 @@ fn test_flight(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
         (addr("galaga_previous_flying"), 1),
     ];
     let bytes = regions.iter().map(|r| r.1).sum::<usize>();
-    let length = 34 + 2 * bytes;
+    let length = 35 + 2 * bytes;
     let grid = addr("galaga_grid");
     let entry = symbols["galaga_move_flights"];
     let mut clocks = 0u64;
     let mut peak = 0u64;
     let mut instructions = 0usize;
-    assert_eq!(data.len(), 5229 * length);
+    assert_eq!(data.len(), 26_504 * length);
     for (i, row) in data.chunks_exact(length).enumerate() {
         cpu.memory()[addr("galaga_move_flights__arg0")] = row[0];
         cpu.memory()[addr("galaga_move_flights__arg1")] = row[1];
-        cpu.memory()[addr("galaga_wave") + 128] = 20;
-        cpu.memory()[grid..grid + 32].copy_from_slice(&row[2..34]);
-        let (mut before, mut after) = row[34..].split_at(bytes);
+        cpu.memory()[addr("galaga_wave") + 128] = row[2];
+        cpu.memory()[grid..grid + 32].copy_from_slice(&row[3..35]);
+        let (mut before, mut after) = row[35..].split_at(bytes);
         for (base, n) in regions {
             cpu.memory()[base..base + n].copy_from_slice(&before[..n]);
             before = &before[n..];

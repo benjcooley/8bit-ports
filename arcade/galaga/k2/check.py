@@ -1,6 +1,7 @@
-"""Compare the actual rotated K2 scanout against independent desktop captures."""
+"""Compare rotated K2 frames to the desktop and check mixed audio during play."""
 from pathlib import Path
 import subprocess
+import wave
 
 from PIL import Image, ImageChops
 
@@ -24,12 +25,32 @@ def shift_keys(keys):
     return "".join(lines)
 
 
+def check_audio(path, count):
+    # The replay buys a credit before pressing Start. Check the PCM delivered
+    # by the emulator, including the refresh of silence before the first key.
+    with wave.open(str(path), "rb") as pcm:
+        if (pcm.getnchannels(), pcm.getsampwidth(), pcm.getframerate(),
+                pcm.getnframes()) != (2, 2, 48000, (count + BOOT) * 800):
+            raise SystemExit("Unexpected K2 audio format or duration")
+        if any(pcm.readframes(BOOT * 800)):
+            raise SystemExit("Audio before the first input")
+        for cue, first, end in (("credit", 1, 4), ("start", 4, 250),
+                                ("shot", 461, 473), ("hit", 497, 510),
+                                ("formation", 1400, 1800)):
+            pcm.setpos(first * 800)
+            if not any(pcm.readframes((end - first) * 800)):
+                raise SystemExit(f"Silent K2 audio during {cue}")
+    print("K2 audio: silent boot and five audible replay windows", flush=True)
+
+
 def compare(data, build, emu, pgz, name, keys, count, save):
     """Stop on the first wrong pixel. Only keep a handful of PNG checkpoints."""
     script = build / f"{name}.keys"
     script.write_text(shift_keys(keys))
     command = [emu, pgz, "--rotate", "right", "--keys", script,
                "--frames", str(count + BOOT), "--rgb-frames"]
+    if name == "play":
+        command.extend(["--wav", build / "play.wav"])
     wanted = Image.new("RGB", (480, 640))
     size = wanted.width * wanted.height * 3
     with subprocess.Popen(command, stdout=subprocess.PIPE) as guest:
@@ -55,6 +76,8 @@ def compare(data, build, emu, pgz, name, keys, count, save):
         if tick != count or guest.stdout.read(1) or guest.wait():
             raise SystemExit(f"Unexpected end of {name} stream")
     print(f"{name}: all {count} K2 screens match the desktop", flush=True)
+    if name == "play":
+        check_audio(build / "play.wav", count)
 
 
 def verify(data, build, emu, pgz):
@@ -66,4 +89,4 @@ def verify(data, build, emu, pgz):
             "480 R down\n481 R up\n484 5 down\n485 5 up\n487 1 down\n488 1 up\n",
             950, {3, 453, 481, 950})
     keys, count = replay(data, build)
-    compare(data, build, emu, pgz, "clear", keys, count, {1800, 2500, count})
+    compare(data, build, emu, pgz, "clear", keys, count, {1800, 2500, 4390, 4450, 4660, 5750, count - 1200, count})

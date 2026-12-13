@@ -3,6 +3,51 @@
     fprintf(stderr, "Preview check failed on line %d: %s\n", __LINE__, #expr); return 0; \
 } } while (0)
 
+/* Check the two bank-select pins over a full frame-counter cycle.
+ * A permanently black, frozen or unpopulated field must fail even
+ * if both renderers would otherwise agree with each other. */
+static int check_stars(void)
+{
+    static const unsigned order[4] = {0, 1, 3, 2};
+    reset();
+    for (unsigned frame = 0; frame < 256; ++frame) {
+        galaga_clock.frame = (uint8_t)frame;
+        CHECK(star_banks() == order[frame / 8 % 4]);
+    }
+    for (unsigned bank = 0; bank < 4; ++bank) {
+        unsigned total = 0;
+        for (unsigned shift = 0; shift < 320; ++shift) {
+            CHECK(star_scroll == shift);
+            memset(pixels, 0, sizeof pixels);
+            draw_star_bank(bank);
+            for (unsigned y = 0; y < HEIGHT; ++y)
+                for (unsigned x = 0; x < WIDTH; ++x)
+                    total += !!(pixels[y][x] & 0xffffffu);
+            advance_stars();
+        }
+        CHECK(total == 55 * HEIGHT && star_scroll == 0);
+    }
+    /* Integrate velocity before truncation to pixels, including the
+     * initial ramp, the 16-stage speed cap and the wrap at 320. */
+    galaga_front.mode = GALAGA_PLAYING;
+    for (unsigned stage = 1; stage <= 255; ++stage) {
+        unsigned target = 64 + 16 * (stage > 16 ? 4 : stage / 4);
+        unsigned distance = 0;
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = (uint8_t)stage;
+        galaga_start.credit_flag = 0;
+        advance_stars();
+        CHECK(!star_scroll && !star_speed && !star_fraction);
+        galaga_start.credit_flag = 1;
+        for (unsigned tick = 1; tick <= 512; ++tick) {
+            distance += tick < target ? tick : target;
+            advance_stars();
+            CHECK(star_scroll == distance / 64 % 320);
+        }
+    }
+    reset();
+    return 1;
+}
+
 /* Check the renderer in the opposite direction. Walk the encoded
  * sprite strips in ROM order and locate each pixel in the rotated
  * output, including the carry from Y=255 and both size flags. */
@@ -123,7 +168,7 @@ static int check_flight(void)
 
 /* Use the same controls as a player. Wait for all forty enemies to land
  * so the result is independent of bonuses for hitting moving targets. */
-static int check_clear(void)
+static int clear_formation(void (*advance)(uint8_t), unsigned stage)
 {
     for (unsigned f = 0; f < 6000 && galaga_swarm.alive; ++f) {
         uint8_t input = 0;
@@ -135,20 +180,72 @@ static int check_clear(void)
             else if (!(f & 1)) input = EB_ACTION_PRIMARY;
             break;
         }
-        tick(input);
+        advance(input);
     }
-    for (int i = 0; i < 60; ++i) tick(0);
+    for (int i = 0; i < 60; ++i) advance(0);
     CHECK(!galaga_swarm.alive);
     for (unsigned slot = 8; slot < 96; slot += 2) {
         CHECK(galaga_prompt.enabled[slot] == 0x80);
         CHECK(!galaga_prompt.position[slot]);
     }
     /* Twenty bees, sixteen butterflies, four armored bosses. */
-    CHECK(galaga_start.player_one_tail[GALAGA_SHOTS_HIT] == 44);
-    CHECK(galaga_video[0x3fb] == 2 && galaga_video[0x3fa] == 8 &&
-          galaga_video[0x3f9] == 8 && galaga_video[0x3f8] == 0);
+    CHECK(galaga_start.player_one_tail[GALAGA_SHOTS_HIT] == 44 * stage);
+    CHECK(galaga_video[0x3fb] == (stage == 1 ? 2 : 5));
+    CHECK(galaga_video[0x3fa] == (stage == 1 ? 8 : 7));
+    CHECK(galaga_video[0x3f9] == (stage == 1 ? 8 : 6) && !galaga_video[0x3f8]);
     CHECK(wave_cleared());
-    CHECK(capture("cleared.bmp"));
+    return 1;
+}
+
+/* Exercise both clears without a reset. The ship must stay where it was
+ * when the last shot hit, including while the next set of badges draws. */
+static int check_progression(void (*advance)(uint8_t), int save)
+{
+    CHECK(galaga_swarm.alive == 40 && !galaga_flying && galaga_swarm.pulsing);
+    for (unsigned stage = 1; stage <= 2; ++stage) {
+        CHECK(clear_formation(advance, stage));
+        if (save && stage == 1) CHECK(capture("cleared.bmp"));
+        uint8_t fighter = galaga_prompt.position[GALAGA_FIGHTER];
+        uint8_t lives = galaga_front.reserves[0];
+        uint8_t credits_before = galaga_front.last_credits;
+        unsigned delay = 0;
+        while (galaga_session.phase == GALAGA_STAGE_CLEAR && delay++ < 128) advance(0);
+        CHECK(galaga_session.phase == GALAGA_NEXT_STAGE && galaga_start.stage_delay == 3);
+        CHECK(!(galaga_clock.frame & 31));
+        CHECK(galaga_start.player_one[GALAGA_STAGE_NUMBER] == stage + 1);
+        if (stage == 1) CHECK(galaga_video[0x1b0] == 2);
+        if (save) CHECK(capture(stage == 1 ? "stage-two.bmp" : "challenge.bmp"));
+        for (unsigned i = 1; i <= 96; ++i) {
+            advance(0);
+            CHECK(galaga_session.phase == (i < 96 ? GALAGA_NEXT_STAGE : GALAGA_FLYING));
+        }
+        CHECK(galaga_prompt.position[GALAGA_FIGHTER] == fighter);
+        CHECK(galaga_front.reserves[0] == lives && galaga_front.last_credits == credits_before);
+        CHECK(galaga_start.player_one_tail[GALAGA_SHOTS_HIT] == stage * 44);
+        CHECK(galaga_swarm.entry && !galaga_start.player_one[GALAGA_FORMED]);
+        CHECK(!galaga_start.player_one[GALAGA_WAVE_CURSOR]);
+        CHECK(galaga_wave.stream[1] == (stage == 1 ? 0x42 : 0x06));
+        if (stage == 1) {
+            /* Empty gaps between entrance groups cannot end the stage. */
+            for (unsigned i = 0; i < 1200; ++i) {
+                advance(0);
+                CHECK(galaga_session.phase == GALAGA_FLYING);
+            }
+            CHECK(galaga_swarm.alive == 40 && !galaga_flying);
+            CHECK(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
+            if (save) CHECK(capture("second-formation.bmp"));
+        }
+    }
+    for (unsigned i = 0; i < 3000 && galaga_session.phase != GALAGA_RESULTS; ++i)
+        advance(i % 5 == 0 && galaga_swarm.entry ? EB_ACTION_PRIMARY : 0);
+    CHECK(galaga_session.phase == GALAGA_RESULTS);
+    CHECK(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
+    CHECK(galaga_hits.airborne == 14);
+    CHECK(galaga_video[0x3fb] == 9 && galaga_video[0x3fa] == 5);
+    CHECK(galaga_video[0x3f9] == 6 && galaga_video[0x3f8] == 0);
+    CHECK(galaga_video[cell(1, 26)] == 'E' - 0x37);
+    CHECK(galaga_video[cell(26, 26)] == 'T' - 0x37);
+    if (save) CHECK(capture("challenge-results.bmp"));
     return 1;
 }
 
@@ -193,6 +290,39 @@ static int check_waves(int firing)
     return 1;
 }
 
+/* Exercise the desktop mixer without opening a device. Each game tick
+ * normally queues two buffers. Check both polarities to reject DC. */
+static int audible_ticks(unsigned ticks)
+{
+    int16_t samples[396];
+    int low = 0, high = 0;
+    while (ticks--) {
+        tick(0);
+        for (unsigned half = 0; half < 2; ++half) {
+            render_audio(samples);
+            for (unsigned i = 0; i < 396; ++i) {
+                if (samples[i] < low) low = samples[i];
+                if (samples[i] > high) high = samples[i];
+            }
+        }
+    }
+    return low < -512 && high > 512;
+}
+
+static int check_audio(void)
+{
+    reset();
+    key_down(SDLK_5);
+    CHECK(audible_ticks(3));
+    key_down(SDLK_1);
+    CHECK(audible_ticks(120));
+    key_down(SDLK_r);
+    int16_t samples[396];
+    render_audio(samples);
+    for (unsigned i = 0; i < 396; ++i) CHECK(!samples[i]);
+    return 1;
+}
+
 static int check(void)
 {
     uint8_t visited[1024] = {0};
@@ -210,6 +340,8 @@ static int check(void)
     CHECK(object_colors[39] == 0xffdedeffu && tile_colors[0] == 0);
 
     CHECK(check_objects());
+    CHECK(check_stars());
+    CHECK(check_audio());
     uint8_t keys[SDL_NUM_SCANCODES] = {0};
     for (unsigned bits = 0; bits < 8; ++bits) {
         keys[SDL_SCANCODE_LEFT] = bits & 1;
@@ -313,8 +445,8 @@ static int check(void)
     tick(0);
     CHECK(credits == 99 && galaga_front.last_credits == 0x99);
     CHECK(check_waves(0));
-    CHECK(check_clear());
+    CHECK(check_progression(tick, 1));
     CHECK(check_waves(1));
-    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, five entry groups and clearing 40 enemies for 2,880 points.");
+    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, two formation clears for 5,760 points and the challenge results.");
     return 1;
 }

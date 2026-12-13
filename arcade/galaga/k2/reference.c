@@ -20,37 +20,13 @@ static int write_rgb(void)
     return 1;
 }
 
-/* Record the same steering decisions as preview/check.h check_clear().
- * Only the desktop records the route. Both machines then replay the keys
- * from reset, so a divergence cannot change the rest of the test inputs. */
-static int record_clear(void)
+/* Record a desktop route once. Neither replay can change the inputs
+ * based on its own target positions after recording. */
+static void record_tick(uint8_t action)
 {
-    if (galaga_swarm.alive != 40 || galaga_flying || !galaga_swarm.pulsing) return 1;
-    for (unsigned frame = 0; frame < 6000 && galaga_swarm.alive; ++frame) {
-        uint8_t action = 0;
-        for (unsigned slot = 8; slot < 96; slot += 2) {
-            if (galaga_prompt.enabled[slot] != 1) continue;
-            int delta = galaga_prompt.position[slot] - galaga_prompt.position[GALAGA_FIGHTER];
-            if (delta < -1) action = EB_ACTION_LEFT;
-            else if (delta > 1) action = EB_ACTION_RIGHT;
-            else if (!(frame & 1)) action = EB_ACTION_PRIMARY;
-            break;
-        }
-        tick(action);
-        putchar(action == EB_ACTION_LEFT ? 'L' : action == EB_ACTION_RIGHT ? 'R' :
-                action == EB_ACTION_PRIMARY ? 'F' : '.');
-    }
-    for (unsigned frame = 0; frame < 60; ++frame) {
-        tick(0);
-        putchar('.');
-    }
-    if (!wave_cleared() || galaga_start.player_one_tail[GALAGA_SHOTS_HIT] != 44 ||
-        galaga_video[0x3fb] != 2 || galaga_video[0x3fa] != 8 ||
-        galaga_video[0x3f9] != 8 || galaga_video[0x3f8] != 0) {
-        fprintf(stderr, "Desktop formation clear failed to score 2880 from 44 hits\n");
-        return 1;
-    }
-    return fflush(stdout) != 0;
+    tick(action);
+    putchar(action == EB_ACTION_LEFT ? 'L' : action == EB_ACTION_RIGHT ? 'R' :
+            action == EB_ACTION_PRIMARY ? 'F' : '.');
 }
 
 int main(void)
@@ -77,7 +53,7 @@ int main(void)
         } else if (!strcmp(command, "save")) {
             if (!write_rgb()) return 1;
         } else if (!strcmp(command, "clear")) {
-            return record_clear();
+            return !check_progression(record_tick, 0) || fflush(stdout) != 0;
         } else {
             return 1;
         }

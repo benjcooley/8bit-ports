@@ -28,9 +28,20 @@ static void snapshot(uint8_t credits, uint8_t actions)
     SAVE(galaga_video);
 }
 
+static unsigned player_score(void)
+{
+    unsigned score = 0;
+    for (unsigned i = 0; i < 7; ++i) {
+        uint8_t digit = galaga_video[0x3fe - i];
+        assert(digit == 0x24 || digit <= 9);
+        score = score * 10 + (digit == 0x24 ? 0 : digit);
+    }
+    return score;
+}
+
 static void session(const uint8_t *table, uint8_t players)
 {
-    unsigned frame, hits = 0, explosions = 0, score = 0;
+    unsigned frame, hits = 0, explosions = 0, score;
     uint8_t i;
     galaga_reset();
     assert(!galaga_front.last_credits && !galaga_prompt.position[GALAGA_FIGHTER]);
@@ -65,11 +76,7 @@ static void session(const uint8_t *table, uint8_t players)
             if (galaga_prompt.enabled[i] == 4) ++explosions;
         for (i = 0; i < 16; ++i) assert(!galaga_start.score_events[i]);
     }
-    for (i = 0; i < 7; ++i) {
-        uint8_t digit = galaga_video[0x3fe - i];
-        assert(digit == 0x24 || digit <= 9);
-        score = score * 10 + (digit == 0x24 ? 0 : digit);
-    }
+    score = player_score();
     hits = galaga_start.player_one_tail[GALAGA_SHOTS_HIT];
     assert(galaga_start.player_one[GALAGA_FORMED] && !galaga_flying);
     assert(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
@@ -123,6 +130,35 @@ static void shot_reuse(const uint8_t *table)
     fprintf(stderr, "Shot reuse after a same-frame hit and fire press matched\n");
 }
 
+/* Start at the end of stage three with 100 points still pending. The
+ * separate challenge award must be added once, even on a perfect run. */
+static void challenge_scores(const uint8_t *table)
+{
+    for (uint8_t hits = 0; hits <= 40; ++hits) {
+        unsigned bonus = hits == 40 ? 10000u : hits * 100u;
+        galaga_reset();
+        galaga_front.mode = GALAGA_PLAYING;
+        galaga_init_scores(2u);
+        assert(galaga_finish_start(table, 2u));
+        galaga_session.phase = GALAGA_FLYING;
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = 3u;
+        galaga_start.player_one[GALAGA_STAGE_PHASE] = 0u;
+        galaga_start.player_one[GALAGA_FORMED] = 1u;
+        galaga_start.score_events[GALAGA_HUNDREDS] = 1u;
+        galaga_hits.airborne = hits;
+        galaga_frame(table, 0u, 0u);
+        assert(galaga_session.phase == GALAGA_STAGE_CLEAR && player_score() == 100u);
+        for (unsigned i = 0; i < 640 && galaga_session.phase != GALAGA_RESULTS; ++i)
+            galaga_frame(table, 0u, 0u);
+        assert(galaga_session.phase == GALAGA_RESULTS);
+        assert(galaga_front.requests[hits == 40 ? 20 : 14]);
+        assert(player_score() == 100u + bonus);
+        for (unsigned i = 0; i < 128; ++i) galaga_frame(table, 0u, 0u);
+        assert(player_score() == 100u + bonus && !galaga_start.score_events[GALAGA_HUNDREDS]);
+    }
+    fprintf(stderr, "Challenge results and one-time awards matched for 0 through 40 hits\n");
+}
+
 int main(void)
 {
     static uint8_t image[16384];
@@ -130,5 +166,6 @@ int main(void)
     session(image + GALAGA_MESSAGE_TABLE, 1u);
     session(image + GALAGA_MESSAGE_TABLE, 2u);
     shot_reuse(image + GALAGA_MESSAGE_TABLE);
+    challenge_scores(image + GALAGA_MESSAGE_TABLE);
     return 0;
 }

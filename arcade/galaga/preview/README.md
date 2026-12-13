@@ -1,8 +1,8 @@
 # Galaga desktop preview
 
-Play the opening wave from the [portable C source](../galaga_arcade.c).
-You can steer and fire through five entry groups, hit enemies in flight
-and clear all 40 enemies from the formation.
+Play stages 1 and 2 and the first challenge round from the
+[portable C source](../galaga_arcade.c). You can hit enemies in flight
+or clear the first two formations after they settle.
 
 Run this from the enclosing cc8b checkout with Python 3, a C99 compiler,
 SDL2 development files and `sdl2-config` on your path.
@@ -35,16 +35,19 @@ once per shot. Two shots can be on screen at a time.
 | Reset to zero credits | R | |
 | Exit | Esc | |
 
-**The preview ends at the first clear.** Once the last explosion or points
-image disappears, the window title suggests **R** to reset. Both starts
-reach the first fighter. Later stages, alternating turns, enemy attacks,
-player deaths, audio and the starfield are [unfinished](../UNFINISHED.md).
+**The preview ends at the challenge results.** Press **R** to reset.
+Both starts reach the first fighter. Later stages, alternating turns,
+enemy attacks and player deaths are [unfinished](../UNFINISHED.md).
 
 ## Display and timing
 
-The launcher verifies the size, CRC and SHA-1 of seven chips. It passes
-only the 539 message bytes at `$13F1–$160B`, three graphics banks and three
-color PROMs to the preview. The C core runs the game logic.
+The launcher checks the size, CRC and SHA-1 of nine chips. It extracts
+539 message bytes at `$13F1–$160B`, three graphics banks, three color PROMs,
+notes from the sound processor and a waveform PROM. The C core runs
+the game logic. SDL mixes three voices at 48 kHz, with two sound updates
+per tick. If the audio device cannot open, the preview reports the error
+and continues silently. Star positions and colors approximate the
+separate hardware generator. Both display adapters use the same pattern.
 
 The host schedules a tick every 16.5 ms, about 60.6 Hz. A long pause
 discards excess backlog. Coin and start taps advance one switch per
@@ -70,13 +73,15 @@ python3 -B ports/arcade/galaga/preview/run.py --check --cc gcc-16
 
 These headless runs exercise all 1,008 visible cell addresses, 128 sprite
 codes with 16 size and flip combinations, and clipping at each corner.
-They verify live frame timing using the first score-card letter and two
-moving shots. The 14 BMP captures under `build/galaga-preview/` show
+The mixer check requires both positive and negative samples for coin and
+start, followed by silence on reset. The video tests verify timing using the first score-card letter and two
+moving shots. The BMP captures under `build/galaga-preview/` show
 the core state at each checkpoint, including updated sprite positions.
 
 Scripted inputs check both starts, credits from 0 to 99, steering, fire
 presses and shot reuse. One replay fires during entry and checks blasts
 and scoring. Another waits for all five groups to settle, then clears
-the 20 bees, 16 butterflies and four armored bosses. That clear takes
-**44 hits for 2,880 points**. Controller tests exercise button mappings
-without a physical gamepad.
+the 20 bees, 16 butterflies and four armored bosses. It repeats the clear
+on stage 2, reaching **5,760 points in 88 hits**. The challenge replay
+then checks 14 hits, the final score of 9,560 and the reset prompt.
+Controller tests exercise button mappings without a physical gamepad.

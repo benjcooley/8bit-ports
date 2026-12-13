@@ -42,7 +42,37 @@ static void clear_interior(void)
 }
 #define GALAGA_CLEAR_INTERIOR() clear_interior()
 
+#define SOUND_TABLE ((const uint8_t *)0x9000u)
+#include "../sound.h"
 #include "../galaga_arcade.c"
+#include "../starfield.h"
+#include "../preview/finish.h"
+
+/* Each rear layer reads one of two 320-dot strips. The strip maps
+ * begin at $30000, $30800, $31000 and $31800. Scrolling to the left
+ * in map coordinates moves the stars down on a clockwise monitor. */
+enum { STAR_NEAR = 0xd20c, STAR_FAR = 0xd218 };
+
+static void setup_star_layer(uint16_t layer)
+{
+    BYTE_AT(layer + 3u) = 3u;
+    BYTE_AT(layer + 4u) = 40u;
+    BYTE_AT(layer + 6u) = 15u;
+    BYTE_AT(layer) = 1u;
+}
+
+static void publish_stars(void)
+{
+    uint8_t banks = star_banks();
+    /* The opaque side margin occupies 16 dots before the first cell. */
+    uint16_t offset = 624u - star_scroll;
+    if (offset >= 320u) offset -= 320u;
+    BYTE_AT(STAR_NEAR + 2u) = (banks & 1u) << 3;
+    BYTE_AT(STAR_FAR + 2u) = 16u + ((banks & 2u) << 2);
+    WORD_AT(STAR_NEAR + 8u) = offset;
+    WORD_AT(STAR_FAR + 8u) = offset;
+    advance_stars();
+}
 
 static void setup_display(void)
 {
@@ -67,7 +97,9 @@ static void setup_display(void)
     BYTE_AT(TILE_MAP + 4u) = 40u;
     BYTE_AT(TILE_MAP + 6u) = 30u;
     BYTE_AT(TILE_MAP) = 0x11u;
-    BYTE_AT(LAYERS) = 4u;
+    setup_star_layer(STAR_NEAR);
+    setup_star_layer(STAR_FAR);
+    WORD_AT(LAYERS) = 0x0654u;
     BYTE_AT(MASTER) = 0x34u;
     /* Poll the line-zero event with IRQs masked. */
     BYTE_AT(COMPARE) = 1u;
@@ -123,9 +155,48 @@ static void publish_sprites(void)
 static CC8B_HOT uint8_t extended, released, held, switches_held, credits;
 static uint8_t switches[16], head, queued;
 
+/* Send both chips the same three parts. The PSG has fixed square waves,
+ * so use the closest divider to each original note and a quieter setting
+ * for the sustained formation tone. Muting leaves oscillator phase alone. */
+enum { PSG = 0xd608, RASTER_HIGH = 0xd01b };
+static uint8_t last_note[3], last_gain[3];
+
+static void update_sound(void)
+{
+    static const uint8_t gain[16] = {
+        15u, 14u, 13u, 12u, 11u, 10u, 9u, 9u, 8u, 7u, 7u, 6u, 6u, 5u, 5u, 5u
+    };
+    uint8_t i;
+    sound_tick();
+    for (i = 0u; i < 3u; ++i) {
+        uint8_t latch = 0x80u | (i << 5);
+        /* A zero WSG step holds DC. PSG period zero would play a bass
+         * note instead, so silence this part of the results canon. */
+        uint8_t level = audio_pitch[i] ? gain[audio_volume[i]] : 15u;
+        if (!i && !audio_playing[i] && level < 15u) level = 12u;
+        if (level != 15u && last_note[i] != audio_pitch[i]) {
+            uint16_t divider = sound_word(PSG_DIVIDERS + 2u * audio_pitch[i]);
+            BYTE_AT(PSG) = latch | (divider & 15u);
+            BYTE_AT(PSG) = divider >> 4;
+            last_note[i] = audio_pitch[i];
+        }
+        if (last_gain[i] != level) {
+            BYTE_AT(PSG) = latch | 0x10u | level;
+            last_gain[i] = level;
+        }
+    }
+}
+
 static void reset_game(void)
 {
     credits = queued = head = 0u;
+    sound_reset();
+    BYTE_AT(PSG) = 0x9fu;
+    BYTE_AT(PSG) = 0xbfu;
+    BYTE_AT(PSG) = 0xdfu;
+    BYTE_AT(PSG) = 0xffu;
+    last_gain[0] = last_gain[1] = last_gain[2] = 15u;
+    reset_stars();
     galaga_reset();
 }
 
@@ -180,14 +251,26 @@ static uint8_t read_controls(void)
 void k2_game(void)
 {
     uint8_t actions;
+    uint8_t second_half = 0u;
     setup_display();
     reset_game();
     BYTE_AT(PENDING) = 2u;
     for (;;) {
-        while (!(BYTE_AT(PENDING) & 2u)) {}
+        /* The arcade sound processor advances twice per display refresh.
+         * Schedule its second pass inside the existing line-zero wait. */
+        while (!(BYTE_AT(PENDING) & 2u)) {
+            if (second_half && BYTE_AT(RASTER_HIGH)) {
+                update_sound();
+                second_half = 0u;
+            }
+        }
         BYTE_AT(PENDING) = 2u;
         actions = read_controls();
+        publish_stars();
         publish_sprites();
         galaga_frame((const uint8_t *)MESSAGES, credits, actions);
+        preview_finish();
+        update_sound();
+        second_half = 1u;
     }
 }

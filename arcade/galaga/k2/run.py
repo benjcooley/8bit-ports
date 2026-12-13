@@ -19,10 +19,11 @@ def build(data):
     BUILD.mkdir(parents=True, exist_ok=True)
     source = BUILD / "galaga-k2.c"
     binary = source.with_suffix(".bin")
-    # cc8b resolves its built-in headers. Inline the one local source include.
+    # cc8b resolves its built-in headers. Expand the local includes.
     adapter = (HERE / "adapter.c").read_text()
-    source.write_text(adapter.replace('#include "../galaga_arcade.c"',
-                                      (GAME / "galaga_arcade.c").read_text()))
+    for name in ("galaga_arcade.c", "starfield.h", "sound.h", "preview/finish.h"):
+        adapter = adapter.replace(f'#include "../{name}"', (GAME / name).read_text())
+    source.write_text(adapter)
     subprocess.run([CC8B, "--target", "65816", "--whole-program", "--link", "-O1",
                     "--stats", "--entry", "k2_game", source, "-o", binary], check=True)
     packer = runpy.run_path(str(ROOT / "tools/k2/pack.py"))
@@ -32,7 +33,7 @@ def build(data):
     # Insert all display segments before the zero-length entry record.
     displays = bytearray()
     limit = 0x6000
-    for address, block in sorted(segments(data)):
+    for address, block in sorted([*segments(data), (0x9000, data[14251:])]):
         if address < limit or not block:
             raise ValueError(f"Invalid display segment at ${address:06x}")
         displays.extend(packer["segment"](address, block))

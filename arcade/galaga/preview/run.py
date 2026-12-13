@@ -1,7 +1,8 @@
-"""Build the native SDL2 preview and pipe only the supplied display data."""
+"""Build the native SDL2 preview and pipe verified display and sound data."""
 import argparse
 import hashlib
 import os
+import runpy
 from pathlib import Path
 import shlex
 import subprocess
@@ -21,6 +22,8 @@ CHIPS = (
     (32, 0x54603C6B, "1a6dea13b4af155d9cb5b999a75d4f1eb9c71346"),
     (256, 0x59B6EDAB, "0281de86c236c88739297ff712e0a4f5c8bf8ab9"),
     (256, 0x4A04BB6B, "cdd4bc1013f5c11984fdc4fd10e2d2e27120c1e5"),
+    (4096, 0xD016686B, "44c1a04fba3c7c826ff484185cb881b4b22e6657"),
+    (256, 0x7A2815B4, "085ada18c498fdb18ecedef0ea8fe9217edb7b46"),
 )
 
 
@@ -37,15 +40,17 @@ def assets(path):
                 raise SystemExit(f"Incorrect chip {entry.filename}")
             parts.append(data)
         parts[0] = parts[0][0x3f1:0x60c]
-        return b"".join(parts)
+        stars = runpy.run_path(str(HERE / 'stars.py'))['stars']()
+        sound = runpy.run_path(str(HERE / 'sound.py'))['soundtrack'](*parts[-2:])
+        return b"".join(parts[:-2]) + stars + sound
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", nargs="?", type=Path, default=Path.home() / "Downloads/galaga.zip",
-                        help="display data ZIP (default ~/Downloads/galaga.zip)")
+                        help="local data ZIP (default ~/Downloads/galaga.zip)")
     parser.add_argument("--check", action="store_true",
-                        help="test video, controls, scoring and the opening wave without a window")
+                        help="test video, controls, scoring, both clears and the challenge without a window")
     parser.add_argument("--cc", default=os.environ.get("CC", "cc"),
                         help="C compiler executable (default $CC or cc)")
     args = parser.parse_args()

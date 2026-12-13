@@ -1,6 +1,6 @@
 """Pack the preview's verified display data for a sideways K2 tilemap and sprites."""
 from collections import defaultdict
-from struct import pack
+from struct import iter_unpack, pack
 
 
 def pen(strip, row):
@@ -81,10 +81,44 @@ def picture(art, code, flags, base):
     return image
 
 
+def star_planes(dots, palette):
+    """Prepack four selectable maps for the two layers behind the sprites.
+
+    The 16-dot layers share set 7 with the 8-dot foreground. Its 16-dot
+    tile 32 aliases the border. Tile 33 stays transparent, leaving tiles
+    34 through 253 for stars. Only one dot per tile needs a load record
+    since cold-loaded SRAM begins cleared.
+    """
+    if len(dots) != 4 * 55 * 4:
+        raise ValueError("Expected four banks of 55 stars")
+    maps = [bytearray([33, 7] * (40 * 15)) for _ in range(4)]
+    colors = {}
+    for i, (x, y, rgb) in enumerate(iter_unpack("<BHB", dots)):
+        ink = colors.setdefault(rgb, len(colors))
+        if x >= 224 or y >= 320 or rgb >= 64 or ink >= 32:
+            raise ValueError("Bad star coordinate or ink")
+        clut, index = divmod(ink, 8)
+        entry = 256 * clut + 4 * (56 + index)
+        palette[entry:entry + 3] = bytes(((rgb >> shift) & 3) * 85 for shift in (4, 2, 0))
+        line = 231 - x
+        tile = 34 + i
+        offset = (line & 15) * 16 + (y & 15)
+        yield 0x1e000 + 256 * tile + offset, bytes([56 + index])
+        # Repeat the strip once so that arbitrary fine scroll never
+        # exposes an empty edge. Column 20 starts the second copy.
+        screen = maps[i // 55]
+        cell = 2 * ((line // 16) * 40 + y // 16)
+        if screen[cell] != 33:
+            raise ValueError("Two stars occupy the same tile in a bank")
+        screen[cell:cell + 2] = screen[cell + 40:cell + 42] = bytes([tile, 7 | (clut << 3)])
+    for bank, screen in enumerate(maps):
+        yield 0x30000 + bank * 0x800, screen
+
+
 def segments(data):
     """Yield PGZ segments in CPU address space. VICKY sees contiguous RAM."""
     messages, chars, objects = data[:539], data[539:4635], data[4635:12827]
-    rgb, tiles, sprites = data[-544:-512], data[-512:-256], data[-256:]
+    rgb, tiles, sprites = data[12827:12859], data[12859:13115], data[13115:13371]
     cluts = [[None] * 64 for _ in range(4)]
     inks, atlas = tile_sets(chars, tiles, cluts)
     cells, screen = tilemap()
@@ -124,4 +158,5 @@ def segments(data):
         for entry in clut:
             value = 0 if entry is None else rgb[entry]
             palette.extend((blue[value >> 6], levels[(value >> 3) & 7], levels[value & 7], 0))
+    yield from star_planes(data[13371:14251], palette)
     yield 0x6400, palette

@@ -1,10 +1,11 @@
 # Galaga · Unfinished
 
 The [desktop](preview/README.md) and [Wildbits K2](k2/README.md) previews
-start with zero credits and reach the first formation clear. Steering
-works during READY. Fire opens after the heading clears. All five entry
-groups, enemy hits, explosions, scoring and formation movement run in
-the portable C core.
+start with zero credits and reach the stage 3 challenge results. Both
+show a moving starfield and play sound. Steering works during READY.
+Fire opens after the heading clears. Clearing a formation preserves
+the fighter, reserves and score through the next stage heading.
+Press **R** at the results to reset.
 
 ## Next checkpoint
 
@@ -18,22 +19,24 @@ Keep the existing 40-enemy entry and two-shot replay as regression tests.
 
 - Enemy attacks, bombs, fighter loss, respawn, capture and rescue. The
   hit routine handles some capture state, but the full sequence is absent.
-- Stage completion and progression, playable challenge stages, remaining
-  flight paths and mixed wave selection. The available deterministic
-  stream tests cover more stages than the motion interpreter can play.
+- Stage 4 onward, including later challenge paths and mixed wave
+  selection. The stream tests cover more stages than the motion
+  interpreter can play.
 - Alternating player turns, game over, rankings, the complete attract
   sequence and service mode. Both start choices currently play the first
   fighter only.
-- Starfield, sound processor and synthesis, further target adapters and
-  physical K2 validation. The linked Z80 and 6502 programs are test builds.
+- Exact star generator patterns, concurrent sound command priority and
+  physical K2 validation. K2 approximates the waveforms with square waves.
+  The linked Z80 and 6502 programs are test builds.
 - End-to-end comparison with the concurrent arcade CPUs. The current
   replay checks individual routines and uses a fixed frame order for
   shared state.
 
 ## Verify
 
-The [K2 replay](k2/README.md#check-every-screen) matched 7,470 desktop
-frames, including a keyboard-only clear and warm restart.
+The [K2 replay](k2/README.md#check-every-screen) matched 13,480 desktop
+frames, including a warm restart, two keyboard-only clears and the first
+challenge results. Its audio check covers five windows of mixed PCM.
 
 Follow [the reproduction commands](README.md#reproduce-the-checks).
 Clang and GCC 16 passed the reference and desktop checks. The Z80 and

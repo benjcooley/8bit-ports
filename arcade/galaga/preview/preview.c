@@ -3,12 +3,16 @@
 #include <stdio.h>
 #include <string.h>
 #include <SDL.h>
+#include "../sound.h"
 #include "../galaga_arcade.c"
+#include "../starfield.h"
+#include "finish.h"
 
 enum { WIDTH = 224, HEIGHT = 288, COLUMNS = WIDTH / 8, ROWS = HEIGHT / 8 };
 static uint8_t messages[GALAGA_MESSAGE_BYTES];
 static uint8_t characters[256][16], sprites[128][64];
 static uint32_t tile_colors[256], object_colors[256], pixels[HEIGHT][WIDTH];
+static uint8_t stars[4][55][4];
 
 /* The RGB ladders use 1k, 470 and 220 ohms, with only the latter two
  * for blue. Both lookup PROMs reserve output 15 for transparency. */
@@ -23,6 +27,8 @@ static int load(void)
         !fread(sprites, sizeof sprites, 1, stdin) ||
         !fread(rgb, sizeof rgb, 1, stdin) || !fread(tile, sizeof tile, 1, stdin) ||
         !fread(object, sizeof object, 1, stdin)) return 0;
+    if (!fread(stars, sizeof stars, 1, stdin)) return 0;
+    if (!fread(sound_data, sizeof sound_data, 1, stdin)) return 0;
     for (unsigned i = 0; i < 32; ++i)
         palette[i] = (i & 15) == 15 ? 0 : 0xff000000u |
             ((uint32_t)rgb3[rgb[i] & 7] << 16) |
@@ -103,10 +109,26 @@ static void draw_objects(void)
     }
 }
 
+/* Dot positions come from the adapter's star generator. Only two of
+ * its four banks are visible at once. Draw the nearer one last. */
+static void draw_star_bank(unsigned bank)
+{
+    for (unsigned i = 0; i < 55; ++i) {
+        const uint8_t *dot = stars[bank][i];
+        unsigned y = (dot[1] + 256u * dot[2] + star_scroll) % 320u;
+        if (dot[0] >= WIDTH || y >= HEIGHT) continue;
+        unsigned ink = dot[3];
+        pixels[y][dot[0]] = 0xff000000u | ((ink & 3u) * 85u << 16) |
+            (((ink >> 2) & 3u) * 85u << 8) | (ink >> 4) * 85u;
+    }
+}
+
 static void draw_sprite_layer(void)
 {
     for (unsigned y = 0; y < HEIGHT; ++y)
         for (unsigned x = 0; x < WIDTH; ++x) pixels[y][x] = 0xff000000u;
+    draw_star_bank(2u + (star_banks() >> 1));
+    draw_star_bank(star_banks() & 1u);
     draw_objects();
 }
 
@@ -117,9 +139,57 @@ enum { COIN = 5, SOLO = 1, PAIR = 2 };
 static uint8_t credits, switches[16], queued;
 static uint8_t pad[SDL_CONTROLLER_BUTTON_MAX], fire_tap;
 
+/* At 48 kHz there are 396 samples per sound interrupt. Sum all three
+ * 32-sample PROM waveforms, averaging two 96 kHz steps per output sample.
+ * Phase is continuous across note changes. A DC blocker removes offsets
+ * in the PROM values without a discontinuity between adjacent buffers. */
+static SDL_AudioDeviceID audio_device;
+static uint16_t oscillator[3];
+static int32_t dc;
+
+static void render_audio(int16_t *samples)
+{
+    uint16_t step[3];
+    sound_tick();
+    for (unsigned i = 0; i < 3; ++i)
+        step[i] = sound_word(PHASE_STEPS + 2u * audio_pitch[i]);
+    for (unsigned at = 0; at < 396; ++at) {
+        int mix = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (!audio_volume[i] || !step[i]) continue;
+            const uint8_t *wave = sound_data + WAVEFORMS + audio_instrument[i] * 32;
+            oscillator[i] += step[i];
+            int dots = wave[oscillator[i] >> 11];
+            oscillator[i] += step[i];
+            dots += wave[oscillator[i] >> 11];
+            mix += (dots - 16) * audio_volume[i] * 30;
+        }
+        dc += mix - dc / 512;
+        samples[at] = (int16_t)(mix - dc / 512);
+    }
+}
+
+static void play_audio(void)
+{
+    int16_t samples[792];
+    if (!audio_device) return;
+    render_audio(samples);
+    render_audio(samples + 396);
+    if (SDL_GetQueuedAudioSize(audio_device) < sizeof samples * 4u)
+        SDL_QueueAudio(audio_device, samples, sizeof samples);
+    if (SDL_GetAudioDeviceStatus(audio_device) == SDL_AUDIO_PAUSED &&
+        SDL_GetQueuedAudioSize(audio_device) >= sizeof samples * 2u)
+        SDL_PauseAudioDevice(audio_device, 0);
+}
+
 static void reset(void)
 {
     credits = queued = fire_tap = 0;
+    reset_stars();
+    sound_reset();
+    memset(oscillator, 0, sizeof oscillator);
+    dc = 0;
+    if (audio_device) SDL_ClearQueuedAudio(audio_device);
     galaga_reset();
 }
 
@@ -163,6 +233,7 @@ static uint8_t actions(const uint8_t *keys)
 
 static void tick(uint8_t held)
 {
+    advance_stars();
     if (queued) {
         uint8_t button = switches[0];
         memmove(switches, switches + 1, --queued);
@@ -173,6 +244,8 @@ static void tick(uint8_t held)
         }
     }
     galaga_frame(messages, (uint8_t)((credits / 10) * 16 + credits % 10), held);
+    preview_finish();
+    play_audio();
 }
 
 /* Both CPUs copy their sprite slots before movement. Render them into
@@ -185,11 +258,11 @@ static void render_frame(uint8_t held)
     draw_tiles();
 }
 
-/* The core currently stops advancing stages after the opening wave.
- * Wait until every explosion and points image has also disappeared. */
+/* Observe the quiet interval after every explosion and points image
+ * has disappeared, before the next stage heading replaces them. */
 static int wave_cleared(void)
 {
-    if (galaga_session.phase != GALAGA_FLYING || galaga_swarm.alive ||
+    if (galaga_session.phase != GALAGA_STAGE_CLEAR || galaga_swarm.alive ||
         !galaga_start.player_one[GALAGA_FORMED]) return 0;
     for (unsigned slot = 8; slot < 96; slot += 2)
         if (galaga_prompt.position[slot]) return 0;
@@ -216,7 +289,7 @@ static int play(void)
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) return 0;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     const char *title = "Galaga preview   |   5 coin   1 / 2 start   R reset   Esc exit";
-    const char *cleared = "Galaga preview   |   Wave clear   R reset   Esc exit";
+    const char *cleared = "Galaga preview   |   Next stage   R reset   Esc exit";
     int showing_clear = 0;
     SDL_Window *window = SDL_CreateWindow(title,
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WIDTH * 3, HEIGHT * 3,
@@ -232,6 +305,14 @@ static int play(void)
     SDL_RenderSetIntegerScale(renderer, SDL_TRUE);
     /* SDL sends a device-added event for every already attached pad. */
     SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+    SDL_AudioSpec output = {0};
+    output.freq = 48000;
+    output.format = AUDIO_S16SYS;
+    output.channels = 1;
+    output.samples = 512;
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+        audio_device = SDL_OpenAudioDevice(NULL, 0, &output, NULL, 0);
+    if (!audio_device) fprintf(stderr, "Sound unavailable: %s\n", SDL_GetError());
     reset();
 
     /* One update per 384 × 264 clocks at 6.144 MHz. Limit backlog after
@@ -275,6 +356,7 @@ static int play(void)
         SDL_RenderPresent(renderer);
     }
 done:
+    if (audio_device) SDL_CloseAudioDevice(audio_device);
     if (controller) SDL_GameControllerClose(controller);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);

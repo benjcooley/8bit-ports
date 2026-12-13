@@ -1,15 +1,15 @@
 # Galaga on the Wildbits K2
 
-This [unfinished port](../UNFINISHED.md) runs the opening wave on a native
-65816. Insert a credit, steer and shoot through five groups, then clear the
-formation. The preview stops there. It is silent. Enemy attacks, player
-loss, alternating turns and later stages are still missing.
+This [unfinished port](../UNFINISHED.md) runs two formation stages and
+the first challenge round on a native 65816. It starts with zero credits
+and ends at the challenge results. Press **R** to reset. Enemy attacks,
+player loss, alternating turns and later stages are still missing.
 
 ## Play
 
 From the enclosing cc8b directory, build cc8b and the Rust K2 emulator.
-Use a version of k2emu with portrait display, keyboard replay and RGB
-streaming. The compiler uses ca65 and ld65. Python reads and verifies your
+Use a version of k2emu with portrait display, keyboard replay, RGB
+streaming and WAV recording. The compiler uses ca65 and ld65. Python reads and verifies your
 local archive using the same checks as the [desktop preview](../preview/).
 The emulator needs no firmware for this program.
 
@@ -32,11 +32,11 @@ emulators/wildbitsk2-emu/target/release/k2emu build/galaga-k2/galaga-k2.pgz --ro
 ## What runs on the K2
 
 [The adapter](adapter.c) binds tile access before including the [shared
-C core](../galaga_arcade.c). The build expands this single local include
-for cc8b. The adapter relies on the cold loader’s initial I/O state
+C core](../galaga_arcade.c). The build expands the local includes for
+cc8b. The adapter relies on the cold loader’s initial I/O state
 and zeroed SRAM. The startup routine puts the CPU in native mode.
-The program takes over the machine. Its only archive inputs are the
-539-byte message table and display data.
+The program takes over the machine. The launcher extracts the message
+table, graphics, colors, sound sequences and waveforms from the archive.
 
 - Turn the monitor clockwise. The 288 × 224 image fits inside the 320 × 240
   graphics area. The opaque border clips sprites outside the playfield.
@@ -48,12 +48,19 @@ The program takes over the machine. Its only archive inputs are the
   slots. The adapter submits them before movement. Updated tiles overlay
   those sprites. [The packer](graphics.py) prepares rotated art, reflections,
   blast images, score labels and four shared color tables.
+- Two rear tile layers scroll the starfield behind the sprites. Each layer
+  selects one of two banks of 55 stars. The desktop and K2 share the same
+  approximation of the hardware star generator.
+- The [sound sequencer](../sound.h) advances twice per refresh. The adapter
+  sends three voices to both PSGs and uses the nearest available divider.
+  Square waves approximate the arcade timbres. Overlapping cues use
+  simplified priority rules.
 - The adapter polls the line-zero event once per refresh with CPU interrupts
   masked. It drains PS/2 scan codes and consumes one coin or start event per
   tick. A press and release of Space between polls still counts as a shot.
 
-The measured build has 13,964 code bytes, 572 constant bytes, 1,361 BSS
-bytes and 152 direct-page bytes. The single **639,476-byte PGZ** includes
+The measured build has 17,334 code bytes, 757 constant bytes, 1,405 BSS
+bytes and 176 direct-page bytes. The single **653,753-byte PGZ** includes
 524,288 bytes of precomputed small sprites. This trades storage for a
 shorter sprite update. Keep the generated image and archive local.
 
@@ -77,18 +84,20 @@ a difference image in `build/galaga-k2/`.
 | Cold boot | 330 | Zero credits, score card, sprite timing |
 | [Play](play.keys) | 1,800 | Steering, simultaneous controls, two shots, explosions and score |
 | Restart | 950 | Two credits, second score display, warm reset and fresh start |
-| [Clear](clear.py) | 4,390 | All 40 enemies, 44 hits and 2,880 points |
+| [Clear](clear.py) | 10,400 | Two clears, 14 challenge hits, 1,400 bonus and 9,560 total points |
 
 The clear test records a steering route on the desktop, then feeds both
 builds the same keys from reset. It never writes game state into the K2.
-The four runs matched on all 7,470 game ticks. This checks the portable
-implementation against the packaged target. The [arcade instruction
+The four runs matched on all 13,480 game ticks. The play run also records
+`play.wav` at 48 kHz stereo, checking the duration, silent boot and nonzero
+samples during credit, start, shot, hit and formation windows. This checks
+the portable implementation against the packaged target. The [arcade instruction
 comparisons](../README.md#reproduce-the-checks) are separate.
 
-A local CPU trace measured the interval from acknowledging line zero to
-returning to the wait loop. On the clear replay, ticks 449–4,390 averaged
-28,789 clocks and peaked at 46,708. The highest tick across all four runs
-took 60,923 of 105,000 clocks. No tick overran. The emulator completes DMA
+A local CPU trace measured work from the line-zero acknowledgement to
+the wait loop, plus the second sound update during the wait. On the clear
+replay, ticks 449–10,400 averaged 31,014 clocks and peaked at 53,526.
+The highest tick across all four runs took 69,821 of 105,000 clocks. No tick overran. The emulator completes DMA
 synchronously and draws at frame end. Check DMA stalls, scanout, input
 and pacing on a physical K2 before relying on these timings. The model
 runs at 60 Hz, slightly slower than the 16.5 ms arcade tick.

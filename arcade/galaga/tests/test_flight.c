@@ -131,14 +131,20 @@ static void compare(uint16_t at, const void *actual, size_t len)
 static void launch(uint8_t number, uint8_t slot, uint8_t command)
 {
     uint16_t base = 0x9100u + number * 20u;
+    /* Main $29d1 launch poses, independent of the C launch helper. */
+    static const uint16_t entry[] = {0x1d, 0x67, 0x9f, 0xd4, 0x17b, 0x1b0, 0x1e8, 0x1f5};
+    uint8_t route = command & 0x3fu;
     uint8_t right = command & 0x40u, side = command & 1u;
-    uint8_t image = slot < 48u ? 0x1bu : slot < 64u ? 8u : 0x12u;
-    cpu.memory[base + 1u] = side ? 35u : 155u;
-    cpu.memory[base + 3u] = side ? (right ? 120u : 0u) : (right ? 68u : 52u);
+    uint8_t image = galaga_prompt.code_color[slot];
+    uint8_t top_x = route == 2u ? 44u : 52u;
+    assert(route < 8u);
+    cpu.memory[base + 1u] = side ? (route == 5u ? 43u : 35u) : 155u;
+    cpu.memory[base + 3u] = side ? (right ? 120u : 0u) : (right ? 120u - top_x : top_x);
     cpu.memory[base + 5u] = side ? (right ? 2u : 0u) : 3u;
-    cpu.memory[base + 8u] = side ? 0x67u : 0x1du;
+    z80_store_word(&cpu, base + 8u, entry[route]);
     cpu.memory[base + 13u] = 1u;
     cpu.memory[base + 14u] = side ? 68u : 8u;
+    if (image & 0x80u) cpu.memory[base + 15u] = galaga_wave.bomb_mask;
     cpu.memory[base + 16u] = slot;
     cpu.memory[base + 19u] = right ? 0x81u : 1u;
     cpu.memory[0x8800u + slot] = 7u;
@@ -164,12 +170,15 @@ static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
     memset(cpu.memory + 0x8800u, 0, 0x1400u);
     memset(cpu.memory + 0x8800u, 0x80, 128u);
     cpu.memory[0x9215] = flipped;
-    cpu.memory[0x92e2] = galaga_wave.interval = 20u;
+    /* Keep enemy bombing disabled. The scanner still shifts out the
+     * nonzero stage-two drop mask and reloads its timer on schedule. */
+    cpu.memory[0x92e2] = galaga_wave.interval;
+    galaga_seed_enemies();
     galaga_formation(flipped, 0u);
     for (i = 0; i < 32; i += 2u)
         galaga_grid.motion[i] = (uint8_t)(i < 20u ? offset : 0u - offset);
     memcpy(cpu.memory + 0x9900u, galaga_grid.motion, 32u);
-    /* Exercise every stage-one actor in a full group, rotating the
+    /* Exercise every actor in a full group, rotating the
      * motion records so the last four records get covered as well. */
     const uint8_t *pair = galaga_wave.stream + 17u * group + 1u;
     for (i = 0; i < 8; ++i)
@@ -181,10 +190,11 @@ static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
     memcpy(galaga_prompt.attributes, cpu.memory + 0x9b00u, 128u);
     galaga_flying = galaga_previous_flying = 0u;
     frame = first_frame;
-    for (i = 0; i < 256u; ++i) {
+    for (i = 0; i < 512u; ++i) {
         cpu.memory[0x92a0] = frame;
         fputc(frame, stdout);
         fputc(flipped, stdout);
+        fputc(galaga_wave.interval, stdout);
         fwrite(cpu.memory + 0x9900u, 1u, 32u, stdout);
         snapshot();
         run_scan();
@@ -201,8 +211,11 @@ static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
         ++frames;
         if (i && !galaga_previous_flying) break;
     }
-    assert(i < 256u);
-    for (i = 0; i < 8; ++i) assert(galaga_prompt.enabled[pair[i*2+1]] == 2u);
+    assert(i < 512u);
+    /* Without the foreground clipping pass challenge targets continue
+     * to the path terminator. Ordinary entrants instead land in state 2. */
+    uint8_t final = galaga_start.player_one[GALAGA_STAGE_PHASE] ? 2u : 0x80u;
+    for (i = 0; i < 8; ++i) assert(galaga_prompt.enabled[pair[i*2+1]] == final);
 }
 
 int main(void)
@@ -211,14 +224,17 @@ int main(void)
     assert(sizeof(galaga_flight_t) == 20u);
     assert(fread(cpu.memory,1,4096u,stdin) == 4096u);
     memset(cpu.executable, 1, 4096u);
-    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 1u;
-    galaga_first_wave();
-    for (flipped = 0u; flipped < 2u; ++flipped) {
-        for (uint8_t group = 0u; group < 5u; ++group) {
-            run_flight(group, 0u, 0u);
-            run_flight(group, 1u, 0u);
-            run_flight(group, 0x80u, 7u);
-            run_flight(group, 0x81u, 249u);
+    for (uint8_t stage = 1; stage <= 3; ++stage) {
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = stage;
+        galaga_start.player_one[GALAGA_STAGE_PHASE] = (stage + 1u) & 3u;
+        galaga_first_wave();
+        for (flipped = 0u; flipped < 2u; ++flipped) {
+            for (uint8_t group = 0u; group < 5u; ++group) {
+                run_flight(group, 0u, 0u);
+                run_flight(group, 1u, 0u);
+                run_flight(group, 0x80u, 7u);
+                run_flight(group, 0x81u, 249u);
+            }
         }
     }
     fprintf(stderr, "Motion record agreement: %u ticks\n", frames);
