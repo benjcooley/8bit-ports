@@ -76,10 +76,10 @@ class Machine:
         return int.from_bytes(self.read(symbol, 2, offset), "little")
 
     def state(self):
-        # Packed asteroid state exported by cc8b, from credits to status.
+        # Packed asteroid state exported by cc8b, from credits to beat_gate.
         fields = ("credits", "lives", "tick", "previous", "angle", "vx_fraction",
                   "vy_fraction", "respawn", "warp", "rocks", "wave_size",
-                  "intermission", "beat_period", "beat_timer", "beat_pitch", "status")
+                  "intermission", "beat_period", "beat_timer", "beat_latch", "status", "beat_gate")
         return dict(zip(fields, self.read("asteroid", len(fields), 6)))
 
     def coordinates(self):
@@ -250,7 +250,8 @@ def cadence(machine):
         return low, high, cycles, image
 
     first = sample("restart")
-    wait_for("90 frames", lambda: machine.word("ast_frames"), lambda n: n >= first[1] + 90)
+    # Three clean beats after a restart, including both pitches and a return.
+    wait_for("174 frames", lambda: machine.word("ast_frames"), lambda n: n >= first[1] + 174, 7)
     last = sample("coasting")
     assert last[3] != first[3], "Rocks did not move"
     elapsed = last[2] - first[2]
@@ -333,6 +334,45 @@ def audio(out, start, end):
     return peak
 
 
+def check_heartbeat(path):
+    """Measure the audio reaching the emulator's mixer after restart."""
+    with wave.open(str(path), "rb") as wav:
+        rate = wav.getframerate()
+        stereo = array.array("h", wav.readframes(wav.getnframes()))
+    if sys.byteorder != "little":
+        stereo.byteswap()
+    samples = stereo[::2]
+    # Exclude audio still being flushed at reset. Short zero crossings
+    # within an oscillation do not separate two beats.
+    spans = []
+    for i in range(rate // 4, len(samples)):
+        if abs(samples[i]) < 100:
+            continue
+        if not spans or i - spans[-1][1] > rate // 100:
+            spans.append([i, i])
+        spans[-1][1] = i
+    assert len(spans) == 3, spans
+    for a, b, ticks in zip(spans, spans[1:], (52, 51)):
+        spacing = (b[0] - a[0]) / rate
+        assert abs(spacing - ticks * CLOCKS_PER_FRAME / 8_000_000) < .004, spacing
+    notes = []
+    for (start, end), expected in zip(spans, (81.62, 87.49, 81.62)):
+        note = samples[start:end+1]
+        assert .063 < len(note) / rate < .069, len(note) / rate
+        # Use interior positive crossings so the attack and release
+        # cannot bias the period. The former fade lost most late energy.
+        crossings = [i for i in range(rate // 250, len(note) - rate // 250)
+                     if note[i-1] <= 0 < note[i]]
+        assert len(crossings) >= 4, crossings
+        hz = rate * (len(crossings) - 1) / (crossings[-1] - crossings[0])
+        assert abs(hz - expected) < .6, hz
+        half = len(note) // 2
+        power = sum(x*x for x in note[half:]) / sum(x*x for x in note[:half])
+        assert .75 < power < 1.25, power
+        notes.append(round(hz, 2))
+    return notes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", type=Path, default=ROOT / "emulator/x16emu")
@@ -377,6 +417,8 @@ def main():
             blue = sum(count for count, (r, g, b) in basic.getcolors() if b > max(r, g))
             assert blue > 640 * 480 * .9, "Did not return to the blue BASIC screen"
     report["audio_peak"] = audio(out, start, end)
+    if not args.display_only:
+        report["heartbeat_hz"] = check_heartbeat(out / "game.wav")
     if args.compare_pixels:
         report["pixels_checked"] = check_pixels(args.build, out / "paused.png",
                                                  report["paused"]["tick"])

@@ -1,10 +1,10 @@
 ; Asteroids effects at one update per display tick. The game sends six
 ; byte latches. Separate noise voices keep a rock hit from cancelling a
-; ship explosion on the same tick. Gate lengths follow the desktop port.
+; ship explosion on the same tick. The heartbeat uses mono PCM.
 ; Pitch, amplitude and VERA noise rates approximate the analogue circuits.
 ;
 ; IRQs masked, FX disabled. Clobbers A, X, Y and VERA address generator 0.
-; The six stereo voices occupy $1f9c0..$1f9d7. No zero page is reserved.
+; Five PSG voices occupy $1f9c0..$1f9d3. No zero page is reserved.
 .setcpu "65C02"
 .import ast_audio_events
 .export audio_init, audio_tick, audio_pause, audio_stop
@@ -14,6 +14,9 @@ addr_m = $9f21
 addr_h = $9f22
 data0  = $9f23
 ctrl   = $9f25
+pcm_ctrl = $9f3b
+pcm_rate = $9f3c
+pcm_data = $9f3d
 psg    = $c0
 
 thrust = 0
@@ -22,7 +25,7 @@ rock   = 2
 ship   = 3
 bonus  = 4
 beat   = 5
-voices = 6
+voices = 5
 
 .segment "BSS"
 state:
@@ -30,6 +33,7 @@ remaining: .res voices
 target:    .res voices
 playing:   .res voices
 changing:  .res 1
+beat_playing: .res 1
 state_size = * - state
 
 .segment "RODATA"
@@ -47,8 +51,6 @@ initial:
     .byte 0, noise
     .word 8053                 ; extra ship, 3000 Hz
     .byte 0, triangle
-    .word 0                    ; alternating heartbeat
-    .byte 0, triangle
 .assert * - initial = 4 * voices, error, "Incomplete PSG voice table"
 
 ; The 1050 to 150 Hz sweep sampled at each frame's midpoint, in reverse.
@@ -57,8 +59,8 @@ shot_pitch:
         .word 478 + 151 * tick
     .endrepeat
 rock_pitch: .word 16106,8053,4027    ; 6000, 3000 and 1500 Hz noise clocks
-beat_pitch: .byte 188,236            ; 70 and 88 Hz
-beat_level: .byte 6,18,30,42
+
+.include "thump.inc"
 
 ; Nearest PSG gain for each linear amplitude from 0/63 through 63/63.
 ; Include both stereo gates only for audible samples.
@@ -75,6 +77,8 @@ gain:
 audio_stop:
     jsr audio_pause
 audio_init:
+    jsr beat_off
+    stz ast_audio_events+beat
     ldx #state_size-1
 :   stz state,x
     dex
@@ -188,30 +192,15 @@ breakup:
     sta target+bonus
 
 heartbeat:
-    lda ast_audio_events+beat
-    beq :+
-    dec a
-    and #1
-    tax
-    lda #psg+4*beat
-    sta addr_l
-    lda beat_pitch,x           ; high byte stays zero
-    sta data0
-    lda #4
-    sta remaining+beat
-:   stz target+beat
-    lda remaining+beat
-    beq :+
-    dec remaining+beat
-    ldx remaining+beat
-    lda beat_level,x
-    sta target+beat
-:   jsr consume
+    jsr beat_tick
+    jsr consume
     bra present
 
-; Pause alone preserves the timers. The next tick resumes unfinished
-; sounds, without reissuing any shot or award.
+; Pause preserves the timers and unread PCM. The next tick resumes
+; unfinished sounds without reissuing a shot, award or beat.
 audio_pause:
+    stz pcm_rate
+    stz pcm_ctrl
     jsr select_psg
     ldx #voices-1
 :   stz target,x
@@ -265,4 +254,55 @@ write:
     bne channel
     lda changing
     bne ramp
+    rts
+
+; Feed one complete four-tick pulse into the FIFO at onset. The short
+; release is part of the last partial cycle. No per-sample IRQ or RAM
+; buffer is needed, and the game can still cut a pulse short.
+.macro queue_pulse tone
+    ldy #tone::cycles
+:   ldx #0
+:   lda tone::wave,x
+    sta pcm_data
+    inx
+    cpx #tone::wave_size
+    bne :-
+    dey
+    bne :--
+    ldx #0
+:   lda tone::tail,x
+    sta pcm_data
+    inx
+    cpx #tone::tail_size
+    bne :-
+.endmacro
+
+beat_off:
+    stz pcm_rate
+    lda #$80                   ; empty FIFO and mute, signed 8-bit mono
+    sta pcm_ctrl
+    stz beat_playing
+    rts
+
+beat_tick:
+    lda ast_audio_events+beat
+    bne held
+    lda beat_playing
+    bne beat_off
+    rts
+held:
+    cmp beat_playing
+    beq play
+    sta beat_playing
+    cmp #1
+    bne high
+    queue_pulse bass_low
+    bra play
+high:
+    queue_pulse bass_high
+play:
+    lda #5
+    sta pcm_ctrl
+    lda #pcm_speed
+    sta pcm_rate
     rts

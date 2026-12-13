@@ -195,8 +195,9 @@ typedef struct {
     uint8_t intermission;
     uint8_t beat_period;
     uint8_t beat_timer;
-    uint8_t beat_pitch;
+    uint8_t beat_latch;         /* Bit 4 gates the tone, bit 2 selects pitch. */
     uint8_t status;
+    uint8_t beat_gate;          /* Ticks until the open gate closes. */
 } asteroid_t;
 CC8B_HOT asteroid_t asteroid;
 
@@ -288,7 +289,6 @@ static void launch_wave(void)
     count = asteroid.wave_size;
     asteroid.rocks = count;
     asteroid.beat_period = 48u;
-    asteroid.beat_timer = 4u;
     while (count != 0u) {
         uint8_t edge;
         uint8_t cell;
@@ -747,7 +747,11 @@ static void new_game(void)
     asteroid.score = 0u;
     asteroid.wave_size = 2u;
     asteroid.intermission = 0u;
-    asteroid.beat_pitch = 0u;
+    /* Direct play skips the cabinet start delay. At the first wave
+     * the silent interval has already reloaded from the period. */
+    asteroid.beat_latch = 4u;
+    asteroid.beat_gate = 0u;
+    asteroid.beat_timer = 48u;
     center_ship();
     kind[SHIP] = 1u;
     launch_wave();
@@ -770,19 +774,36 @@ void asteroid_reset(void)
     emit(0xb000u);
 }
 
+/* $6960 and $7588. The period controls silence between tones. Sample
+ * it on the falling edge, because it can change during the four ticks
+ * of sound. Hyperspace keeps the beat running while the ship is hidden. */
 static void heartbeat(void)
 {
-    if (asteroid.rocks == 0u || kind[SHIP] != 1u) {
-        asteroid.beat_timer = asteroid.beat_period;
-        return;
+    if ((asteroid.tick & 63u) == 0u && asteroid.beat_period > 8u)
+        --asteroid.beat_period;
+
+    if (asteroid.rocks != 0u && (kind[SHIP] & 128u) == 0u &&
+        (kind[SHIP] | asteroid.warp) != 0u) {
+        if (asteroid.beat_gate == 0u) {
+            --asteroid.beat_timer;
+            if (asteroid.beat_timer == 0u) {
+                asteroid.beat_gate = 4u;
+                asteroid.beat_latch ^= 0x14u;
+                AST_SOUND(AST_SOUND_BEAT, (asteroid.beat_latch & 4u) != 0u ? 2u : 1u);
+            }
+            return;
+        }
+        --asteroid.beat_gate;
+        if (asteroid.beat_gate != 0u) return;
     }
-    if ((asteroid.tick & 63u) == 0u && asteroid.beat_period > 8u) --asteroid.beat_period;
-    --asteroid.beat_timer;
-    if (asteroid.beat_timer == 0u) {
-        asteroid.beat_pitch ^= 1u;
-        AST_SOUND(AST_SOUND_BEAT, (uint8_t)(1u + asteroid.beat_pitch));
-        asteroid.beat_timer = (uint8_t)(asteroid.beat_period + 4u);
+
+    /* Explosions and empty waves close the output immediately but
+     * leave the gate countdown suspended until play resumes. */
+    if ((asteroid.beat_latch & 0x10u) != 0u) {
+        asteroid.beat_latch &= 15u;
+        AST_SOUND(AST_SOUND_BEAT, 0u);
     }
+    asteroid.beat_timer = asteroid.beat_period;
 }
 
 /* Advance one tick. A sprite adapter can draw directly from the object

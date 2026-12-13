@@ -19,7 +19,7 @@ static void snapshot(uint8_t buttons)
     word(asteroid.score);
     word(asteroid.display_end);
     /* The remaining state and the velocities are byte fields. */
-    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, status) + 1u
+    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, beat_gate) + 1u
            - offsetof(asteroid_t, credits), stdout);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_x[i]);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_y[i]);

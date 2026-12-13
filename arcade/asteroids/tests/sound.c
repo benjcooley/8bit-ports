@@ -44,18 +44,52 @@ static void quiet(void)
     assert(!peak(128, 256));
 }
 
-static void effects(void)
+static void check_heartbeat(void)
 {
-    int low = 0;
     for (int pitch = 1; pitch <= 2; ++pitch) {
         quiet();
         cabinet_sound(AST_SOUND_BEAT, pitch);
         samples(output, SAMPLES);
-        assert(peak(0, 800) > 2000 && !peak(4 * CABINET_FRAME + 128, SAMPLES));
-        int crossings = rising(0, 4 * CABINET_FRAME);
-        if (pitch == 1) low = crossings;
-        else assert(low && crossings > low);
+        int strength = peak(0, CABINET_FRAME);
+        assert(strength > 4000 && strength <= 6000);
+        for (int tick = 1; tick < 4; ++tick)
+            assert(peak(tick * CABINET_FRAME, (tick + 1) * CABINET_FRAME) == strength);
+        assert(!peak(4 * CABINET_FRAME + 128, SAMPLES));
+
+        /* Both notes have five full cycles. Measure the period and
+         * residual DC between rising edges after the initial attack. */
+        int period = pitch == 1 ? 588 : 549;  /* 48 kHz / 81.62 or 87.49 Hz */
+        int previous = 0, cycles = 0;
+        for (int i = 1; i < 4 * CABINET_FRAME; ++i) {
+            if (output[i - 1] > 0 || output[i] <= 0) continue;
+            if (previous) {
+                assert(abs(i - previous - period) <= 1);
+                int sum = 0, positive = 0;
+                for (int j = previous; j < i; ++j) {
+                    sum += output[j];
+                    positive += output[j] > 0;
+                }
+                /* Allow for the slightly asymmetric filtered edges. */
+                assert(abs(positive - (pitch == 1 ? 232 : 283)) <= 12);
+                assert(abs(sum) < 30 * (i - previous));
+                ++cycles;
+            }
+            previous = i;
+        }
+        assert(cycles == 4);
+
+        /* A ship explosion can silence the gate partway through a note. */
+        cabinet_sound(AST_SOUND_BEAT, pitch);
+        samples(reference, CABINET_FRAME);
+        assert(!memcmp(reference, output, CABINET_FRAME * sizeof *output));
+        cabinet_sound(AST_SOUND_BEAT, 0);
+        samples(output, CABINET_FRAME);
+        assert(peak(0, 16) > 1000 && !peak(128, CABINET_FRAME));
     }
+}
+
+static void effects(void)
+{
     quiet();
     cabinet_sound(AST_SOUND_FIRE, 1);
     samples(output, SAMPLES);
@@ -171,6 +205,7 @@ int main(void)
         assert(hi != EOF);
         dvg_words[i] = (uint16_t)(lo | (hi << 8));
     }
+    check_heartbeat();
     effects();
     delivery();
     controls();

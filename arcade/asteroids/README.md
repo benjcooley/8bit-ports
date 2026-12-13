@@ -42,7 +42,7 @@ This reader computes integer endpoints. Twelve-bit signed positions,
 truncating displacements, out-of-range scale handling and checked return
 stack errors are implementation conventions awaiting hardware validation.
 The SDL adapter owns rendering, keys, the preview clock and synthesized
-audio. The core uses 22 bytes of frequently accessed game state, 18 bytes
+audio. The core uses 23 bytes of frequently accessed game state, 18 bytes
 of beam state, 224 bytes of object arrays and 8 KiB of display memory.
 Only the desktop adapter allocates a full-resolution intensity buffer.
 The X16 uses `asteroid_reset_state()` and `asteroid_update(buttons)`
@@ -53,7 +53,7 @@ sprites and omits the vector reader and display memory at runtime.
 
 Run from a cc8b checkout containing this repository under `ports/`. Build
 the release tools and ensure GNU GCC, Clang, Rust, ca65 and ld65 are on
-the path. Both original-instruction comparisons use py65.
+the path. The original-instruction comparisons use py65.
 
 ```sh
 cargo build --release --manifest-path compiler/Cargo.toml --bins
@@ -64,6 +64,7 @@ python3 -m venv build/asteroids/env
 build/asteroids/env/bin/python -m pip install py65
 build/asteroids/env/bin/python "$game/tests/original.py" --cc clang
 build/asteroids/env/bin/python "$game/tests/ending.py" --cc clang
+build/asteroids/env/bin/python "$game/tests/heartbeat.py" --cc clang
 python3 "$game/tests/vector.py" --archive ~/Downloads/asteroid.zip
 python3 "$game/tests/sound.py"
 ```
@@ -101,6 +102,16 @@ python3 "$game/tests/sound.py"
 
 ### Board comparison
 
+[heartbeat.py](tests/heartbeat.py) compares 3,773 ticks against the
+rev 4 cabinet and sound instructions with injected rock, ship and warp
+states. The direct start skips the cabinet intro. The first gates open at
+ticks 48, 100 and 151. Each lasts four ticks unless interrupted. The
+silence between gates falls to eight ticks on a long wave. The ROM
+selects the pitch and controls the gate. The adapters approximate the
+two filtered pulses at 81.62 and 87.49 Hz using the component values
+in [MAME’s sound model](https://github.com/mamedev/mame/blob/master/src/mame/atari/asteroid_a.cpp#L30-L46)
+and its [timer implementation](https://github.com/mamedev/mame/blob/master/src/devices/sound/disc_dev.hxx#L580-L708).
+
 [ending.py](tests/ending.py) compares the original cabinet, ship and
 motion routines with host C over 3,664 ticks. It injects post-collision
 states with one or zero surviving ships. The 128 short cases cover all
@@ -128,9 +139,9 @@ RTS, excluding caller setup.
 | Sine | 256 | 29 / 96 | 10.5 / 47.0 | 32.5 / 128.5 |
 | Rock speed | 256 | 28 / 52 | 6.8 / 12.1 | 19.3 / 31.6 |
 | Steering | 16,384 | 212 / 362 | 33.2 / 94.4 | 101.0 / 265.4 |
-| Wave launch | 1,536 | 228 / 563 | 1,165.6 / 3,152.5 | 4,248.8 / 9,537.1 |
+| Wave launch | 1,536 | 228 / 559 | 1,165.6 / 3,150.5 | 4,248.8 / 9,532.1 |
 
-Counting shared instructions once gives 444 and 935 bytes. Checking sign
+Counting shared instructions once gives 444 and 931 bytes. Checking sign
 before comparing byte limits reduced the translated rock speed routine
 from 103 to 52 executed bytes. The next gaps include address arithmetic
 for the odd-byte sine table, temporary storage for word shifts and
@@ -144,9 +155,9 @@ execution, rasterization, audio, reset and caller setup.
 
 | Target | Code bytes | Instructions | Total clocks | Peak clocks per tick |
 | --- | ---: | ---: | ---: | ---: |
-| NMOS 6502 | 5,349 | 21,690,067 | 63,202,023 | 51,820 |
-| Z80 | 3,955 | 15,987,993 | 135,417,595 | 114,238 |
-| 65816 | 5,423 | Link only | — | — |
+| NMOS 6502 | 5,382 | 21,707,666 | 63,266,362 | 51,841 |
+| Z80 | 3,998 | 16,017,621 | 135,628,923 | 114,297 |
+| 65816 | 5,452 | Link only | — | — |
 
 The radius table and message text occupy 41 additional read-only bytes. [X16 measurements](x16/README.md#how-it-fits) cover the sprite-based
 build, including the cost of display, input and audio.

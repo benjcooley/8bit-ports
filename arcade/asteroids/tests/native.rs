@@ -54,7 +54,7 @@ fn main() {
         let length = word(&rest[4..]);
         records = rest;
         for (name, size) in [
-            ("asteroid", 22),
+            ("asteroid", 23),
             ("position_x", 64),
             ("position_y", 64),
             ("speed_x", 32),

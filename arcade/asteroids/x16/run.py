@@ -9,6 +9,7 @@ import shutil
 import subprocess
 
 import graphics
+import thump
 
 HERE = Path(__file__).resolve().parent
 GAME = HERE.parent / "asteroids_arcade.c"
@@ -51,6 +52,7 @@ def build(archive=ARCHIVE, cc="cc", out=None, video="fx"):
         subprocess.run(["cargo", "build", "--release", "--manifest-path",
                         ROOT / "compiler/Cargo.toml", "--bin", "cc8b"], check=True)
     sine = graphics.generate(chip, out, cc, video)
+    thump.generate(out)
     table = "static const uint8_t ast_sine[256] = {" + ",".join(map(str, sine)) + "};\n"
     source = (HERE / "binding.h").read_text() + "\n" + table + GAME.read_text()
     (out / "native.c").write_text(source)

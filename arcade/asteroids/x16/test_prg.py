@@ -203,7 +203,7 @@ def check_sprites(machine, shapes):
         return rows[::-1] if flip & 2 else rows
 
     def check():
-        state = machine.read("asteroid", 22)
+        state = machine.read("asteroid", 23)
         xs, ys = (machine.read("position_" + axis, 64) for axis in "xy")
         records = machine.read("sprite_list", 384)
         expected = {}
@@ -260,6 +260,7 @@ def crowded_frame(machine, check):
     ram[state+8] = 1  # Tick two applies thrust and advances all four shots.
     ram[state+15] = 27
     ram[state+19] = 1  # Trigger the beat.
+    ram[state+22] = 0  # No pulse in progress.
     for i in range(32):
         ram[labels["kind"]+i] = 4 if i < 27 else 1 if i == 27 else 18
         for axis in "xy":
@@ -269,7 +270,7 @@ def crowded_frame(machine, check):
             ram[coord:coord+2] = value.to_bytes(2, "little")
     clocks = machine.frame(5)  # Left and thrust
     assert machine.read("kind", 32) == bytes([4]*27 + [1] + [18]*4)
-    assert check() == 48
+    assert check() == 48 and machine.ram[0x9f3c]
     print(f"Injected 135 near misses, 48 sprites, {clocks:,} clocks plus firmware.")
     assert clocks + POLL_ALLOWANCE < FRAME
 
@@ -312,20 +313,25 @@ def verify(out, archive, cc, video):
                 buttons &= ~32
             times.append(machine.frame(buttons, key=key))
         length = word(trace, offset + 4)
-        for name, size in (("asteroid", 22), ("position_x", 64), ("position_y", 64),
+        for name, size in (("asteroid", 23), ("position_x", 64), ("position_y", 64),
                            ("speed_x", 32), ("speed_y", 32), ("kind", 32)):
             actual = machine.read(name, size)
             wanted = trace[offset:offset+size]
             if name == "asteroid":
                 # Only the desktop emits a display list. Its cursor stays zero on VERA.
                 wanted = wanted[:4] + bytes(2) + wanted[6:]
+                # The latch is part of the independent host trace. VERA
+                # should play PCM only while that gate is asserted.
+                assert bool(machine.ram[0x9f3c]) == bool(wanted[20] & 16), frame
+                if machine.ram[0x9f3c]:
+                    audible.add(5)
             assert actual == wanted, (frame, name, actual[:25], wanted[:25])
             offset += size
         offset += length * 2  # Validate the sprite output instead of desktop beam words.
         count += check()
         if 1881 + 1100 <= frame < 1881 + 1200:
-            assert not any(machine.vram[PSG+2:PSG+24:4]), "Sound remained active after GAME OVER"
-        for i in range(6):
+            assert not any(machine.vram[PSG+2:PSG+24:4]) and not machine.ram[0x9f3c], "Sound remained active after GAME OVER"
+        for i in range(5):
             if machine.vram[PSG+4*i+2] & 63:
                 audible.add(i)
         if frame % 500 == 0:
@@ -333,15 +339,16 @@ def verify(out, archive, cc, video):
     assert offset == len(trace) and set((0, 1, 2, 3, 5)) <= audible
     assert word(machine.read("ast_frames", 2), 0) == 3081
     assert not any(machine.read("ast_overruns", 2))
-    state = machine.read("asteroid", 22)
+    state = machine.read("asteroid", 23)
     machine.frame(key=26)
     machine.frame(key=154)
-    assert machine.read("asteroid", 22) == state and not any(machine.vram[PSG+2:PSG+24:4])
+    assert machine.read("asteroid", 23) == state and not any(machine.vram[PSG+2:PSG+24:4]) and not machine.ram[0x9f3c]
     machine.frame(key=26)
-    assert machine.read("asteroid", 22) != state
+    assert machine.read("asteroid", 23) != state
     crowded_frame(machine, check)
     machine.frame(key=110)
     assert machine.cpu.pc == 0xffff and not any(machine.vram[PSG+2:PSG+64:4])
+    assert not machine.ram[0x9f3c]
     print(f"3,082 matching snapshots, {count:,} visible sprites. Pause, resume, exit passed.")
     print(f"Mean {sum(times)/len(times):,.0f}, peak {max(times):,} clocks, excluding firmware. "
           f"With poll allowance {max(times)+POLL_ALLOWANCE:,}/{FRAME:,}")

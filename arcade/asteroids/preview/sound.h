@@ -20,7 +20,8 @@ enum {
 static SDL_AudioDeviceID cabinet_device;
 static struct {
     int thrust, beat, shot, blast, bonus;
-    int beat_hz, beat_phase, shot_phase, bonus_phase;
+    int beat_centihz, beat_duty, beat_phase, beat_filtered;
+    int shot_phase, bonus_phase;
     int rumble, blast_noise, sample_period;
     uint32_t noise;
     uint8_t paused;
@@ -48,7 +49,15 @@ static void cabinet_sound(uint8_t event, uint8_t value)
         cabinet_audio.bonus = BONUS_SAMPLES;
         break;
     case AST_SOUND_BEAT:
-        cabinet_audio.beat_hz = value == 1 ? 70 : 88;
+        if (!value) {
+            cabinet_audio.beat = 0;
+            break;
+        }
+        /* The two latch settings change both frequency and pulse width
+         * on the 555. Duty is in thousandths of a cycle. */
+        cabinet_audio.beat_centihz = value == 1 ? 8162 : 8749;
+        cabinet_audio.beat_duty = value == 1 ? 395 : 516;
+        cabinet_audio.beat_phase = 0;
         cabinet_audio.beat = BEAT_SAMPLES;
         break;
     }
@@ -62,6 +71,25 @@ static int cabinet_tone(int *phase, int hz)
     *phase += hz;
     if (*phase >= CABINET_RATE) *phase -= CABINET_RATE;
     return (*phase < CABINET_RATE / 2 ? *phase : CABINET_RATE - *phase) - CABINET_RATE / 4;
+}
+
+/* Sustain the pulse until gate-off. Subtract its DC component before
+ * applying the 3.3 kOhm / 0.1 uF filter (about 16 samples at 48 kHz).
+ * Keep filtering after cutoff so an interrupted beat settles smoothly. */
+static int cabinet_heartbeat(void)
+{
+    const int turn = 100 * CABINET_RATE;
+    int level = 0;
+    if (cabinet_audio.beat) {
+        int duty = cabinet_audio.beat_duty;
+        int pulse = cabinet_audio.beat_phase < (turn / 1000) * duty ? 1000 : 0;
+        level = 9 * (pulse - duty);
+        cabinet_audio.beat_phase += cabinet_audio.beat_centihz;
+        if (cabinet_audio.beat_phase >= turn) cabinet_audio.beat_phase -= turn;
+        --cabinet_audio.beat;
+    }
+    cabinet_audio.beat_filtered = (15 * cabinet_audio.beat_filtered + level) / 16;
+    return cabinet_audio.beat_filtered;
 }
 
 static int cabinet_mix(void)
@@ -82,11 +110,7 @@ static int cabinet_mix(void)
         mix += cabinet_tone(&cabinet_audio.shot_phase, hz) * cabinet_audio.shot / (2 * SHOT_SAMPLES);
         --cabinet_audio.shot;
     }
-    if (cabinet_audio.beat) {
-        mix += cabinet_tone(&cabinet_audio.beat_phase, cabinet_audio.beat_hz)
-             * cabinet_audio.beat / (2 * BEAT_SAMPLES);
-        --cabinet_audio.beat;
-    }
+    mix += cabinet_heartbeat();
     if (cabinet_audio.bonus) {
         /* $7bb4 gates the extra-ship tone with frame counter bit two.
          * The preview starts on an audible half of the pulse train. */
