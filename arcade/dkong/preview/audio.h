@@ -148,7 +148,12 @@ static void audio_command(uint8_t command, uint8_t value)
         start_sweep(command);
         break;
     case DK_AUDIO_TUNE:
-        if (value == 6) {
+        /* A board exit clears the music latch before issuing its tune.
+         * Remove the old loop here so the tick cannot cancel the new cue. */
+        if (!dk_game.music) mixer.song = 0;
+        if (value == 13) {
+            sampled_start(music_data[0x50d]);
+        } else if (value == 6) {
             start_sweep(command);
         } else if (value == 15) {
             music_reset();

@@ -99,7 +99,8 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
         }
     }
     let count = costs.len();
-    assert_eq!(count, 4 * 600 + 198);
+    let level_play = 1_376 + 1_509;
+    assert_eq!(count, 4 * 600 + 198 + level_play);
     costs.sort_unstable();
     let unit = match cpu {
         Machine::Mos(_) => "6502 cycles",
@@ -114,8 +115,10 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
     );
     // The attract test records two consecutive cycles after the two boot frames.
     let attract = 6_041 - 2;
-    assert_eq!(images, 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226 + attract);
-    assert_eq!(player_states, 6 * 65 + 4 * 600 + 198 + 296);
+    let level_images = 1 + level_play + 505 + 993;
+    assert_eq!(images, 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226 + attract + level_images);
+    let level_states = 1 + level_play + 232 + 65 + 544 + 65;
+    assert_eq!(player_states, 6 * 65 + 4 * 600 + 198 + 296 + level_states);
     println!("{frames} native frames, {images} matching tile and sprite images, {player_states} matching player records");
 }
 

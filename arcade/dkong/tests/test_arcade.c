@@ -67,7 +67,7 @@ uint8_t dk_selftest(void)
 
     dk_game.active.level = 22u;
     dk_game.wait_high = 1u;
-    dk_first_board();
+    dk_board_ready();
     while (dk_run_task() != 0u) {}
     if (dk_stage.time_limit != 4u || dk_game.bonus != 0xa1u) return 28u;
     dk_show_bonus();

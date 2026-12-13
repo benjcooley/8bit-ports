@@ -106,9 +106,19 @@ static int start(void)
     return dk_game.mode == DK_PLAYING && !dk_game.credits;
 }
 
+/* Preserve the first frame of an unfinished board instead of playing it
+ * with the wrong geometry. A completed board runs its regular exit. */
+static int stopped(void)
+{
+    return dk_game.mode == DK_PLAYING &&
+           ((dk_game.phase == TURN_END && dk_game.active.lives == 1) ||
+            (dk_game.phase == 10 && !dk_board_supported()));
+}
+
 static int fast_forward(void)
 {
-    for (int i = 0; i < 1400 && dk_game.phase < PLAY; ++i) tick(0, 0);
+    for (int i = 0; i < 1400 && dk_game.phase < PLAY && !stopped(); ++i) tick(0, 0);
+    if (stopped()) return 1;
     /* Drop skipped sounds. Start with the board's current music latch. */
     audio_reset();
     audio_command(DK_AUDIO_MUSIC, dk_game.music);
@@ -118,14 +128,6 @@ static int fast_forward(void)
 static int restart(int fast)
 {
     return start() && (!fast || fast_forward());
-}
-
-/* Hold the last translated frame. The window still accepts restart,
- * resize and exit events while the core waits at either boundary. */
-static int stopped(void)
-{
-    return dk_game.phase == BOARD_CLEAR ||
-           (dk_game.phase == TURN_END && dk_game.active.lives == 1);
 }
 
 static void play_step(uint8_t controls)
@@ -147,8 +149,9 @@ static void update_title(SDL_Window *window, int muted)
         SDL_SetWindowTitle(window, "Donkey Kong | 5 coin | 1 start | R play now | Esc exit");
         return;
     }
-    const char *state = stopped() ? (dk_game.phase == BOARD_CLEAR ? "Board clear" : "Last life lost")
-                                  : "A attract | F skip";
+    const char *state = "A attract | F skip";
+    if (stopped()) state = dk_game.phase == TURN_END ? "Last life lost" : "Next board unfinished";
+    else if (dk_game.phase == PLAY) state = dk_game.screen == 4 ? "Rivets | A attract" : "Girders | A attract";
     snprintf(title, sizeof title, "Donkey Kong | %s | %s | M %s | R restart | Esc exit",
              invincible ? "INVINCIBLE (I)" : "I invincibility", state, muted ? "unmute" : "mute");
     SDL_SetWindowTitle(window, title);
@@ -334,6 +337,46 @@ static int check_lives(void)
            capture("restart.bmp") && player_visible();
 }
 
+/* Start immediately after the practice ascent reaches the top of the
+ * girders. Cross each beam once, alternating the outside ladders. */
+static int check_rivet_route(void)
+{
+    static const uint16_t route[][2] = {
+        {DK_LEFT, 54},   {DK_UP, 97}, {DK_RIGHT, 286}, {DK_UP, 96},
+        {DK_LEFT, 262},  {DK_UP, 96}, {DK_RIGHT, 238}, {DK_UP, 96},
+        {DK_LEFT, 192}
+    };
+    static const uint16_t removed[8] = {223, 379, 593, 749, 939, 1095, 1261, 1417};
+    unsigned frame = 0, count = 0;
+    for (unsigned i = 1; i <= 505; ++i) {
+        play_step(0);
+        if (i == 1 && (dk_game.tune != 7 || !capture("heart.bmp"))) return 0;
+        if (i == 105 && !capture("separation.bmp")) return 0;
+        if (i == 281 && !capture("second-height.bmp")) return 0;
+    }
+    if (!capture("rivets.bmp")) return 0;
+    if (dk_game.screen != 4 || dk_game.phase != PLAY ||
+        dk_stage.player.x != 63 || dk_stage.player.y != 240) return 0;
+    for (unsigned i = 0; i < sizeof route / sizeof route[0]; ++i) {
+        for (unsigned j = 0; j < route[i][1]; ++j) {
+            if (dk_game.phase != PLAY) return 0;
+            play_step((uint8_t)route[i][0]);
+            ++frame;
+            if (count < 8 && frame == removed[count]) ++count;
+            if (dk_stage.fixtures[DK_RIVET_COUNT] != 8 - count) return 0;
+        }
+    }
+    if (dk_game.phase != BOARD_CLEAR || dk_game.active.lives != 3 ||
+        dk_stage.player.x != 74 || dk_stage.player.y != 80 || count != 8) return 0;
+    for (unsigned i = 1; i <= 993; ++i) {
+        play_step(0);
+        if (i == 241 && !capture("collapse.bmp")) return 0;
+        if (i == 353 && !capture("reunion.bmp")) return 0;
+    }
+    return dk_game.active.level == 2 && dk_game.screen == 1 && dk_game.phase == PLAY &&
+           dk_stage.player.x == 63 && dk_stage.player.y == 240 && capture("level-two.bmp");
+}
+
 /* The same first barrel kills an unprotected player on tick 198.
  * Walk to each working ladder and climb without touching game state. */
 static int check_practice(void)
@@ -355,8 +398,10 @@ static int check_practice(void)
             play_step(route[i][0]);
         }
     }
-    if (!stopped() || dk_game.phase != BOARD_CLEAR || dk_game.active.lives != 3 ||
+    if (stopped() || dk_game.phase != BOARD_CLEAR || dk_game.active.lives != 3 ||
         dk_stage.player.x != 147 || dk_stage.player.y != 48 || !capture("clear.bmp")) return 0;
+
+    if (!check_rivet_route()) return 0;
 
     /* Exercise a long drop and enable protection just before landing. */
     if (!restart(1)) return 0;
@@ -511,6 +556,7 @@ static int preview(int fast, int sound)
             if (key == SDLK_f && dk_game.mode == DK_PLAYING && dk_game.phase < PLAY) {
                 flush_audio(device);
                 if (!fast_forward()) ok = running = 0;
+                update_title(window, muted);
             }
         }
         if (!running) break;
@@ -525,6 +571,7 @@ static int preview(int fast, int sound)
         if (keys[SDL_SCANCODE_DOWN]) controls |= DK_DOWN;
         if (keys[SDL_SCANCODE_SPACE]) controls |= DK_JUMP;
         int was_running = !stopped();
+        uint8_t old_phase = dk_game.phase;
         if (dk_game.mode == DK_PLAYING) {
             play_step(controls);
         } else {
@@ -538,10 +585,9 @@ static int preview(int fast, int sound)
             ok = 0;
             break;
         }
-        if (was_running && stopped()) {
-            flush_audio(device);
+        if (was_running && stopped()) flush_audio(device);
+        if (dk_game.mode == DK_PLAYING && old_phase != dk_game.phase)
             update_title(window, muted);
-        }
         draw();
         if (SDL_UpdateTexture(texture, NULL, screen, sizeof screen[0]) ||
             SDL_RenderClear(renderer) || SDL_RenderCopy(renderer, texture, NULL, NULL)) {

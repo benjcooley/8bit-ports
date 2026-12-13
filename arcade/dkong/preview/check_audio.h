@@ -53,7 +53,9 @@ static int check_audio(void)
         {DK_AUDIO_IMPACT, 3}, {DK_AUDIO_FALL, 3}, {DK_AUDIO_REWARD, 3},
         {DK_AUDIO_DEATH, 3}, {DK_AUDIO_TUNE, 1}, {DK_AUDIO_TUNE, 2},
         {DK_AUDIO_TUNE, 6}, {DK_AUDIO_TUNE, 15}, {DK_AUDIO_MUSIC, 8},
-        {DK_AUDIO_MUSIC, 4}, {DK_AUDIO_MUSIC, 3}
+        {DK_AUDIO_MUSIC, 4}, {DK_AUDIO_MUSIC, 3}, {DK_AUDIO_MUSIC, 11},
+        {DK_AUDIO_TUNE, 5}, {DK_AUDIO_TUNE, 7}, {DK_AUDIO_TUNE, 12},
+        {DK_AUDIO_TUNE, 13}, {DK_AUDIO_TUNE, 14}
     };
     if (!check_samples()) return 0;
     int16_t pcm[AUDIO_FRAME], first[AUDIO_FRAME];

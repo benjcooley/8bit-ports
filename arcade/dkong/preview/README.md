@@ -7,6 +7,7 @@ From the cc8b checkout, run with Python 3, a C99 compiler and SDL2
 python3 -B ports/arcade/dkong/preview/run.py
 python3 -B ports/arcade/dkong/preview/run.py --fast
 python3 -B ports/arcade/dkong/preview/run.py --invincible
+python3 -B ports/arcade/dkong/preview/run.py --attract
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
@@ -20,6 +21,8 @@ Press **A** or use `--attract` to start with the rankings, watch the
 scripted demo and see the title screen. Press **5** or **C** for a coin,
 then **1** or **Enter** for one player. The demo ignores gameplay inputs
 and invincibility. Inserting a coin interrupts any part of the demo.
+The rankings stay still for 512 frames. After a credit, the active player
+label alternates between visible and blank every 16 frames.
 
 By default the adapter inserts a coin and presses one-player Start. Use **F** or
 `--fast` to run the opening at full speed until the first spawn. The arrow
@@ -27,9 +30,11 @@ keys walk and climb, **Space** jumps, **R** restarts and **Esc** exits.
 Walk right from spawn to the first full ladder at X = 203 and hold **Up**.
 If you stay still, the opening blue barrel hits you. After the death
 animation the core returns to the height screen and respawns the player
-while lives remain. The preview holds the last frame after losing the
-final life (phase 14) or clearing the board (phase 22). **R** starts
-a fresh one-player game at any time and preserves the `--fast` setting.
+while lives remain. Reach Pauline to trigger the exit, then walk across
+all eight rivets on the second board. The holes remain open, so plan your
+route or jump back across. Level two starts with another girder board.
+The preview holds at the unfinished elevator stage or after the final life.
+**R** starts a fresh one-player game and preserves the `--fast` setting.
 
 Press **I** to toggle invincibility, or start with `--invincible`. The title
 shows **INVINCIBLE** while it is enabled. Barrels, fireballs, oil, long
@@ -59,7 +64,7 @@ Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 26 BMPs and
+`--check` exercises normal play and practice mode. It writes 33 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
@@ -79,12 +84,13 @@ root of the tools checkout. Ticks below count from the first spawn.
   fresh three-life restart.
 * Practice mode repeats the first hit, then uses only direction inputs to
   climb all six ladders and reach board clear on tick 1,065 with three
-  lives. Separate cases check a long fall and the timeout switch.
-
+  lives. The replay follows both board transitions, removes all eight
+  rivets and checks the next level's spawn. Separate cases check a long
+  fall and the timeout switch.
 * The attract replay checks the rankings, demo, title, return to the
   rankings and transition from a coin and Start to actual play.
 
-The [audio checks](check_audio.h) run without speakers. They cover 14 cues,
+The [audio checks](check_audio.h) run without speakers. They cover 20 cues,
 music latch repetition, pickup duration, the opening and the death
 sequence. Four reference traces check the time and level of 24,324 DAC
 writes across the three sample selectors and a repeated laugh burst.

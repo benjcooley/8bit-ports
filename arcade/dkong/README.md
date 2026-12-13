@@ -3,13 +3,14 @@
 **[Unfinished · Current progress and next checkpoint](UNFINISHED.md)**
 
 [dkong_arcade.c](dkong_arcade.c) is a headless C99 translation of the
-1981 Nintendo US set 1 main program. It handles power-on, the rankings, scripted
-demo, title cycle, coin insertion, the start prompt, one- and two-player setup, score
-accounting, the opening climb and the first girder board. Walk, jump, climb,
+1981 Nintendo US set 1 main program. It handles power-on, the rankings,
+scripted demo, title cycle, coin insertion, start prompt, one- and two-player
+setup, scoring and the opening climb. Play the girders and rivets, then
+start level two with the lives and score you earned. Walk, jump, climb,
 pick up a hammer and hit barrels or fireballs. Losing a life plays the death
 animation and returns a solo player to the height screen for another turn.
 
-## Try the first board
+## Play the first level
 
 From the enclosing cc8b checkout, with SDL2 and your local arcade archive
 at `~/Downloads/dkong.zip`, run the [desktop preview](preview/README.md).
@@ -22,8 +23,9 @@ Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
 quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio).
 Press **I** to toggle invincibility or launch with `--invincible`.
 Use **A** or `--attract` for the attract loop, then **5** and **1** to play.
-Omit `--fast` to see and hear the opening. The preview stops at board clear or
-after the last life. The core runs as native C. The desktop adapter reads
+Omit `--fast` to see and hear the opening. The preview stops after your
+last life or at the height card before the elevators on level two.
+The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.
 
 ## Hardware bindings
@@ -100,13 +102,14 @@ original hardware's instruction timing.
 | --- | --- |
 | `$0266`, `$01C3`, `$0207` | RAM reset, startup scores and DIP decoding |
 | `$0057`, `$0066`, `$0087`, `$017B` | Random update, frame counter, controls and coins |
-| `$073C`, `$08B2`, `$0986` | Credit transition, start acceptance and first turn |
+| `$073C`, `$07CB`, `$21EE` | Attract cycle, title and demo controls |
+| `$0315`, `$08B2`, `$0986` | Score labels, credit transition, start acceptance and first turn |
 | `$309F`, `$02BD` | 32-slot queue, drop on full and ordered dispatch |
 | `$051C`, `$059B`, `$0691`, `$0350` | Six-digit BCD scores, resets, bonus payout and extra life |
 | `$0A76..0BD9`, `$304A..309E` | Climb, ladder removal, leap, five bounces, girder changes and final pose |
 | `$0BDA..0C90` | Height display, lives, level and caption |
 | `$0DA7`, `$2FF0` | Segment drawing, broken ladders and rotated pixel-to-tile addressing |
-| `$0C91`, `$0D5F`, `$2441` | First board, Kong's pose and ladder coordinates |
+| `$0C91`, `$0D5F`, `$2441` | Board setup, Kong's pose and ladder coordinates |
 | `$0F56`, `$0FD7`, `$11A6..123B` | Stage defaults, time limit, oil, hammers and barrel pile |
 | `$062A..0690`, `$06A8..06B7` | Bonus panel, countdown task and timeout latch |
 | `$123C..127B` | Player spawn and lives display |
@@ -115,6 +118,8 @@ original hardware's instruction timing.
 | `$02D1`, `$037F`, `$03A2`, `$30ED..3526` | Difficulty, flame, fireball launch, pursuit and movement |
 | `$2954`, `$2ED4`, `$281D`, `$1E8C` | Hammer pickup, swing, contact and hit animation |
 | `$2853`, `$3E88`, `$1DBD` | Jump awards, score queue and popup lifetime |
+| `$19DA`, `$1A33`, `$2DDB`, `$2FCB` | Prize collection, rivet removal, fireball requests and bonus clock |
+| `$1615..196A` | Heart, departure, collapse, reunion and level progression |
 | `$1E57`, `$1A07`, `$127C`, `$12F2` | Finish detection, timeout, death animation and solo retries |
 
 After draining the queue, read `dk_tiles` for the 1,024 tile IDs at
@@ -132,9 +137,12 @@ image. Bit 7 of the image reverses the columns. Bit 7 of the palette
 reverses the rows. This mapping belongs to the renderer. The core retains
 the cabinet's original sprite records.
 
-The first board ends at phase 22. The last life stops at phase 14, before
-the game-over decision. Player handoff, progression, name entry, service
-mode, hardware DMA and X16 audio output remain open.
+At phase 22 the girder exit shows the heart, Kong climbs away and the
+remaining bonus is awarded. The second height card leads to the rivets.
+Remove all eight to trigger the collapse, reunion and next level. The US
+set next repeats the girder board before the unfinished elevator stage.
+The last life stops at phase 14, before the game-over decision. Player handoff,
+conveyors, name entry, service mode, hardware DMA and X16 audio remain open.
 
 ## Reference and test boundaries
 
@@ -148,7 +156,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,325,710 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,352,241 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -162,15 +170,18 @@ and jump scoring, all ten-slot barrel occupancy masks, both complete
 512-tick hammer lifetimes and all five fireball slots. The roaming checks
 include 172,032 horizontal positions and directions plus 54,000 ladder
 updates. The end-of-board test covers the height threshold and timeout
-priority. A complete ascent with ordinary inputs remains unverified.
+priority. A one-player route uses ordinary inputs with all hazards enabled.
+It clears the girders in 1,376 ticks and the rivets in 1,509. The second
+level starts with 9,600 points and four lives. These measurements use one
+foreground idle pass per tick.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
-replays six original runs. Four cover the first 600 active ticks with
+replays seven original runs. Four cover the first 600 active ticks with
 both start modes at DIP values 0 and 255. One upright solo run follows
-a stationary player through the first hit, death and respawn. The last
-run covers two consecutive attract loops. Each linked target executes
-14,492 frames, compares 14,129 complete tile and sprite
-snapshots, and checks 3,284 player and motion records. The archive-free
+a stationary player through the first hit, death and respawn. The final
+two runs cover the full first level and two consecutive attract cycles.
+Each linked target executes 19,878 frames, compares 18,513 complete tile and
+sprite snapshots, and checks 7,076 player and motion records. The archive-free
 self-test also checks takeoff, landing, the first throw and level 22.
 
 ## Size and frame cost
@@ -181,10 +192,10 @@ were zero.
 
 | CPU | Code bytes | Constant bytes | Total bytes |
 | --- | ---: | ---: | ---: |
-| Z80 | 13,390 | 811 | 14,201 |
-| 6502 | 14,831 | 857 | 15,688 |
+| Z80 | 16,673 | 1,373 | 18,046 |
+| 6502 | 18,410 | 1,475 | 19,885 |
 
-The linked replay counts instructions and clocks for the 2,598 ticks that
+The linked replay counts instructions and clocks for the 5,483 ticks that
 **begin** in active play. This includes the test entry, interrupt logic,
 queue drain and one idle pass. The opening, death animation, video transfer
 and audio synthesis are outside the measurement. These figures describe
@@ -192,5 +203,5 @@ the tested routes and this compiler build.
 
 | CPU | Mean instructions | Clock unit | Mean | 95th percentile | Maximum |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Z80 | 2,471 | T-states | 22,090 | 33,280 | 40,361 |
-| 6502 | 3,718 | cycles | 11,033 | 14,923 | 18,204 |
+| Z80 | 2,456 | T-states | 21,991 | 33,398 | 45,979 |
+| 6502 | 3,623 | cycles | 10,881 | 15,213 | 20,301 |

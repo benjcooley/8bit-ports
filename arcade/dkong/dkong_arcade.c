@@ -1,7 +1,7 @@
 /*
  * Donkey Kong, US set 1 (Nintendo, 1981). Native C translation of the
- * cabinet, scores, opening and first girder board. Addresses refer to
- * the main CPU program.
+ * cabinet, scores, opening, girders and rivets. Addresses refer to the
+ * main CPU program.
  * See README.md for the execution boundaries and original-byte tests.
  */
 #include <stdint.h>
@@ -111,13 +111,17 @@ typedef struct {
     uint8_t launch, pursuit, path_index, pause, reached_top, ladder_end;
 } dk_fireball_t;
 
+/* $6290..99. The last eight bytes mark individual rivets as present. */
+enum { DK_RIVET_COUNT = 16, DK_RIVET_CONTACT = 17, DK_RIVET_FIRST = 18 };
+
 typedef struct {
     dk_object_t player;
     dk_motion_t motion;
     dk_object_t hammer[2], oil;
-    uint8_t fixtures[40];  /* $6280..A7, other boards */
+    uint8_t fixtures[40];  /* $6280..A7, includes rivets */
     /* $62A8..B4. Keep indices in place of ROM and RAM pointers. */
     uint8_t path_index, throw_slot, time_limit, remaining, blue_at, speed;
+    uint8_t bonus_ticks; /* $62B4, non-barrel board countdown */
     uint8_t held_x, held_y;  /* Last displayed throw coordinates. */
     uint8_t throw_type, throw_pose, help_tick, requested, throwing;
     uint8_t oil_lit, ignite, timeout_phase, timeout_ticks;
@@ -125,16 +129,20 @@ typedef struct {
     uint8_t smash_x, smash_y, smash_tile;         /* Sprite 75 */
     uint8_t smashing, smash_slot, smash_phase, smash_ticks, smash_steps;
     uint8_t smash_fireball;                      /* $6351..52 selects the object list */
+    uint8_t clear_phase;                         /* $6388 */
     uint8_t death_phase, spins;                   /* $639D..9E */
     uint8_t death_tile, death_color;              /* Sprite 19 during death */
-    uint8_t title_ticks, title_cycle;              /* $638A..8B */
+    uint8_t title_ticks, title_cycle;             /* $638A..8B */
     uint8_t saved_music;                          /* $6389 */
     uint16_t hammer_age;                          /* $6394..95 */
     uint8_t ladder_x[21], top[21], bottom[21];  /* $6300, $6315, $632A */
     uint8_t difficulty, difficulty_period, last_frame, difficulty_divider;
     uint8_t oil_delay, oil_ticks, fire_request, fire_count;
     dk_fireball_t fireball[5];
-    uint8_t demo_step, demo_ticks;
+    dk_object_t kong[2];     /* $64A0, $64C0, left and right contact boxes */
+    uint8_t collected_prize;
+    uint8_t prize_x[3];      /* Sprite slots 67..69, zero once collected */
+    uint8_t demo_step, demo_ticks;               /* $63CC..CD */
     dk_barrel_t barrel[10];                    /* $6700, stride $20 */
 } dk_stage_t;
 
@@ -651,8 +659,8 @@ static uint16_t dk_cell(uint8_t x, uint8_t y)
 
 /* $0DA7. Descriptors give kind and both endpoints in pixels.
  * Kind 0 draws a ladder. Kind 1 draws only the ends of a broken
- * ladder. Kind 2 advances the slope once per two
- * columns. Kind 4 erases the previous girder before it tilts. */
+ * ladder. Kind 2 advances the slope once per two columns. Kind 4
+ * erases the previous girder before it tilts. Kind 5 draws a flat beam. */
 static void dk_draw_segments(const uint8_t *list)
 {
     while (*list != 0xaau) {
@@ -681,8 +689,8 @@ static void dk_draw_segments(const uint8_t *list)
             uint8_t columns = (uint8_t)(((x - end_x) >> 3) + 1u);
             uint8_t second = 0u;
             do {
-                if (kind == 4u) {
-                    EB_HW_TILE_WRITE(at, 0xe0u);
+                if (kind == 4u || kind == 5u) {
+                    EB_HW_TILE_WRITE(at, kind == 4u ? 0xe0u : 0xb0u);
                 } else {
                     uint8_t tile = (uint8_t)(0xf0u + (y & 7u));
                     EB_HW_TILE_WRITE(at, tile);
@@ -763,7 +771,6 @@ static void dk_climb(void)
         DK_COMMIT_POSE(8u);
         dk_pose[45] ^= (uint8_t)(dk_random() & 0x80u);
         DK_COMMIT_POSE(11u);
-        if ((dk_game.climb_tick & 15u) == 0u) dk_shorten_ladder();
     }
 }
 
@@ -798,6 +805,7 @@ static void dk_intro(void)
         break;
     case 2:
         dk_climb();
+        if ((dk_game.climb_tick & 15u) == 0u) dk_shorten_ladder();
         if (dk_pose[11] >= 0x5du) return;
         dk_game.wait_high = 32u;
         break;
@@ -931,6 +939,38 @@ static const uint8_t dk_girders[121] = { /* $3AE4 */
     0xaau,
 };
 
+/* The US stage order begins with the girder board and then rivets.
+ * On the latter board, draw all fourteen ladders before the six beams. */
+static const uint8_t dk_rivet_board[101] = { /* $3C8B */
+    0x00u, 0x7bu, 0x80u, 0x7bu, 0xa8u,
+    0x00u, 0x7bu, 0xd0u, 0x7bu, 0xf8u,
+    0x00u, 0x33u, 0x58u, 0x33u, 0x80u,
+    0x00u, 0x53u, 0x58u, 0x53u, 0x80u,
+    0x00u, 0xabu, 0x58u, 0xabu, 0x80u,
+    0x00u, 0xcbu, 0x58u, 0xcbu, 0x80u,
+    0x00u, 0x2bu, 0x80u, 0x2bu, 0xa8u,
+    0x00u, 0xd3u, 0x80u, 0xd3u, 0xa8u,
+    0x00u, 0x23u, 0xa8u, 0x23u, 0xd0u,
+    0x00u, 0x5bu, 0xa8u, 0x5bu, 0xd0u,
+    0x00u, 0xa3u, 0xa8u, 0xa3u, 0xd0u,
+    0x00u, 0xdbu, 0xa8u, 0xdbu, 0xd0u,
+    0x00u, 0x1bu, 0xd0u, 0x1bu, 0xf8u,
+    0x00u, 0xe3u, 0xd0u, 0xe3u, 0xf8u,
+    0x05u, 0xb7u, 0x30u, 0x48u, 0x30u,
+    0x05u, 0xcfu, 0x58u, 0x30u, 0x58u,
+    0x05u, 0xd7u, 0x80u, 0x28u, 0x80u,
+    0x05u, 0xdfu, 0xa8u, 0x20u, 0xa8u,
+    0x05u, 0xe7u, 0xd0u, 0x18u, 0xd0u,
+    0x05u, 0xefu, 0xf8u, 0x10u, 0xf8u,
+    0xaau,
+};
+
+static const uint8_t dk_rivet_prizes[12] = { /* $3E54 */
+    0xdbu, 0x73u, 0x0au, 0xc8u,
+    0x93u, 0x74u, 0x0au, 0xf0u,
+    0x33u, 0x75u, 0x0au, 0x50u,
+};
+
 static const uint8_t dk_stage_defaults[40] = { /* $3D9C */
     0x00u, 0x00u, 0x23u, 0x68u, 0x01u, 0x11u, 0x00u, 0x00u,
     0x00u, 0x10u, 0xdbu, 0x68u, 0x01u, 0x40u, 0x00u, 0x00u,
@@ -946,16 +986,17 @@ static const uint8_t dk_pile[16] = { /* $3DDC */
 
 /* $2441. The original's six-byte checksum selects entry 16 for
  * broken ladders on this set. Complete ladders start at entry zero. */
-static void dk_ladders(void)
+static void dk_ladders(const uint8_t *geometry)
 {
-    uint8_t i, whole = 0u, broken = 16u;
-    for (i = 0u; dk_girders[i] != 0xaau; i += 5u) {
-        uint8_t slot;
-        if (dk_girders[i] > 1u) continue;
-        slot = dk_girders[i] == 0u ? whole++ : broken++;
-        dk_stage.ladder_x[slot] = dk_girders[i + 1u];
-        dk_stage.top[slot] = dk_girders[i + 2u];
-        dk_stage.bottom[slot] = dk_girders[i + 4u];
+    uint8_t whole = 0u, broken = 16u;
+    while (geometry[0] != 0xaau) {
+        if (geometry[0] <= 1u) {
+            uint8_t slot = geometry[0] == 0u ? whole++ : broken++;
+            dk_stage.ladder_x[slot] = geometry[1];
+            dk_stage.top[slot] = geometry[2];
+            dk_stage.bottom[slot] = geometry[4];
+        }
+        geometry += 5;
     }
 }
 
@@ -976,28 +1017,64 @@ static void dk_stage_init(void)
     dk_stage.time_limit = dk_stage.remaining = dk_stage.blue_at = time;
     speed = (uint8_t)(220u - time * 2u);
     if (speed < 40u) speed = 40u;
-    dk_stage.speed = speed;
+    dk_stage.speed = dk_stage.bonus_ticks = speed;
     dk_stage.player.width = 4u;
     dk_stage.player.height = 8u;
+    if (dk_game.screen == 4u) return;
     for (i = 0u; i < 3u; ++i) {
         EB_HW_SPRITE_WRITE(64u + i, (uint8_t)(0x4fu + i * 16u), 0x18u, 0x3au, 0x0fu);
     }
 }
 
-/* $0FD7..101A and $11A6..123B. Set up the stationary barrel pile,
- * five fireball slots, oil, hammers and ten rolling barrel slots. */
+/* $0D43. The top platform has two pairs of four-tile supports. */
+static void dk_rivet_supports(void)
+{
+    uint8_t i;
+    for (i = 0u; i < 4u; ++i) {
+        EB_HW_TILE_WRITE(0x287u + i, 0xfdu);
+        EB_HW_TILE_WRITE(0x2a7u + i, 0xfcu);
+        EB_HW_TILE_WRITE(0x147u + i, 0xfdu);
+        EB_HW_TILE_WRITE(0x167u + i, 0xfcu);
+    }
+}
+
+/* $0D00. Each occupied gap uses a tile above and below the beam. */
+static void dk_draw_rivets(void)
+{
+    uint8_t row;
+    for (row = 10u; row <= 25u; row += 5u) {
+        EB_HW_TILE_WRITE(0x2c0u + row, 0xb8u);
+        EB_HW_TILE_WRITE(0x2c1u + row, 0xb7u);
+        EB_HW_TILE_WRITE(0x120u + row, 0xb8u);
+        EB_HW_TILE_WRITE(0x121u + row, 0xb7u);
+    }
+}
+
+/* $11A6, $122A. Hammers share their image and contact box. */
+static void dk_hammers(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1)
+{
+    uint8_t i;
+    for (i = 0u; i < 2u; ++i) {
+        dk_object_t *hammer = &dk_stage.hammer[i];
+        hammer->active = 1u;
+        hammer->x = i ? x1 : x0;
+        hammer->y = i ? y1 : y0;
+        hammer->tile = 0x1eu;
+        hammer->color = 7u;
+        hammer->width = 3u;
+        hammer->height = 9u;
+        EB_HW_SPRITE_WRITE(70u + i, hammer->x, hammer->y, hammer->tile, hammer->color);
+    }
+}
+
+/* $0FD7..101A. The girder board has a stationary barrel pile, the
+ * oil drum and ten rolling barrel slots. */
 static void dk_girder_objects(void)
 {
     uint8_t i;
     for (i = 0u; i < 16u; i += 4u) {
         EB_HW_SPRITE_WRITE(42u + (i >> 2), dk_pile[i], dk_pile[i + 3u],
                            dk_pile[i + 1u], dk_pile[i + 2u]);
-    }
-    for (i = 0u; i < 5u; ++i) {
-        dk_stage.fireball[i].tile = 0x3du;
-        dk_stage.fireball[i].color = 1u;
-        dk_stage.fireball[i].width = 3u;
-        dk_stage.fireball[i].height = 2u;
     }
     dk_stage.oil.active = 1u;
     dk_stage.oil.x = 0x27u;
@@ -1007,20 +1084,33 @@ static void dk_girder_objects(void)
     EB_HW_SPRITE_WRITE(74u, dk_stage.oil.x, dk_stage.oil.y,
                        dk_stage.oil.tile, dk_stage.oil.color);
     EB_HW_SPRITE_WRITE(63u, 0x27u, 0xf0u, 0x49u, 0x0cu);
-    for (i = 0u; i < 2u; ++i) {
-        dk_stage.hammer[i].active = 1u;
-        dk_stage.hammer[i].x = i == 0u ? 0x24u : 0xbbu;
-        dk_stage.hammer[i].tile = 0x1eu;
-        dk_stage.hammer[i].color = 0x07u;
-        dk_stage.hammer[i].y = i == 0u ? 0x64u : 0xc0u;
-        EB_HW_SPRITE_WRITE(70u + i, dk_stage.hammer[i].x, dk_stage.hammer[i].y,
-                           dk_stage.hammer[i].tile, dk_stage.hammer[i].color);
-        dk_stage.hammer[i].width = 3u;
-        dk_stage.hammer[i].height = 9u;
-    }
+    dk_hammers(0x24u, 0x64u, 0xbbu, 0xc0u);
     for (i = 0u; i < 10u; ++i) {
         dk_stage.barrel[i].width = 2u;
         dk_stage.barrel[i].height = 2u;
+    }
+}
+
+/* $1131..1185. The two additional enemy records are stationary
+ * contact boxes at Kong's feet, with their own sprite slots. */
+static void dk_rivet_objects(void)
+{
+    uint8_t i;
+    dk_hammers(0x1bu, 0x8cu, 0x7cu, 0x64u);
+    for (i = 0u; i < 3u; ++i) {
+        const uint8_t *prize = dk_rivet_prizes + (uint8_t)(i * 4u);
+        dk_stage.prize_x[i] = prize[0];
+        EB_HW_SPRITE_WRITE(67u + i, prize[0], prize[3], prize[1], prize[2]);
+    }
+    for (i = 0u; i < 2u; ++i) {
+        dk_object_t *foot = &dk_stage.kong[i];
+        foot->active = 1u;
+        foot->x = i ? 0x8du : 0x73u;
+        foot->y = 0x50u;
+        foot->tile = 0x3fu;
+        foot->color = 0x0cu;
+        foot->width = foot->height = 8u;
+        EB_HW_SPRITE_WRITE(20u + i, foot->x, foot->y, foot->tile, foot->color);
     }
 }
 
@@ -1028,25 +1118,59 @@ static void dk_girder_objects(void)
  * The foreground task runs later and sees the new level timer. */
 static void dk_setup_board(void)
 {
+    uint8_t i;
+    uint8_t rivets = dk_game.screen == 4u;
+    const uint8_t *geometry = dk_girders;
     dk_clear_field();
     dk_game.bonus = 0u;
     dk_enqueue(DK_BONUS, 1u);
     dk_game.palette = 2u;
     dk_game.music = 8u;
+    if (rivets) {
+        dk_rivet_supports();
+        dk_game.palette = 3u;
+        dk_game.music = 11u;
+        geometry = dk_rivet_board;
+    }
     EB_HW_AUDIO_COMMAND(DK_AUDIO_MUSIC, dk_game.music);
-    dk_draw_segments(dk_girders);
+    dk_draw_segments(geometry);
+    if (rivets) dk_draw_rivets();
     dk_stage_init();
-    dk_girder_objects();
-    dk_ladders();
+    for (i = 0u; i < 5u; ++i) {
+        dk_fireball_t *f = &dk_stage.fireball[i];
+        f->tile = rivets ? 0x4du : 0x3du;
+        f->color = 1u;
+        f->width = rivets ? 4u : 3u;
+        f->height = rivets ? 1u : 2u;
+    }
+    if (rivets) dk_rivet_objects();
+    else dk_girder_objects();
+    dk_ladders(geometry);
     dk_game.wait_high = 64u;
     ++dk_game.phase;
     dk_stand();
-    dk_move_group(3u, 0xfcu);
+    if (rivets) {
+        dk_move_group(0u, 0x44u);
+        dk_pose[0] += 16u;
+        dk_pose[4] += 16u;
+        dk_pose[3] -= 8u;
+        dk_pose[7] -= 8u;
+        DK_COMMIT_POSE(0u);
+        DK_COMMIT_POSE(1u);
+    } else {
+        dk_move_group(3u, 0xfcu);
+    }
 }
 
-static void dk_first_board(void)
+static uint8_t dk_board_supported(void)
 {
-    if (!--dk_game.wait_high) dk_setup_board();
+    return dk_game.screen == 1u || dk_game.screen == 4u;
+}
+
+/* Keep the height card visible at the first untranslated stage. */
+static void dk_board_ready(void)
+{
+    if (dk_board_supported() && !--dk_game.wait_high) dk_setup_board();
 }
 
 /* $1DA6. A change of pose in the player record does not necessarily
@@ -1067,7 +1191,7 @@ static void dk_footstep(void)
 static uint8_t dk_left_blocked(void)
 {
     return dk_stage.player.x < 0x16u ||
-           (dk_stage.player.y < 0x58u && dk_stage.player.x < 0x6cu);
+           ((dk_game.screen & 1u) && dk_stage.player.y < 0x58u && dk_stage.player.x < 0x6cu);
 }
 
 /* $2333. A sloping girder rises one pixel per sixteen horizontal
@@ -1090,7 +1214,8 @@ static void dk_walk(uint8_t dx)
     static const uint8_t left[5] = {1u, 4u, 0u, 0u, 2u};
     if (dk_stage.player.step_wait != 0u) {
         dk_stage.player.x += dx;
-        dk_stage.player.y = dk_girder_y(dk_stage.player.x, dk_stage.player.y, dx);
+        if (dk_game.screen == 1u)
+            dk_stage.player.y = dk_girder_y(dk_stage.player.x, dk_stage.player.y, dx);
         --dk_stage.player.step_wait;
     } else {
         uint8_t phase = dk_stage.player.walk_phase;
@@ -1208,18 +1333,33 @@ static uint8_t dk_surface(uint8_t tile, uint8_t feet)
     return (uint8_t)(row - ((tile & 0x10u) ? 1u : 9u));
 }
 
-/* $2B29. A crossing from above lands immediately. Within three pixels
- * the original also snaps a shallow overlap onto the girder. */
-static uint8_t dk_landed(void)
+/* $2B29, $2B9B. The girder board samples the center and accepts a
+ * shallow overlap. On flat boards check each foot, left first. A foot
+ * already below the surface hits its side instead of landing. */
+enum { DK_NO_FLOOR, DK_LANDED, DK_HIT_EDGE };
+
+static uint8_t dk_floor_probe(uint8_t x, uint8_t feet)
+{
+    uint8_t tile = EB_HW_TILE_READ(dk_cell(x, feet));
+    uint8_t surface = dk_surface(tile, feet);
+    if (surface >= feet && (tile & 0xf8u) != 0xb0u) return DK_NO_FLOOR;
+    if ((uint8_t)(dk_stage.player.previous_y + 7u) > surface) {
+        if (dk_game.screen != 1u) return DK_HIT_EDGE;
+        if ((uint8_t)(feet - surface) >= 4u) return DK_NO_FLOOR;
+    }
+    dk_stage.player.y = (uint8_t)(surface - 7u);
+    return DK_LANDED;
+}
+
+static uint8_t dk_floor_contact(void)
 {
     uint8_t feet = (uint8_t)(dk_stage.player.y + 7u);
-    uint8_t tile = EB_HW_TILE_READ(dk_cell(dk_stage.player.x, feet));
-    uint8_t surface = dk_surface(tile, feet);
-    if (surface >= feet) return 0u;
-    if ((uint8_t)(dk_stage.player.previous_y + 7u) > surface &&
-        (uint8_t)(feet - surface) >= 4u) return 0u;
-    dk_stage.player.y = (uint8_t)(surface - 7u);
-    return 1u;
+    uint8_t x = dk_stage.player.x;
+    uint8_t hit;
+    if (dk_game.screen == 1u) return dk_floor_probe(x, feet);
+    hit = dk_floor_probe((uint8_t)(x - 3u), feet);
+    if (hit) return hit;
+    return dk_floor_probe((uint8_t)(x + 4u), feet);
 }
 
 /* $2913. Y has a one-pixel bias. Both axes must overlap strictly.
@@ -1380,6 +1520,19 @@ static void dk_popup_tick(void)
         tile = (uint8_t)(0x7au + points);
         y = (uint8_t)(dk_stage.player.y + 20u);
         x = dk_stage.player.x;
+    } else if (!dk_stage.popup_kind && dk_game.screen == 4u) {
+        /* $1DE2. The three prizes share the level-dependent award. */
+        uint8_t prize = dk_stage.collected_prize;
+        uint8_t level = dk_game.active.level;
+        points = level == 1u ? 3u : (level == 2u ? 5u : 8u);
+        tile = level == 1u ? 0x7du : (level == 2u ? 0x7eu : 0x7fu);
+        dk_enqueue(DK_SCORE, points);
+        x = dk_stage.prize_x[prize];
+        y = dk_rivet_prizes[prize * 4u + 3u];
+        dk_stage.prize_x[prize] = 0u;
+        dk_hide_sprite((uint8_t)(67u + prize));
+        dk_game.reward_sound = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_REWARD, dk_game.reward_sound);
     } else {
         /* $1DF5. A blue barrel or fireball can pay over 300.
          * Read the existing random byte without advancing the sequence. */
@@ -1400,12 +1553,59 @@ static void dk_popup_tick(void)
         dk_hide_sprite(75u);
     }
     EB_HW_SPRITE_WRITE(76u, x, y, tile, 7u);
+    if (!(dk_game.screen & 1u)) return; /* $1E41, only boards 1 and 3 */
     dk_game.reward_sound = 3u;
     EB_HW_AUDIO_COMMAND(DK_AUDIO_REWARD, dk_game.reward_sound);
 }
 
+/* $1D95. A grounded rivet sounds immediately. In flight, remember
+ * the award and play the same cue once the player lands. */
+static void dk_score_cue(void)
+{
+    dk_stage.motion.scored = 0u;
+    if (dk_game.screen == 1u) return;
+    dk_game.tune = 13u;
+    dk_game.tune_ticks = 3u;
+    EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
+}
+
+/* $1A33..1AC2. Arm on the center pixel and remove on departure.
+ * The program decodes Y-1 by bits 7 and 5, with the last band
+ * ($C0..CF) belonging to the lowest pair too. Jumping, walking and
+ * doubling back all use this latch. Each rivet pays only once. */
+static void dk_remove_rivet(void)
+{
+    uint8_t x = dk_stage.player.x;
+    uint8_t band, row, slot;
+    uint16_t cell;
+    if (x == 0x4bu || x == 0xb3u) {
+        dk_stage.fixtures[DK_RIVET_CONTACT] = 1u;
+        return;
+    }
+    if (dk_stage.fixtures[DK_RIVET_CONTACT] != 1u) return;
+    dk_stage.fixtures[DK_RIVET_CONTACT] = 0u;
+    band = (uint8_t)(dk_stage.player.y - 1u);
+    if (band >= 0xd0u) return;
+    row = (uint8_t)(((band >> 6) & 2u) | ((band >> 5) & 1u));
+    if (band >= 0xc0u) row = 3u;
+    slot = (uint8_t)(DK_RIVET_FIRST + row * 2u + (x >> 7));
+    if (!dk_stage.fixtures[slot]) return;
+    dk_stage.fixtures[slot] = 0u;
+    --dk_stage.fixtures[DK_RIVET_COUNT];
+    cell = x < 0x80u ? 0x2cbu : 0x12bu;
+    cell += row * 5u;
+    EB_HW_TILE_WRITE(cell, 0x10u);
+    EB_HW_TILE_WRITE(cell - 1u, 0x10u);
+    EB_HW_TILE_WRITE(cell + 1u, 0x10u);
+    dk_stage.popup_phase = 1u;
+    dk_stage.popup_kind = 1u;
+    dk_stage.motion.scored = 1u;
+    if (!dk_stage.motion.airborne) dk_score_cue();
+}
+
 static void dk_airborne(void)
 {
+    uint8_t floor_hit;
     dk_stage.player.previous_x = dk_stage.player.x;
     dk_stage.player.previous_y = dk_stage.player.y;
     dk_jump_step();
@@ -1426,13 +1626,21 @@ static void dk_airborne(void)
         }
         dk_jump_step();
     }
-    if (dk_landed()) {
+    floor_hit = dk_floor_contact();
+    if (floor_hit == DK_HIT_EDGE) {
+        /* $2B7A, $1C3A. Both travel directions snap to the center
+         * of the current column and start a vertical drop. */
+        dk_stage.player.x = (uint8_t)((dk_stage.player.x & 0xf8u) | 3u);
+        dk_stage.motion.descending = 1u;
+        dk_stage.motion.vx = dk_stage.motion.vy = 0u;
+        dk_stage.motion.age = 0u;
+    } else if (floor_hit == DK_LANDED) {
         dk_stage.motion.airborne = 0u;
         dk_stage.player.active = dk_stage.motion.fatal ^ 1u;
         dk_stage.player.tile = (uint8_t)((dk_stage.player.tile & 0x80u) | 15u);
         dk_stage.motion.landing = 4u;
         dk_stage.motion.descending = 0u;
-        if (dk_stage.motion.scored == 1u) dk_stage.motion.scored = 0u;
+        if (dk_stage.motion.scored == 1u) dk_score_cue();
     } else if (dk_stage.motion.descending) {
         if (!DK_INVINCIBLE && (uint8_t)(dk_stage.player.y - 15u) >= dk_stage.player.launch_y) {
             dk_stage.motion.fatal = 1u;
@@ -1832,12 +2040,19 @@ static void dk_choose_throw(void)
     dk_stage.throw_type = type;
 }
 
+/* $0514. Three consecutive character codes run across one row. */
+static void dk_help_text(uint16_t at, uint8_t tile)
+{
+    EB_HW_TILE_WRITE(at, tile);
+    EB_HW_TILE_WRITE(at + 32u, (uint8_t)(tile - 1u));
+    EB_HW_TILE_WRITE(at + 64u, (uint8_t)(tile - 2u));
+}
+
 /* $0413..04BD, $0514. On the girder board the HELP counter is nonzero
  * exactly while the animation is enabled. Throws take pose priority. */
 static void dk_help_tick(void)
 {
     uint8_t tick = dk_stage.help_tick;
-    uint8_t tile;
     if (tick || !dk_game.frame) {
         ++tick;
         if (tick == 128u) tick = 0u;
@@ -1851,13 +2066,24 @@ static void dk_help_tick(void)
                 dk_game.impact = 3u;
                 EB_HW_AUDIO_COMMAND(DK_AUDIO_IMPACT, dk_game.impact);
             }
-            dk_move_group(3u, 0xfcu);
+            if (dk_game.screen == 4u) dk_move_group(0u, 0x44u);
+            else dk_move_group(3u, 0xfcu);
         }
     }
-    tile = (tick & 64u) ? 0xefu : 0x10u;
-    EB_HW_TILE_WRITE(0x1c4u, tile);
-    EB_HW_TILE_WRITE(0x1e4u, (uint8_t)(tile - 1u));
-    EB_HW_TILE_WRITE(0x204u, (uint8_t)(tile - 2u));
+    if (dk_game.screen == 4u) {
+        /* $04BE. Face the player and show HELP on that side only. */
+        uint8_t left = dk_stage.player.x < 0x80u;
+        uint8_t flip = left ? 0x80u : 0u;
+        dk_pose[1] = (uint8_t)((dk_pose[1] & 0x7fu) | flip);
+        dk_pose[5] = (uint8_t)((dk_pose[5] & 0x7fu) | flip);
+        DK_COMMIT_POSE(0u);
+        DK_COMMIT_POSE(1u);
+        dk_help_text(0x223u, (left && (tick & 64u)) ? 0xdfu : 0x10u);
+        /* The second blank run continues the first countdown at $0D. */
+        dk_help_text(0x183u, (!left && (tick & 64u)) ? 0xefu : 0x0du);
+    } else {
+        dk_help_text(0x1c4u, (tick & 64u) ? 0xefu : 0x10u);
+    }
     if ((tick & 0x47u) == 0x40u) {
         dk_pose[5] ^= 3u;
         DK_COMMIT_POSE(1u);
@@ -1897,6 +2123,16 @@ static void dk_player_contact(void)
         dk_stage.player.active = 0u;
         return;
     }
+    if (dk_game.screen == 4u) {
+        uint8_t i;
+        for (i = 0u; i < 2u; ++i) {
+            const dk_object_t *foot = &dk_stage.kong[i];
+            if (foot->active && dk_contact(x, y, 4u, 7u, foot->x, foot->y,
+                                           foot->width, foot->height))
+                dk_stage.player.active = 0u;
+        }
+        return;
+    }
     if ((dk_stage.oil.active & 1u) && dk_contact(x, y, 4u, 7u, dk_stage.oil.x,
             dk_stage.oil.y, dk_stage.oil.width, dk_stage.oil.height)) {
         dk_stage.player.active = 0u;
@@ -1908,7 +2144,12 @@ static void dk_player_contact(void)
  * Timeout skips the impact sound and leaves the active flag alone. */
 static void dk_end_play(void)
 {
-    if (dk_stage.player.y < 0x31u) {
+    if (dk_game.screen == 4u) {
+        if (!dk_stage.fixtures[DK_RIVET_COUNT]) {
+            dk_game.phase = 22u;
+            return;
+        }
+    } else if (dk_stage.player.y < 0x31u) {
         /* $1E7D jumps past the X test with carry set on this board. */
         EB_HW_SPRITE_WRITE(19u, dk_stage.player.x, dk_stage.player.y, 0u,
                            dk_stage.player.color);
@@ -1924,6 +2165,14 @@ static void dk_end_play(void)
         ++dk_game.phase;
         dk_game.wait_high = 64u;
         return;
+    }
+    /* $2FCB. Off the girders a free-running clock replaces the throw
+     * countdown. The timeout grace period starts on the following frame. */
+    if (dk_game.screen == 4u && !--dk_stage.bonus_ticks) {
+        dk_stage.ignite = 3u;
+        dk_enqueue(DK_BONUS, 1u);
+        dk_stage.bonus_ticks = dk_stage.speed;
+        if (!--dk_stage.remaining) dk_stage.timeout_phase = 1u;
     }
     if (dk_stage.player.active) return;
     dk_silence();
@@ -2050,7 +2299,7 @@ static void dk_fire_ladder(dk_fireball_t *f)
         f->direction = 0u;
         return;
     }
-    if (f->base_y < 0x59u) return;
+    if (dk_game.screen != 4u && f->base_y < 0x59u) return;
     for (i = 0u; i < 21u; ++i) {
         if (f->base_x != dk_stage.ladder_x[i]) continue;
         if (feet == dk_stage.top[i]) {
@@ -2079,12 +2328,13 @@ static void dk_fire_walk(dk_fireball_t *f)
         f->tile &= 0x7fu;
     }
     f->base_x += dx;
-    f->base_y = dk_girder_y(f->base_x, f->base_y, dx);
+    if (dk_game.screen == 1u) f->base_y = dk_girder_y(f->base_x, f->base_y, dx);
     tile = EB_HW_TILE_READ(dk_cell(f->base_x, (uint8_t)(f->base_y + 12u)));
     if (tile < 0xb0u || (tile & 8u)) {
         f->direction = dx == 1u ? DK_LEFT : DK_RIGHT;
         f->base_x -= dx;
-        f->base_y = dk_girder_y(f->base_x, f->base_y, (uint8_t)(0u - dx));
+        if (dk_game.screen == 1u)
+            f->base_y = dk_girder_y(f->base_x, f->base_y, (uint8_t)(0u - dx));
     } else if (f->base_x < 0x10u) {
         f->direction = DK_RIGHT;
     } else if (f->base_x >= 0xf0u) {
@@ -2148,6 +2398,21 @@ static const uint8_t dk_fire_arc[31] = {
 static void dk_launch(dk_fireball_t *f)
 {
     uint8_t step = f->path_index;
+    /* $34B9. On the rivet board, enter across from the player. Only
+     * the first four pairs of each source table can be selected.
+     * A reused slot retains its animation counters and bob phase. */
+    if (dk_game.screen == 4u) {
+        static const uint8_t entrance[16] = {
+            0xeeu, 0xf0u, 0xdbu, 0xa0u, 0xe6u, 0xc8u, 0xd6u, 0x78u, /* $3AC4 */
+            0x1bu, 0xc8u, 0x23u, 0xa0u, 0x2bu, 0x78u, 0x12u, 0xf0u  /* $3AD4 */
+        };
+        uint8_t i = (uint8_t)(dk_game.idle_counter & 6u);
+        if (dk_stage.player.x & 0x80u) i += 8u;
+        f->x = f->base_x = entrance[i];
+        f->y = f->base_y = entrance[i + 1u];
+        f->direction = f->launch = f->pause = 0u;
+        return;
+    }
     if (!step) f->x = 0x26u;
     ++f->x;
     if (step < 31u) {
@@ -2162,7 +2427,7 @@ static void dk_launch(dk_fireball_t *f)
 }
 
 /* $30ED..31FF. The fireballs use a separate movement clock. On a
- * movement tick the first free slot takes the oil drum's request.
+ * movement tick the first free slot takes the pending request.
  * Even a full set consumes the request. */
 static void dk_fireballs(void)
 {
@@ -2204,6 +2469,34 @@ static void dk_fireballs(void)
     }
 }
 
+/* $2DDB. Request the next fireball after this tick's movement. A
+ * higher difficulty shortens the interval from 256 to 128 or 64 ticks.
+ * With difficulty zero the original shift loop wraps to a zero mask. */
+static void dk_request_fireball(void)
+{
+    uint8_t mask = 0u;
+    if (!(dk_stage.player.active & 1u)) return;
+    if (dk_stage.difficulty >= 5u) mask = 0x3fu;
+    else if (dk_stage.difficulty >= 3u) mask = 0x7fu;
+    else if (dk_stage.difficulty) mask = 0xffu;
+    if (!(dk_game.frame & mask)) dk_stage.fire_request = 1u;
+}
+
+/* $19DA. Collection requires an exact match with the prize center.
+ * The popup task hides the corresponding sprite on the following tick. */
+static void dk_collect_prize(void)
+{
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        if (dk_stage.player.x != dk_stage.prize_x[i]) continue;
+        if (dk_stage.player.y != dk_rivet_prizes[i * 4u + 3u]) return;
+        dk_stage.collected_prize = i;
+        dk_stage.popup_kind = 0u;
+        dk_stage.popup_phase = 1u;
+        return;
+    }
+}
+
 /* $197A. Keep the original order. Motion precedes throws, and the
  * foreground processes each bonus request after the interrupt returns. */
 static void dk_play_frame(void)
@@ -2214,18 +2507,245 @@ static void dk_play_frame(void)
         return;
     }
     dk_move_player();
-    dk_barrels();
-    if (dk_stage.player.active) {
-        dk_throw_tick();
-        dk_choose_throw();
+    if (dk_game.screen == 1u) {
+        dk_barrels();
+        if (dk_stage.player.active) {
+            dk_throw_tick();
+            dk_choose_throw();
+        }
     }
     dk_fireballs();
+    if (dk_game.screen == 4u) dk_request_fireball();
     dk_hammer_tick();
+    if (dk_game.screen == 4u) dk_remove_rivet();
     dk_test_support();
+    if (dk_game.screen == 4u) dk_collect_prize();
     dk_help_tick();
     if (!DK_INVINCIBLE) dk_player_contact();
     dk_hammer_contact();
     dk_end_play();
+}
+
+/* $30BD. Both death and the board exit hide the moving objects. */
+static void dk_hide_hazards(void)
+{
+    uint8_t slot;
+    for (slot = 20u; slot < 22u; ++slot) dk_hide_sprite(slot);
+    for (slot = 32u; slot < 42u; ++slot) dk_hide_sprite(slot);
+    for (slot = 46u; slot < 57u; ++slot) dk_hide_sprite(slot);
+    for (slot = 67u; slot < 72u; ++slot) dk_hide_sprite(slot);
+}
+
+/* $3A65. Each entry selects a board. After the first four levels the
+ * six entries from $3A73 repeat. */
+static const uint8_t dk_boards[20] = {
+    1u, 4u, 1u, 3u, 4u, 1u, 2u, 3u, 4u, 1u, 2u, 1u, 3u, 4u,
+    1u, 2u, 1u, 3u, 1u, 4u
+};
+
+/* $178E, $193D. The last board of each level also resets the height
+ * counter and allows the victory music to finish before the next card. */
+static void dk_advance_board(uint8_t level_done)
+{
+    ++dk_game.active.stage_index;
+    if (dk_game.active.stage_index == 20u) dk_game.active.stage_index = 14u;
+    dk_game.screen = dk_boards[dk_game.active.stage_index];
+    if (level_done) {
+        ++dk_game.active.level;
+        dk_game.active.height = 0u;
+    }
+    dk_enqueue(DK_BONUS, 0u);
+    dk_stage.clear_phase = 0u;
+    dk_game.wait_high = level_done ? 224u : 48u;
+    dk_game.phase = 8u;
+}
+
+/* $3A1F. The inverted group already has its final horizontal positions. */
+static const uint8_t dk_falling_pose[40] = {
+    0x73u, 0xa7u, 0x88u, 0x60u, 0x8bu, 0x27u, 0x88u, 0x60u,
+    0x7fu, 0x25u, 0x88u, 0x60u, 0x00u, 0x70u, 0x88u, 0x68u,
+    0x7fu, 0x24u, 0x87u, 0x70u, 0x74u, 0x29u, 0x88u, 0x6cu,
+    0x00u, 0x70u, 0x88u, 0x68u, 0x8au, 0xa9u, 0x88u, 0x6cu,
+    0x00u, 0x70u, 0x88u, 0x68u, 0x00u, 0x70u, 0x8au, 0x68u
+};
+
+/* $1826, $3A47. Four five-row strips collapse into the four stacked
+ * beams. The fifth strip moves only when the falling group lands. */
+static void dk_collapse_rivets(uint8_t landing)
+{
+    uint8_t row;
+    uint16_t at;
+    for (at = 0x120u; at <= 0x2c0u; at += 32u) {
+        if (landing) {
+            for (row = 6u; row < 11u; ++row) EB_HW_TILE_WRITE(at + row, 0x10u);
+            EB_HW_TILE_WRITE(at + 11u, 0xb0u);
+        } else {
+            for (row = 11u; row < 31u; ++row) EB_HW_TILE_WRITE(at + row, 0x10u);
+            if (at != 0x120u && at != 0x2c0u) {
+                for (row = 27u; row < 31u; ++row) EB_HW_TILE_WRITE(at + row, 0xb0u);
+            }
+        }
+    }
+}
+
+/* $1641, $17B6..196A. The last rivet may still have a score popup.
+ * Finish its animation even though ordinary gameplay has stopped. */
+static void dk_rivet_clear(void)
+{
+    uint8_t left, image;
+    dk_hide_hazards();
+    dk_popup_tick();
+    switch (dk_stage.clear_phase) {
+    case 0:
+        dk_silence();
+        dk_game.tune = 14u;
+        dk_game.tune_ticks = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
+        EB_HW_TILE_WRITE(0x223u, 0x10u);
+        EB_HW_TILE_WRITE(0x243u, 0x0fu);
+        EB_HW_TILE_WRITE(0x263u, 0x0eu);
+        EB_HW_TILE_WRITE(0x183u, 0x0du);
+        EB_HW_TILE_WRITE(0x1a3u, 0x0cu);
+        EB_HW_TILE_WRITE(0x1c3u, 0x0bu);
+        dk_collapse_rivets(0u);
+        dk_set_pose(dk_standing_pose);
+        dk_move_group(0u, 0x44u);
+        dk_pose[5] = 0x13u;
+        DK_COMMIT_POSE(1u);
+        dk_game.wait_high = 32u;
+        dk_stage.help_tick = 128u;
+        break;
+    case 1:
+        if (--dk_game.wait_high) return;
+        break;
+    case 2:
+        ++dk_stage.help_tick;
+        if (dk_stage.help_tick & 7u) return;
+        if (dk_stage.help_tick == 0u) dk_set_pose(dk_standing_pose);
+        else if (dk_stage.help_tick & 8u) dk_set_pose(dk_help_left);
+        else dk_set_pose(dk_help_right);
+        dk_move_group(0u, 0x44u);
+        if (dk_stage.help_tick) return;
+        dk_game.wait_high = 32u;
+        break;
+    case 3:
+        if (--dk_game.wait_high) return;
+        dk_set_pose(dk_falling_pose);
+        dk_game.fall_sound = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_FALL, dk_game.fall_sound);
+        break;
+    case 4:
+        dk_move_group(3u, 1u);
+        if (dk_pose[27] != 0xd0u) return;
+        dk_pose[25] = 0x20u;
+        DK_COMMIT_POSE(6u);
+        EB_HW_SPRITE_WRITE(73u, 0x7fu, 0xd8u, 0x39u, 1u);
+        dk_collapse_rivets(1u);
+        dk_pose[3] += 40u;
+        dk_pose[7] += 40u;
+        DK_COMMIT_POSE(0u);
+        DK_COMMIT_POSE(1u);
+        dk_game.climb_tick = 0u;
+        dk_game.impact = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_IMPACT, dk_game.impact);
+        break;
+    case 5:
+        /* The zero counter wraps for the 256-tick recovery. */
+        if (!--dk_game.climb_tick) {
+            dk_advance_board(1u);
+            return;
+        }
+        if (dk_game.climb_tick & 7u) return;
+        image = (dk_game.climb_tick & 8u) ? 0xb9u : 0x39u;
+        EB_HW_SPRITE_WRITE(73u, 0x7fu, 0xd8u, image, 1u);
+        /* $3009 with direction zero cycles through three face tiles. */
+        if (dk_pose[25] == 0x22u) dk_pose[25] = 0x20u;
+        else ++dk_pose[25];
+        DK_COMMIT_POSE(6u);
+        left = dk_stage.player.x < 0x80u;
+        if (dk_game.climb_tick == 0xe0u) {
+            EB_HW_SPRITE_WRITE(19u, left ? 0x5fu : 0x9fu, 0x50u,
+                               left ? 0x80u : 0u, dk_stage.player.color);
+        } else if (dk_game.climb_tick == 0xc0u) {
+            dk_game.tune = (dk_game.active.level & 1u) ? 12u : 5u;
+            dk_game.tune_ticks = 3u;
+            EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
+            EB_HW_SPRITE_WRITE(72u, left ? 0x6fu : 0x8fu, 0x40u, 0x76u, 9u);
+        }
+        return;
+    }
+    ++dk_stage.clear_phase;
+}
+
+/* $1615, $1654..16A2, $1708..17B5. The opening and the exit share the
+ * same eight-tick climb. Only the opening removes the ladder behind it. */
+static void dk_girder_clear(void)
+{
+    uint8_t at, visible;
+    dk_hide_hazards();
+    switch (dk_stage.clear_phase) {
+    case 0:
+        dk_silence();
+        EB_HW_SPRITE_WRITE(72u, 0x80u, 0x20u, 0x76u, 9u);
+        dk_pose[5] = 0x13u;
+        DK_COMMIT_POSE(1u);
+        EB_HW_TILE_WRITE(0x1c4u, 0x10u);
+        EB_HW_TILE_WRITE(0x1e4u, 0x0fu);
+        EB_HW_TILE_WRITE(0x204u, 0x0eu);
+        dk_game.tune = 7u;
+        dk_game.tune_ticks = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
+        dk_set_pose(dk_standing_pose);
+        dk_move_group(3u, 0xfcu);
+        dk_game.wait_high = 32u;
+        break;
+    case 1:
+        if (--dk_game.wait_high) return;
+        dk_set_pose(dk_throw_poses);
+        dk_game.wait_high = 32u;
+        break;
+    case 2:
+        if (--dk_game.wait_high) return;
+        dk_set_pose(dk_climbing_pose);
+        dk_pose[12] = 0x66u;
+        dk_pose[36] = dk_pose[44] = 0u;
+        dk_game.climb_tick = 0u;
+        dk_move_group(3u, 0xfcu);
+        break;
+    case 3:
+        dk_climb();
+        if (dk_pose[19] >= 0x2cu) return;
+        /* The captive rejoins the climbing group. Split the heart. */
+        dk_pose[0] = dk_pose[4] = dk_pose[12] = 0u;
+        dk_pose[36] = 0x6bu;
+        dk_pose[44] = 0x6au;
+        DK_COMMIT_POSE(0u);
+        DK_COMMIT_POSE(1u);
+        DK_COMMIT_POSE(3u);
+        DK_COMMIT_POSE(9u);
+        DK_COMMIT_POSE(11u);
+        EB_HW_SPRITE_WRITE(72u, 0x80u, 0x20u, 0x77u, 9u);
+        break;
+    case 4:
+        dk_climb();
+        /* Hide each sprite as its center crosses the top margin. */
+        visible = 0u;
+        for (at = 8u; at < 48u; at += 4u) {
+            if (dk_pose[at + 3u] < 0x19u) {
+                dk_pose[at] = 0u;
+                DK_COMMIT_POSE(at >> 2);
+            }
+            visible |= dk_pose[at];
+        }
+        if (visible) return;
+        dk_game.wait_high = 64u;
+        break;
+    case 5:
+        if (--dk_game.wait_high) return;
+        dk_advance_board(0u);
+        return;
+    }
+    ++dk_stage.clear_phase;
 }
 
 /* $127C. The picture rotates independently of the player record.
@@ -2237,11 +2757,7 @@ static void dk_death(void)
     dk_popup_tick();
     if (--dk_game.wait_high) return;
     if (!dk_stage.death_phase) {
-        /* $30BD. Hide enemies, barrels and pickups, keeping the scene. */
-        for (slot = 20u; slot < 22u; ++slot) dk_hide_sprite(slot);
-        for (slot = 32u; slot < 42u; ++slot) dk_hide_sprite(slot);
-        for (slot = 46u; slot < 57u; ++slot) dk_hide_sprite(slot);
-        for (slot = 67u; slot < 72u; ++slot) dk_hide_sprite(slot);
+        dk_hide_hazards();
         dk_stage.death_tile = (uint8_t)((dk_stage.player.tile & 0x80u) | 0x78u);
         dk_stage.death_color = dk_stage.player.color;
         dk_stage.death_phase = 1u;
@@ -2416,11 +2932,15 @@ static void dk_prepare_turn(void)
         break;
     case 7: dk_intro(); break;
     case 8: dk_height(); break;
-    case 10: dk_first_board(); break;
+    case 10: dk_board_ready(); break;
     case 11: dk_spawn(); break;
     case 12: dk_play_frame(); break;
     case 13: dk_death(); break;
     case 14: dk_retry(); break;
+    case 22:
+        if (dk_game.screen == 4u) dk_rivet_clear();
+        else dk_girder_clear();
+        break;
     }
 }
 
@@ -2680,15 +3200,33 @@ static void dk_foreground(void)
     dk_stage.oil_ticks = 16u;
 }
 
-/* $02CA..02D0, $0350. Call for each foreground idle pass. The original
+/* $0315. The active score label blinks once per 32 frames. While
+ * waiting for a coin, RST $08 leaves the rankings and demo alone. */
+static void dk_blink_up(void)
+{
+    uint8_t player = dk_game.score_player;
+    if (dk_game.no_credits || (dk_game.frame & 15u)) return;
+    if (dk_game.frame & 16u) {
+        uint16_t at = player ? 0x0e0u : 0x340u;
+        EB_HW_TILE_WRITE(at, 0x10u);
+        EB_HW_TILE_WRITE(at - 32u, 0x10u);
+        EB_HW_TILE_WRITE(at - 64u, 0x10u);
+        if (!dk_game.two_player) return;
+        player ^= 1u;
+    }
+    dk_draw_up((uint8_t)(player + 1u));
+}
+
+/* $02C7..02D0, $0350. Call for each foreground idle pass. The original
  * tests exactly the two thousands digits, ignoring the hundred-thousands. */
 void dk_idle(void)
 {
     uint8_t thousands = (uint8_t)(dk_game.score[dk_game.score_player] >> 12);
+    dk_blink_up();
     if (dk_game.active.extra_life == 0u && thousands >= dk_game.bonus_thousands) {
         dk_game.active.extra_life = 1u;
         ++dk_game.active.lives;
-        dk_draw_lives(0u);
+        dk_draw_lives(1u); /* $037C still has A=1, excluding the current life. */
     }
     ++dk_game.idle_counter;
     dk_foreground();
