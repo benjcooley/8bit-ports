@@ -8,7 +8,20 @@ fn main() {
     let mut args = env::args().skip(1);
     let (target, mut cpu, symbols) = linked::load(&mut args);
     let addr = |name: &str| usize::from(symbols[name]);
-    let fields = [
+    // Unoptimized builds can retain both sets of entry points.
+    let game = match args.next().as_deref() {
+        None => false,
+        Some("--round") => true,
+        Some(option) => panic!("unexpected replay option {option}"),
+    };
+    let (reset, tick) = if game {
+        ("sf_game_reset", "sf_game_tick")
+    } else {
+        ("sf_front_reset", "sf_front_tick")
+    };
+    let reset_arg = addr(&format!("{reset}__arg0"));
+    let tick_arg = addr(&format!("{tick}__arg0"));
+    let mut fields = [
         ("sf_pads", 24),
         ("sf_coins", 16),
         ("sf_tasks", 32),
@@ -22,7 +35,12 @@ fn main() {
         ("sf_coin_lines", 2),
         ("sf_cabinet", 8),
     ]
-    .map(|(name, size)| (name, addr(name), size));
+    .map(|(name, size)| (name, addr(name), size))
+    .to_vec();
+    if game {
+        fields.push(("sf_round", addr("sf_round"), 6));
+        fields.push(("sf_scroll", addr("sf_scroll"), 4));
+    }
     let mut trace = Vec::new();
     std::io::stdin().read_to_end(&mut trace).unwrap();
     let record = 6 + fields.iter().map(|&(_, _, size)| size).sum::<usize>();
@@ -34,8 +52,8 @@ fn main() {
     let mut instructions = 0;
     for (frame, data) in trace.chunks_exact(record).enumerate() {
         if data[0] != 255 {
-            cpu.memory()[addr("sf_front_reset__arg0")] = data[0];
-            cpu.call(symbols["sf_front_reset"]);
+            cpu.memory()[reset_arg] = data[0];
+            cpu.call(symbols[reset]);
         }
         let panel = addr("sf_cabinet");
         let stick = addr("sf_sticks");
@@ -47,13 +65,13 @@ fn main() {
         m[panel + 6] = data[1];
         m[stick] = !data[3];
         m[stick + 1] = 255;
-        m[addr("sf_front_tick__arg0")] = data[2];
-        let (steps, elapsed) = cpu.call(symbols["sf_front_tick"]);
+        m[tick_arg] = data[2];
+        let (steps, elapsed) = cpu.call(symbols[tick]);
         clocks += elapsed;
         instructions += steps;
         maximum = maximum.max(elapsed);
         let mut cursor = 6;
-        for (name, start, size) in fields {
+        for &(name, start, size) in &fields {
             assert_eq!(
                 &cpu.memory()[start..start + size],
                 &data[cursor..cursor + size],

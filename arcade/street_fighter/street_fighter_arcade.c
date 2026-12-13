@@ -1,8 +1,8 @@
-/* Street Fighter, SFE arcade board. Call sf_cabinet_tick once per board
+/* Street Fighter, SFE arcade board. Call sf_game_tick once per board
  * interrupt with the cabinet inputs sampled. The adapter handles polarity,
  * device addresses and routing the two bytes of the sound latch.
  *
- * The front end currently runs through country confirmation. The adapter
+ * The front end currently runs through the first round introduction. The adapter
  * draws the menu from the local tile data without executing any ROM code.
  */
 #include <stdint.h>
@@ -381,7 +381,7 @@ void sf_front_reset(uint8_t switches)
 }
 
 /* Return the sound latch strobe. A confirmed country hands control to
- * the next task at $3d334. This translation stops at that boundary. */
+ * the next task at $3d334. The menu-only probe stops at that boundary. */
 uint8_t sf_front_tick(uint8_t starts)
 {
     if (!sf_cabinet_tick()) return 0u;
@@ -395,6 +395,199 @@ uint8_t sf_front_tick(uint8_t starts)
     /* $3e380..3e3d0. The insert message is visible for half a cycle. */
     if (sf_front.phase == SF_INSERT_COIN && !--sf_front.insert_timer)
         sf_front.insert_timer = 40u;
+    sf_sleep(SF_INSERT_TASK, 1u);
+    if (sf_tasks.state[SF_CREDIT_TASK] == SF_TASK_RESUME) sf_credit_task();
+    return 1u;
+}
+
+/* Country confirmation starts a second foreground task. The menu waits
+ * for each request to finish before it binds the fighters, changes the
+ * stage scroll or starts the first round. $41334 uses selection bit 5
+ * as the handshake with $3e772. The interrupt still runs every tick. */
+enum {
+    SF_SHOW_TASK = 2, SF_SHOW_PENDING = 0x20,
+    SF_INTRO_NONE = 0, SF_COUNTRY_BEGIN, SF_COUNTRY_LOAD, SF_COUNTRY_NAME,
+    SF_COUNTRY_HOLD, SF_COUNTRY_DONE, SF_MATCH_ENTER, SF_MATCH_WAIT,
+    SF_MATCH_HOLD, SF_MATCH_EXIT, SF_MATCH_DONE, SF_CURTAIN,
+    SF_ROUND_TITLE, SF_ROUND_WIPE, SF_ROUND_CUE, SF_ROUND_STOP,
+    SF_ROUND_DONE, SF_ROUND_READY,
+    SF_SHOW_COUNTRY = 2, SF_SHOW_MATCH = 4, SF_SHOW_ROUND = 5,
+    SF_FIRST_PLAYER = 1, SF_SECOND_PLAYER = 2, SF_COMPUTER = 3,
+    SF_RETSU = 1, SF_LEE = 4, SF_JOE = 3, SF_BIRDIE = 6,
+    SF_NO_OPPONENT = 255
+};
+
+typedef struct {
+    uint8_t step, request;
+    uint8_t columns;              /* text columns cleared in the round wipe */
+    uint8_t left, right;          /* controller bindings for the two actors */
+    uint8_t opponent;             /* first opponent's descriptor index */
+} sf_round_t;
+
+typedef struct {
+    uint16_t backdrop, foreground;
+} sf_scroll_t;
+
+CC8B_BSS sf_round_t sf_round;
+CC8B_BSS sf_scroll_t sf_scroll;
+
+/* $3d34c selects one of four routes. The board orders the map art
+ * differently from the cursor. The first encounter is progress zero
+ * and opponent zero, so all four choices share these two lookups. */
+static const uint16_t sf_country_scroll[4] = {0x1b00, 0x2a00, 0x2280, 0x3180};
+static const uint16_t sf_match_scroll[4] = {0x1500, 0x3b00, 0x2800, 0x4e00};
+
+static void sf_show(uint8_t request)
+{
+    sf_round.request = request;
+    sf_cabinet.selection |= SF_SHOW_PENDING;
+}
+
+static void sf_show_done(void)
+{
+    sf_cabinet.selection &= 0xdfu;
+    sf_sleep(SF_SHOW_TASK, 1u);
+}
+
+/* $3e8a6, $3e9ae and $3eb64. Resume on the board's own task delays.
+ * The extra tick for the palette transfer precedes the matchup hold in
+ * solo play and follows it for two players. */
+static void sf_present_round(void)
+{
+    static const uint8_t announcements[4] = {0x8f, 0x92, 0x90, 0x91};
+    /* $4389a reads the selected route's first record. Each descriptor
+     * starts $270 bytes after its predecessor, starting at $1675e. */
+    static const uint8_t first_opponents[4] = {SF_RETSU, SF_LEE, SF_JOE, SF_BIRDIE};
+    uint8_t country = sf_front.country;
+    uint8_t delay = 1u;
+    if (country >= 4u) return;
+    switch (sf_round.step) {
+    case SF_COUNTRY_BEGIN:
+        sf_show(SF_SHOW_COUNTRY);
+        sf_scroll.backdrop = sf_country_scroll[country];
+        sf_round.step = SF_COUNTRY_LOAD;
+        break;
+    case SF_COUNTRY_LOAD:
+        sf_queue_sound(announcements[country]);
+        sf_round.step = SF_COUNTRY_NAME;
+        delay = 60u;
+        break;
+    case SF_COUNTRY_NAME:
+        sf_round.step = SF_COUNTRY_HOLD;
+        delay = 30u;
+        break;
+    case SF_COUNTRY_HOLD:
+        sf_round.step = SF_COUNTRY_DONE;
+        sf_show_done();
+        return;
+    case SF_COUNTRY_DONE:
+        /* $3d598..3d68c. The rival of either actor is the other one. */
+        sf_round.left = SF_FIRST_PLAYER;
+        sf_show(SF_SHOW_MATCH);
+        sf_queue_sound(0x33u);
+        if (sf_cabinet.active_side == 2u) {
+            sf_round.right = SF_COMPUTER;
+            sf_scroll.foreground = sf_match_scroll[country];
+            sf_round.step = SF_MATCH_ENTER;
+        } else {
+            sf_round.right = SF_SECOND_PLAYER;
+            sf_scroll.foreground = 0x780u;
+            sf_round.step = SF_MATCH_WAIT;
+            delay = 120u;
+        }
+        break;
+    case SF_MATCH_ENTER:
+        sf_round.step = SF_MATCH_WAIT;
+        delay = 120u;
+        break;
+    case SF_MATCH_WAIT:
+        sf_round.step = SF_MATCH_HOLD;
+        delay = 30u;
+        break;
+    case SF_MATCH_HOLD:
+        if (sf_round.right == SF_SECOND_PLAYER) {
+            sf_round.step = SF_MATCH_EXIT;
+            break;
+        }
+        sf_round.step = SF_MATCH_DONE;
+        sf_show_done();
+        return;
+    case SF_MATCH_EXIT:
+        sf_round.step = SF_MATCH_DONE;
+        sf_show_done();
+        return;
+    case SF_MATCH_DONE:
+        /* $42848. Set the stage behind a solid text plane. */
+        sf_scroll.backdrop = sf_country_scroll[country] + 0x240u;
+        sf_scroll.foreground = sf_match_scroll[country] + 0x300u;
+        sf_show(SF_SHOW_ROUND);
+        sf_round.step = SF_CURTAIN;
+        delay = 6u;
+        break;
+    case SF_CURTAIN:
+        sf_queue_sound(0x97u);
+        sf_queue_sound(0x0bu);
+        sf_round.step = SF_ROUND_TITLE;
+        delay = 60u;
+        break;
+    case SF_ROUND_TITLE:
+    case SF_ROUND_WIPE:
+        /* $3ebce clears 49 columns, starting one outside the crop. */
+        if (sf_round.columns < 49u) {
+            ++sf_round.columns;
+            sf_round.step = SF_ROUND_WIPE;
+        } else {
+            sf_queue_sound(0x27u);
+            sf_round.step = SF_ROUND_CUE;
+        }
+        delay = 2u;
+        break;
+    case SF_ROUND_CUE:
+        sf_queue_sound(0x3fu);
+        sf_round.step = SF_ROUND_STOP;
+        delay = 2u;
+        break;
+    case SF_ROUND_STOP:
+        sf_round.step = SF_ROUND_DONE;
+        sf_show_done();
+        return;
+    case SF_ROUND_DONE:
+        if (sf_round.right == SF_COMPUTER) sf_round.opponent = first_opponents[country];
+        sf_round.step = SF_ROUND_READY;
+        sf_tasks.delay[SF_MENU_TASK] = 0u;
+        sf_tasks.state[SF_MENU_TASK] = 0u;
+        break;
+    }
+    sf_sleep(SF_SHOW_TASK, delay);
+}
+
+void sf_game_reset(uint8_t switches)
+{
+    sf_front_reset(switches);
+    sf_round.step = SF_INTRO_NONE;
+    sf_round.request = sf_round.columns = 0u;
+    sf_round.left = sf_round.right = 0u;
+    sf_round.opponent = SF_NO_OPPONENT;
+    sf_scroll.backdrop = sf_scroll.foreground = 0u;
+}
+
+/* A confirmed country enters $3d334 on that tick. Slot 2 first sleeps
+ * once, then responds to slot 1's requests. Stop at $3d922. */
+uint8_t sf_game_tick(uint8_t starts)
+{
+    if (sf_round.step == SF_INTRO_NONE) {
+        if (!sf_front_tick(starts)) return 0u;
+        if (sf_front.phase == SF_COUNTRY_CHOSEN) {
+            sf_round.step = SF_COUNTRY_BEGIN;
+            sf_scroll.backdrop = 0x4380u;
+            sf_sleep(SF_MENU_TASK, 1u);
+            sf_sleep(SF_SHOW_TASK, 1u);
+        }
+        return 1u;
+    }
+    if (sf_round.step == SF_ROUND_READY || !sf_cabinet_tick()) return 0u;
+    sf_sleep(SF_MENU_TASK, 1u);
+    if (sf_tasks.state[SF_SHOW_TASK] == SF_TASK_RESUME) sf_present_round();
     sf_sleep(SF_INSERT_TASK, 1u);
     if (sf_tasks.state[SF_CREDIT_TASK] == SF_TASK_RESUME) sf_credit_task();
     return 1u;

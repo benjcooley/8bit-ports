@@ -217,7 +217,7 @@ def host(compiler, temp, data):
     print(f"{compiler}: {number} cabinet snapshots match", flush=True)
 
 
-def native(compiler, temp, data, debug, runner_name="cabinet", entries=ENTRIES):
+def native(compiler, temp, data, debug, runner_name="cabinet", entries=ENTRIES, runner_options=()):
     target = temp / "target"
     subprocess.run(["cargo", "build", "--release", "--locked", "--bin", runner_name,
                     "--manifest-path",
@@ -236,7 +236,7 @@ def native(compiler, temp, data, debug, runner_name="cabinet", entries=ENTRIES):
         layout = ["rom_origin", "ram_origin", "ram_bytes"]
         if cpu == "65816":
             layout.extend(["zero_page_origin", "zero_page_bytes", "code_bytes"])
-        subprocess.run([runner, cpu, binary, *(str(info[key]) for key in layout)],
+        subprocess.run([runner, cpu, binary, *(str(info[key]) for key in layout), *runner_options],
                        input=data, check=True)
 
 

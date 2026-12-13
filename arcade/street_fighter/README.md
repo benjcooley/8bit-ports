@@ -2,17 +2,17 @@
 
 [Portable C](street_fighter_arcade.c) · [Remaining work](UNFINISHED.md)
 
-The SDL2 preview accepts coins, starts a one- or two-player game and
-lets you move and confirm the country selector. **It stops before the
-first fight.** The portable C core handles the cabinet inputs, foreground
-tasks and sound queue. The Z80 music port covers FM initialization and
-command filtering.
+Choose a country, see the matchup portraits and watch the first round
+open on the selected stage. The SDL2 preview accepts one or two players.
+**It stops at the opening HUD before either fighter enters.** The portable
+C core handles cabinet inputs, foreground tasks and the sound queue.
+The Z80 music port covers FM initialization and command filtering.
 
 ## Try the menu
 
 From the cc8b checkout, use a C99 compiler, SDL2 with `sdl2-config` and
-the local SFE archive. The launcher extracts the menu data, characters and
-palette into memory. The game runs as C.
+the local SFE archive. The launcher extracts text, graphics, tile maps
+and palettes into memory. The game runs as C.
 
 ```sh
 python3 -B ports/arcade/street_fighter/preview/run.py ~/Downloads/sf.zip
@@ -21,13 +21,15 @@ python3 -B ports/arcade/street_fighter/preview/run.py ~/Downloads/sf.zip
 Press **5** or **6** for a coin. Use **1** for one player or **2** for two
 players with at least two credits. Move with the **arrow keys** and press
 **Space** for a pressure pulse. **R** resets and **Esc** exits. The preview
-holds a static logo during the insert prompt and shows the country cursor
-over an empty background. The window title marks the end of the test and
-the last cursor position stays visible. There is no audio playback.
+holds a static logo during the insert prompt. After confirmation it shows
+the chosen flag, player portraits, ROUND 1 and the stage with the score
+and energy bars. The window title marks the end of the test. Sound
+commands are queued but there is no audio playback.
 
 Add `--check` to run both Start paths, insufficient credit, selection,
-confirmation and reset without opening a window. The adapter writes
-captures to `build/street-fighter-preview/`.
+confirmation, the 414-tick introduction and reset without a window. The
+adapter writes captures to `build/street-fighter-preview/` and checks 14
+scrolling scenes against fingerprints from a separate plane decoder.
 
 ## What runs
 
@@ -38,9 +40,11 @@ arms a pad. A later reading above 15 starts a hit. The peak survives until
 two consecutive readings fall below it. On the next poll the game accepts
 the peak if the press lasted fewer than 15 samples.
 
-Call `sf_front_reset(dips)` and then `sf_front_tick(starts)` once per tick
-for the complete menu test. Set bit 0 for one player or bit 1 for two
-players. The foreground tick calls the cabinet interrupt internally.
+Call `sf_game_reset(dips)`, then `sf_game_tick(starts)` once per tick.
+Set bit 0 for one player or bit 1 for two players. The game tick calls
+the cabinet interrupt internally and stops when `sf_round.step` reaches
+`SF_ROUND_READY`. For the isolated menu test use `sf_front_reset` and
+`sf_front_tick` through country confirmation.
 
 For the cabinet alone call `sf_cabinet_reset(dips)` with the low six board switch bits, then
 `sf_cabinet_tick()` once per interrupt. A return value of one requests a
@@ -59,6 +63,9 @@ producer can wrap onto an unread command.
 | 68000 `$47144` | Apply coin ratios and time the four meter outputs |
 | 68000 `$3E336`, `$3CE90` | Blink insert and start prompts, check and debit credits |
 | 68000 `$3D1A6` | Choose and confirm one of four countries |
+| 68000 `$3D334`, `$3D598`, `$4389A` | Bind the two controllers and select the first opponent |
+| 68000 `$41334`, `$3E772` | Schedule the country, matchup and round notices |
+| 68000 `$3EB64`, `$3D806` | Reveal the stage and draw the opening HUD |
 | Music Z80 `$0070`, `$019D` | Reset the FM device and decide when to dispatch a new cue |
 
 ## Reproduce the checks
@@ -77,7 +84,8 @@ py=build/sf-checks/bin/python
 "$py" -B "$game/tests/run.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
 "$py" -B "$game/tests/front.py" ~/Downloads/sf.zip --cc clang --cc gcc-16 --native
 "$py" -B "$game/tests/front.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
-"$py" -B "$game/tests/handoff.py" ~/Downloads/sf.zip
+"$py" -B "$game/tests/handoff.py" ~/Downloads/sf.zip --cc clang --cc gcc-16 --native
+"$py" -B "$game/tests/handoff.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
 "$py" -B "$game/tests/listings.py" ~/Downloads/sf.zip
 ```
 
@@ -117,8 +125,8 @@ and music playback are excluded.
 ### First round handoff in the original program
 
 [The reference replay](tests/handoff.py) follows all four country choices
-for both one and two players. Only the original SFE code runs after
-confirmation. The C port still stops at `$3D334`. The test resumes the
+for both one and two players. The C game and the original SFE program
+run from the insert prompt through `$3D922`. The test resumes the
 presentation task in slot 2 between slots 1 and 3. It uses the same ready
 board, one coin per player, Start, two single-direction inputs and a first
 pad sequence of 15, 16, 180, 180, 50, 0, 0. All controls are then released.
@@ -129,12 +137,12 @@ both zero. The opponent lookup at `$4389A` uses the first table and entry
 `2 * country_progress + opponent_in_country`. For one player it writes
 the descriptor to `A5+$716`. For two players it skips the CPU opponent.
 
-| Route | Direction | Country | Cue | First CPU descriptor | Layer offsets at handoff |
+| Route | Direction | Country | Cue | First opponent and descriptor | Layer offsets at handoff |
 | ---: | --- | --- | ---: | ---: | --- |
-| 0 | Up, left | Japan | `$8F` | `$169CE` | `$1D40`, `$1800` |
-| 1 | Down, right | China | `$92` | `$1711E` | `$2C40`, `$3E00` |
-| 2 | Up, right | U.S.A. | `$90` | `$16EAE` | `$24C0`, `$2B00` |
-| 3 | Down, left | England | `$91` | `$175FE` | `$33C0`, `$5100` |
+| 0 | Up, left | Japan | `$8F` | Retsu `$169CE` | `$1D40`, `$1800` |
+| 1 | Down, right | China | `$92` | Lee `$1711E` | `$2C40`, `$3E00` |
+| 2 | Up, right | U.S.A. | `$90` | Joe `$16EAE` | `$24C0`, `$2B00` |
+| 3 | Down, left | England | `$91` | Birdie `$175FE` | `$33C0`, `$5100` |
 
 Count the entry to `$3D334` as tick zero. The menu requests each sequence
 through `$41334` and waits for slot 2 to clear bit 5 of `A5+$728`.
@@ -147,15 +155,34 @@ The cue ticks below record calls at `$3A7B6` before latch delivery.
 | 245 | Request 5 for the round announcement |
 | 251 | Cue `$97`, then `$0B` |
 | 409, 411 | Cue `$27`, then `$3F` |
-| 414 | Both actors and HUD initialized at `$3D922` |
+| 414 | Both controllers bound and HUD initialized at `$3D922` |
 
 At this boundary A4 is `$FFE000` and A5 is `$FF8000`. Actors at
 `A4+$400` and `A4+$A00` point at their own and opposing control records
 at offsets `+$38` and `+$3C`. Player one uses `A5+$6B0`. Side mode 2
 selects the CPU record at `A5+$704` and mode 1 selects player two at
-`A5+$6DA`. The test stops before the call at `$3D922`. It checks the
-handoff and command order only. Fighter names, presentation pixels,
-audible timing, the full scheduler and the fight loop still need checks.
+`A5+$6DA`. Two-player play uses Ken in each matchup. The C core stores
+controller identities and a descriptor index. The test translates these
+into board pointers for comparison. The fighters' sprite records and AI
+tables remain to be translated.
+
+Clang and GCC 16 matched the cabinet state, task waits, cue queue and all
+2,048 text cells on **4,392 ticks**. From confirmation onward the check
+also compares layer enables and scroll offsets, controller bindings and
+the opponent descriptor. The 49-column text wipe starts on tick 311 and
+advances every other tick. The preview decodes the scrolling planes from
+the local chips. Colors and priority still need a board capture.
+
+The three linked targets matched the host with and without optimization.
+The `-O1` measurements below include all code reachable from
+`sf_game_reset` and `sf_game_tick`. They exclude rendering and audio
+playback. These are totals for the new entry points, including the menu.
+
+| Target | Code bytes | Constants | BSS | Fast storage including scratch | Mean tick instructions | Mean clocks | Peak clocks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6502 | 3,124 | 84 | 111 | 128 | 490.1 | 1,466.2 | 2,698 |
+| Z80 | 2,603 | 52 | 205 | — | 531.3 | 4,632.7 | 7,616 |
+| 65816 | 3,078 | 84 | 111 | 128 | 489.5 | 1,471.1 | 2,699 |
 
 ### Cabinet processor
 

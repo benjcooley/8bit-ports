@@ -114,7 +114,7 @@ def cases():
                 yield 63, ticks
 
 
-def check(compiler, temp, image, output):
+def build_host(compiler, temp):
     source = temp / "menu.c"
     source.write_text('#include "street_fighter_arcade.c"\n#include "preview/screen.h"\n'
                       'const uint16_t *menu(void) { return sf_screen; }\n')
@@ -124,6 +124,11 @@ def check(compiler, temp, image, output):
                     source, "-o", library], check=True)
     host = c.CDLL(str(library))
     host.menu.restype = c.c_void_p
+    return host
+
+
+def check(compiler, temp, image, output):
+    host = build_host(compiler, temp)
     screen = host.menu()
     table = image[0x141fa:0x15cde]
     board = Foreground(image)

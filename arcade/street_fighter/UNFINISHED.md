@@ -2,27 +2,30 @@
 
 [Run the reference and native checks](README.md#reproduce-the-checks).
 
-[Try the SDL2 menu](README.md#try-the-menu). The SFE port accepts coins,
-checks credits for both Start buttons and confirms a country. Clang, GCC
-and linked 6502, Z80 and 65816 code agreed on 21,644 foreground ticks.
-The host matched the original text plane each tick. The cabinet and
-FM command checks still pass separately.
+[Try the SDL2 preview](README.md#try-the-menu). The SFE port accepts
+coins, starts either player count, selects a country and opens round one
+with matchup portraits, a stage and the HUD. It stops at `$3D922`.
+Clang, GCC and linked 6502, Z80 and 65816 code agreed on all eight
+routes over 4,392 ticks. The host matched every text cell and both
+scroll positions through the 414-tick introduction after confirmation.
 
 ## Next checkpoint
 
-Translate the [original first-round handoff](README.md#first-round-handoff-in-the-original-program)
-from `$3D334` through `$3D922`. The reference test reaches that point 414
-ticks after confirmation in eight cases. Bind both actors, decode the
-scrolling map and compare the presentation requests and layer offsets. Add the selector
-timeout, remaining DIP modes and player-two input checks.
+Translate actor setup at `$431FE` and the opening update at `$3D922`.
+Follow the [first-round handoff](README.md#first-round-handoff-in-the-original-program)
+through `$3D9F4` and the first live controls. Decode the fighter sprites,
+verify their positions and flip flags and compare the first move on both
+sides. The controller identities and opponent descriptor are in place.
+The actual fighter records, AI, combat, collisions and scoring remain open.
 
-The SDL preview holds a logo during the missing attract animation, draws
-only the text plane and stops at confirmation. Its keyboard pressure pulse
-and 60 Hz pacing are provisional. The reference test substitutes a task
-scheduler and skips cold boot and service mode. Combat, motion, collisions,
-scoring, stage rendering and playable target builds remain open. The
-music test ends at dispatch. Sample playback, FM timing and scheduling
-between processors still need verification.
+The SDL preview holds a logo during the missing attract animation. Its
+keyboard pressure pulse and 60 Hz pacing are provisional. The scheduler
+test skips cold boot and service mode. The country timeout, other DIP
+settings and additional player-two inputs still need checks. The scrolling
+layer test covers the banks in the opening scenes. Vertical flips and
+unused graphics banks still need examples. A physical board capture
+is needed to confirm palette and layering. Audio playback, processor
+scheduling and playable target builds remain open.
 
 ## Destination fit
 

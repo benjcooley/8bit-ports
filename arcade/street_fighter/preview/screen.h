@@ -72,3 +72,57 @@ void sf_draw_menu(const uint8_t *data)
         break;
     }
 }
+
+/* $3d76a and $3d806. Opening HUD before the game clock starts.
+ * Two stocks, full energy and an empty score for each player. */
+static void round_hud(const uint8_t *data)
+{
+    menu_text(data, 0x14b70, 1);
+    menu_text(data, 0x14b86, 1);
+    menu_text(data, 0x14b52, 1);
+    menu_text(data, 0x14b5c, 1);
+    if (sf_round.right == SF_SECOND_PLAYER) menu_text(data, 0x14b66, 1);
+    for (unsigned digit = 0; digit < 8; ++digit) {
+        sf_screen[3 * 64 + 13 + digit] = 0x8000;
+        sf_screen[3 * 64 + 30 + digit] = 0x8000;
+        if (sf_round.right == SF_SECOND_PLAYER) sf_screen[3 * 64 + 46 + digit] = 0x8000;
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        unsigned label = side == 0 ? 0x14bac : sf_round.right == SF_COMPUTER ? 0x14bbc : 0x14bb4;
+        unsigned at = (5 + side * 2) * 64 + 22;
+        for (unsigned i = 0; i < 7; ++i) sf_screen[at++] = 0x4000 | data[label + i - SF_TEXT_BASE];
+        sf_screen[at++] = 0x1525;
+        for (unsigned i = 0; i < 12; ++i) sf_screen[at++] = 0x1120;
+        sf_screen[at] = 0x1125;
+    }
+}
+
+/* $3e910 and $3eb64. The black tile is replaced from the right edge,
+ * one complete 28-cell column every second tick. */
+void sf_draw_game(const uint8_t *data)
+{
+    static const unsigned names[4] = {0x157ca, 0x157ea, 0x157da, 0x157fa};
+    sf_draw_menu(data);
+    if (sf_round.step == SF_COUNTRY_NAME || sf_round.step == SF_COUNTRY_HOLD)
+        menu_text(data, names[sf_front.country], 1);
+    if (sf_round.step < SF_CURTAIN) return;
+    for (unsigned i = 0; i < SF_TEXT_CELLS; ++i) sf_screen[i] = 0x4a;
+    if (sf_round.step >= SF_ROUND_TITLE) menu_text(data, 0x14c0c, 1);
+    for (unsigned n = 0; n < sf_round.columns; ++n) {
+        for (unsigned row = 2; row < 30; ++row) sf_screen[row * 64 + 56 - n] = 0x3c;
+    }
+    if (sf_round.step == SF_ROUND_READY) round_hud(data);
+}
+
+/* The video adapter can select both scrolling maps independently. These
+ * are the original layer bits from $3a632 and $3a67e, without sprites. */
+unsigned sf_scene_mask(void)
+{
+    if (sf_front.phase == SF_COUNTRY_SELECT || sf_front.phase == SF_COUNTRY_INTRO) return 0x48;
+    if (sf_round.step == SF_INTRO_NONE) return 0x08;
+    if (sf_round.step == SF_COUNTRY_BEGIN) return 0;
+    if (sf_round.step <= SF_COUNTRY_DONE) return 0x48;
+    if (sf_round.step <= SF_MATCH_EXIT) return 0x20;
+    if (sf_round.step < SF_ROUND_CUE) return 0x08;
+    return 0x68;
+}
