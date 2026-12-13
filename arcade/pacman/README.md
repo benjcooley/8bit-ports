@@ -28,6 +28,15 @@ make -C ports/arcade/pacman capture FRAMES=600
 make -C ports/arcade/pacman core
 ```
 
+## Play on Wildbits K2
+
+The [K2 guide](k2/README.md) covers controls, packaging and the RGB and
+audio replays. Run from the enclosing cc8b checkout.
+
+```sh
+python3 -B ports/arcade/pacman/k2/run.py
+```
+
 ## Practice with invincibility
 
 On desktop, press **I** to toggle invincibility. The window title shows

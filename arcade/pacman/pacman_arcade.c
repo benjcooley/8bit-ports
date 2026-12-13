@@ -1058,16 +1058,24 @@ uint8_t arcade_timed_next(void)
  * windows, not a CPU address space. */
 void arcade_screen_clear(uint8_t parameter)
 {
+#ifdef ARCADE_TILE_FILL
+    ARCADE_TILE_FILL(parameter == 0u ? 0u : 64u, parameter == 0u ? 1024u : 896u, 0x40u);
+#else
     uint16_t address = parameter == 0u ? 0x4000u : 0x4040u;
     uint16_t end = parameter == 0u ? 0x4400u : 0x43c0u;
     while (address != end) ARCADE_VIDEO_WRITE(address++, 0x40u);
+#endif
 }
 
 void arcade_colors_clear(void)
 {
+#ifdef ARCADE_COLOR_FILL
+    ARCADE_COLOR_FILL(0u, 1024u, 0u);
+#else
     uint16_t address;
     for (address = 0x4400u; address != 0x4800u; ++address)
         ARCADE_COLOR_WRITE(address, 0u);
+#endif
 }
 
 /* $24D7..$253C. $1A marks the no-up ghost intersections and $1B marks
@@ -1076,10 +1084,15 @@ void arcade_maze_colors(uint8_t parameter)
 {
     uint16_t address;
     uint8_t color = parameter == 2u ? 0x1fu : 0x10u;
+#ifdef ARCADE_COLOR_FILL
+    ARCADE_COLOR_FILL(64u, 896u, color);
+    ARCADE_COLOR_FILL(960u, 64u, 0x0fu);
+#else
     for (address = 0x4440u; address != 0x47c0u; ++address)
         ARCADE_COLOR_WRITE(address, color);
     for (address = 0x47c0u; address != 0x4800u; ++address)
         ARCADE_COLOR_WRITE(address, 0x0fu);
+#endif
     if (parameter != 1u) return;
     for (address = 0x45a0u; address != 0x4660u; address += 32u) {
         ARCADE_COLOR_WRITE((uint16_t)(address + 12u), 0x1au);
@@ -4428,6 +4441,19 @@ void arcade_intermission_tick(void)
  * Frame dispatch and public entry points.
  * ------------------------------------------------------------------------- */
 
+/* The queued draws run on a freshly cleared interior. A buffered
+ * display may cache the fixed background and the scatter addresses
+ * of the 240 dots. Preserve the four raw energizer tile bytes. */
+#ifndef ARCADE_RESTORE_MAZE
+#define ARCADE_RESTORE_MAZE() arcade_maze_draw()
+#endif
+#ifndef ARCADE_RESTORE_DOTS
+#define ARCADE_RESTORE_DOTS() arcade_pellets_draw()
+#endif
+#ifndef ARCADE_ERASE_DOTS
+#define ARCADE_ERASE_DOTS() arcade_pellets_erase()
+#endif
+
 static void arcade_dispatch_tasks(void)
 {
     while (arcade_queue_pop() != 0u) {
@@ -4440,10 +4466,10 @@ static void arcade_dispatch_tasks(void)
             arcade_maze_colors(parameter);
             break;
         case 2u:
-            arcade_maze_draw();
+            ARCADE_RESTORE_MAZE();
             break;
         case 3u:
-            arcade_pellets_draw();
+            ARCADE_RESTORE_DOTS();
             break;
         case 4u:
             arcade_actor_init(parameter);
@@ -4494,7 +4520,7 @@ static void arcade_dispatch_tasks(void)
             arcade_pellets_init();
             break;
         case 19u:
-            arcade_pellets_erase();
+            ARCADE_ERASE_DOTS();
             break;
         case 20u:
             arcade_read_dips();
