@@ -1,4 +1,4 @@
-"""Build the SDL preview and pass only locally supplied graphics to it."""
+"""Build the SDL preview and load the local graphics and sound tables."""
 import argparse
 import hashlib
 import os
@@ -26,18 +26,37 @@ CHIPS = (
 )
 
 
-def graphics(path):
-    data = bytearray()
+SOUND = (
+    (2048, 0x45A4ED06, "144d24464c1f9f01894eb12f846952290e6e32ef"),
+    (2048, 0x4743FE92, "6c82b57637c0212a580591397e6a5a1718f19fd2"),
+)
+
+
+def assets(path, sound=True):
     with ZipFile(path) as archive:
         files = {(f.file_size, f.CRC): f for f in archive.infolist()}
-        for size, crc, digest in CHIPS:
+
+        def read(chip):
+            size, crc, digest = chip
             entry = files.get((size, crc))
             if entry is None:
-                raise SystemExit(f"Missing graphics chip with CRC {crc:08x} in {path}")
-            chip = archive.read(entry)
-            if hashlib.sha1(chip).hexdigest() != digest:
-                raise SystemExit(f"Incorrect graphics chip {entry.filename}")
-            data.extend(chip)
+                raise SystemExit(f"Missing chip with CRC {crc:08x} in {path}")
+            data = archive.read(entry)
+            if hashlib.sha1(data).hexdigest() != digest:
+                raise SystemExit(f"Incorrect chip {entry.filename}")
+            return data
+
+        data = bytearray().join(read(chip) for chip in CHIPS)
+        if sound:
+            # Retain note, playlist, pitch and waveform data at their
+            # original offsets. All executable regions stay zero.
+            bank = read(SOUND[0])
+            tables = bytearray(2048)
+            for start, end in ((0x300, 0x4cc), (0x500, 0x533),
+                               (0x600, 0x61a), (0x6c0, 0x700)):
+                tables[start:end] = bank[start:end]
+            data.extend(tables)
+            data.extend(read(SOUND[1]))
     return data
 
 
@@ -46,10 +65,11 @@ def main():
     parser.add_argument("archive", nargs="?", type=Path, default=Path.home() / "Downloads/dkong.zip")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--fast", action="store_true", help="fast-forward through the opening")
-    modes.add_argument("--check", action="store_true", help="capture the movement test without a window")
+    modes.add_argument("--check", action="store_true", help="check graphics and audio without a window or speakers")
+    parser.add_argument("--mute", action="store_true", help="skip audio loading and playback")
     parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     args = parser.parse_args()
-    data = graphics(args.archive)
+    data = assets(args.archive, not args.mute)
     BUILD.mkdir(parents=True, exist_ok=True)
     flags = subprocess.check_output(["sdl2-config", "--cflags", "--libs"], text=True)
     exe = BUILD / "preview"
@@ -57,6 +77,8 @@ def main():
                     "-I", ROOT / "compiler/include", HERE / "preview.c",
                     "-o", exe, *shlex.split(flags)], check=True)
     mode = ["--check"] if args.check else ["--fast"] if args.fast else []
+    if args.mute:
+        mode.append("--mute")
     result = subprocess.run([exe, *mode], input=data, cwd=BUILD)
     if result.returncode:
         raise SystemExit(result.returncode)

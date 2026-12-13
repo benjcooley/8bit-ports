@@ -1,14 +1,16 @@
-/* A desktop display and input adapter for the existing portable core.
- * run.py feeds only the two tile, four sprite and three color chips. */
+/* Desktop display, audio and input adapter for the portable core. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <SDL.h>
+static void audio_command(uint8_t command, uint8_t value);
+#define EB_HW_AUDIO_COMMAND audio_command
 #include "../dkong_arcade.c"
 
 enum { WIDTH = 224, HEIGHT = 256, LEFT = 16, HZ = 60 };
+#include "audio.h"
 enum { PLAY = 12, DEATH = 13, TURN_END = 14, BOARD_CLEAR = 22 };
-static const char title[] = "Donkey Kong | F skip opening | R restart | Esc exit";
+static const char title[] = "Donkey Kong | F skip opening | M mute | R restart | Esc exit";
 static uint8_t glyphs[2][2048], objects[2][2][2048], colors[3][256];
 static uint32_t palette[256], screen[HEIGHT][WIDTH];
 
@@ -74,11 +76,19 @@ static void tick(uint8_t controls, uint8_t switches)
     dk_frame(controls, 0, switches, 0x80);
     while (dk_run_task()) {}
     dk_idle();
+    /* $011C clears the music latch without emitting a new song. */
+    if (mixer.song && !dk_game.music) {
+        mixer.song = 0;
+        mixer.reward_left = 0;
+        sweep.count = 0;
+        music_reset();
+    }
 }
 
 /* Use a real coin pulse and hold Start until the core accepts it. */
 static int start(void)
 {
+    audio_reset();
     dk_reset();
     tick(0, 0);
     tick(0, DK_COIN);
@@ -90,6 +100,9 @@ static int start(void)
 static int fast_forward(void)
 {
     for (int i = 0; i < 1400 && dk_game.phase < PLAY; ++i) tick(0, 0);
+    /* Drop skipped sounds. Start with the board's current music latch. */
+    audio_reset();
+    audio_command(DK_AUDIO_MUSIC, dk_game.music);
     return dk_game.phase == PLAY && dk_stage.player.active;
 }
 
@@ -283,7 +296,9 @@ static int check_lives(void)
            capture("restart.bmp") && player_visible();
 }
 
-static int check(void)
+#include "check_audio.h"
+
+static int check(int sound)
 {
     if (!check_jump()) {
         fputs("Opening and jump replay failed\n", stderr);
@@ -299,10 +314,42 @@ static int check(void)
                 dk_game.phase, dk_game.active.lives);
         return 0;
     }
+    return !sound || check_audio();
+}
+
+static SDL_AudioDeviceID open_audio(void)
+{
+    SDL_AudioSpec format = {0};
+    format.freq = AUDIO_RATE;
+    format.format = AUDIO_S16SYS;
+    format.channels = 1;
+    format.samples = 512;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) return 0;
+    return SDL_OpenAudioDevice(NULL, 0, &format, NULL, 0);
+}
+
+static void flush_audio(SDL_AudioDeviceID device)
+{
+    if (!device) return;
+    SDL_PauseAudioDevice(device, 1);
+    SDL_ClearQueuedAudio(device);
+}
+
+static int play_audio(SDL_AudioDeviceID device, int mute)
+{
+    int16_t pcm[AUDIO_FRAME];
+    audio_render(pcm);
+    if (mute) return 1;
+    /* Prime two frames, then bound latency if the output clock drifts. */
+    uint32_t queued = SDL_GetQueuedAudioSize(device);
+    if (queued >= 4 * sizeof pcm) return 1;
+    if (SDL_QueueAudio(device, pcm, sizeof pcm) < 0) return 0;
+    if (queued && SDL_GetAudioDeviceStatus(device) == SDL_AUDIO_PAUSED)
+        SDL_PauseAudioDevice(device, 0);
     return 1;
 }
 
-static int preview(int fast)
+static int preview(int fast, int sound)
 {
     if (fast && !fast_forward()) return 0;
     if (SDL_Init(SDL_INIT_VIDEO) < 0) return 0;
@@ -312,6 +359,14 @@ static int preview(int fast)
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
         SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT) : NULL;
     int ok = texture && SDL_RenderSetLogicalSize(renderer, WIDTH, HEIGHT) == 0;
+    SDL_AudioDeviceID device = sound ? open_audio() : 0;
+    if (sound && !device)
+        fprintf(stderr, "Audio unavailable, continuing silently: %s\n", SDL_GetError());
+    if (device) {
+        printf("Audio output: %s, %d Hz mono\n", SDL_GetCurrentAudioDriver(), AUDIO_RATE);
+        fflush(stdout);
+    }
+    int muted = 0;
     int running = ok;
     Uint64 next = SDL_GetPerformanceCounter(), period = SDL_GetPerformanceFrequency() / HZ;
     while (running) {
@@ -321,11 +376,20 @@ static int preview(int fast)
             if (event.type != SDL_KEYDOWN || event.key.repeat) continue;
             SDL_Keycode key = event.key.keysym.sym;
             if (key == SDLK_ESCAPE) running = 0;
-            if (key == SDLK_r) {
-                if (!restart(fast)) ok = running = 0;
-                SDL_SetWindowTitle(window, title);
+            if (key == SDLK_m && device) {
+                muted = !muted;
+                flush_audio(device);
+                SDL_SetWindowTitle(window, muted ? "Donkey Kong | M unmute" : title);
             }
-            if (key == SDLK_f && dk_game.phase < PLAY && !fast_forward()) ok = running = 0;
+            if (key == SDLK_r) {
+                flush_audio(device);
+                if (!restart(fast)) ok = running = 0;
+                SDL_SetWindowTitle(window, muted ? "Donkey Kong | M unmute" : title);
+            }
+            if (key == SDLK_f && dk_game.phase < PLAY) {
+                flush_audio(device);
+                if (!fast_forward()) ok = running = 0;
+            }
         }
         if (!running) break;
         Uint64 now = SDL_GetPerformanceCounter();
@@ -340,7 +404,12 @@ static int preview(int fast)
         if (keys[SDL_SCANCODE_SPACE]) controls |= DK_JUMP;
         int was_running = !stopped();
         play_step(controls);
+        if (device && was_running && !play_audio(device, muted)) {
+            ok = 0;
+            break;
+        }
         if (was_running && stopped()) {
+            flush_audio(device);
             SDL_SetWindowTitle(window, dk_game.phase == BOARD_CLEAR
                 ? "Donkey Kong | Board clear | R restart | Esc exit"
                 : "Donkey Kong | Last life lost | R restart | Esc exit");
@@ -353,6 +422,7 @@ static int preview(int fast)
         }
         SDL_RenderPresent(renderer);
     }
+    if (device) SDL_CloseAudioDevice(device);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
@@ -362,12 +432,24 @@ static int preview(int fast)
 
 int main(int argc, char **argv)
 {
-    if (!load_graphics() || !start()) {
-        fputs("Missing graphics or start sequence failed\n", stderr);
+    int fast = 0, test = 0, sound = 1;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--check")) test = 1;
+        else if (!strcmp(argv[i], "--fast")) fast = 1;
+        else if (!strcmp(argv[i], "--mute")) sound = 0;
+        else return 1;
+    }
+    if (!load_graphics()) {
+        fputs("Missing graphics\n", stderr);
         return 1;
     }
-    int ok = argc > 1 && !strcmp(argv[1], "--check") ? check()
-             : preview(argc > 1 && !strcmp(argv[1], "--fast"));
+    if (sound && (!fread(music_data, sizeof music_data, 1, stdin) ||
+                  !fread(sample_data, sizeof sample_data, 1, stdin))) {
+        fputs("Missing sound data. Use --mute for graphics-only mode.\n", stderr);
+        return 1;
+    }
+    if (!start()) return 1;
+    int ok = test ? check(sound) : preview(fast, sound);
     if (!ok && *SDL_GetError()) fprintf(stderr, "Preview failed: %s\n", SDL_GetError());
     return ok ? 0 : 1;
 }

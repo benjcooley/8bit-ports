@@ -1,4 +1,4 @@
-# Desktop movement preview
+# Desktop preview
 
 From the cc8b checkout, run with Python 3, a C99 compiler and SDL2
 (`sdl2-config` on your path).
@@ -10,9 +10,10 @@ python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
 The default archive is `~/Downloads/dkong.zip`. Supply another path as a
-positional argument. The launcher verifies the nine graphics and color
-chips and pipes them to the display adapter. No files are extracted. All
-gameplay runs in [the existing C core](../dkong_arcade.c).
+positional argument. The launcher verifies nine graphics and color chips
+and two sound chips. It passes graphics, palettes, music tables and
+compressed samples to the adapter in memory. It removes executable
+regions from the sound data. All gameplay runs in the [C core](../dkong_arcade.c).
 
 The adapter inserts a coin and presses one-player Start. Use **F** or
 `--fast` to run the opening at full speed until the first spawn. The arrow
@@ -24,9 +25,25 @@ while lives remain. The preview holds the last frame after losing the
 final life (phase 14) or clearing the board (phase 22). **R** starts
 a fresh one-player game at any time and preserves the `--fast` setting.
 
-The preview is silent. It exposes the [current translation](../UNFINISHED.md)
-and adds no gameplay. Display timing uses 60 updates per second with one
-idle pass per update. Colors and sprite composition are approximate.
+## Audio
+
+Sound is on by default. **M** mutes or unmutes it during play. Use
+`--mute` to start without loading the sound chips or opening an audio device.
+If the device cannot open, the launcher reports the error and the preview
+continues silently. Skipping the opening or restarting clears queued sound.
+
+The [mixer](audio.h) binds `EB_HW_AUDIO_COMMAND` and queues 800 mono samples
+per tick at 48 kHz. The [two-voice sequencer](music.h) uses the supplied
+pitch, note and waveform tables. The [sample decoder](sampled.h) plays
+Kong's laugh. Repeated music writes keep the beat, and a held hammer
+pickup can repeat the reward phrase. Footsteps, jumps, stomps and the
+output filters approximate the board's analog circuitry. The
+[hardware reference](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/dkong_a.cpp)
+documents the wiring and filter components. Exact analog timbre and
+some note transition times remain unverified.
+
+Display timing uses 60 updates per second with one idle pass per update.
+Colors and sprite composition are approximate.
 
 ## Headless replay
 
@@ -49,3 +66,9 @@ root of the tools checkout. Ticks below count from the first spawn.
   both respawns and the last death, then checks the frozen frame and a
   fresh three-life restart. Board clear has the same stop behavior but
   this replay does not exercise a complete ascent.
+
+The [audio checks](check_audio.h) run without speakers. They cover 14 cues,
+music latch repetition, pickup duration, the opening and the death
+sequence. Four reference traces check the time and level of 24,324 DAC
+writes across the three sample selectors and a repeated laugh burst.
+`--check --mute` runs the graphics and gameplay checks alone.

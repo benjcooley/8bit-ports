@@ -1,6 +1,6 @@
 # Donkey Kong
 
-**The first girder board has an interactive, silent desktop preview.**
+**The first girder board has an interactive desktop preview with music and effects.**
 
 Run from the enclosing tools checkout with SDL2 and `~/Downloads/dkong.zip`.
 
@@ -8,7 +8,7 @@ Run from the enclosing tools checkout with SDL2 and `~/Downloads/dkong.zip`.
 python3 -B ports/arcade/dkong/preview/run.py --fast
 ```
 
-The [preview](preview/README.md) supplies input and decodes graphics.
+The [preview](preview/README.md) handles input, graphics and audio.
 [The portable core](dkong_arcade.c) handles cabinet startup, scores, the
 opening, movement, barrels, oil ignition, fireballs, hammers, smash and
 jump awards, collisions, death and single-player retries. The preview
@@ -32,15 +32,16 @@ order, including those issued while draining the foreground task queue.
 
 Holding a coin input, polling a counter, decrementing a timer and clearing
 state produce no commands. The counters run even without a binding. The
-tests check these requests and their order. Sound synthesis and audible
-timing remain unverified.
+tests check these requests and their order. The [desktop mixer](preview/README.md#audio)
+plays the supplied music and samples. The analog effects and some note
+timings are approximate.
 
 ## Next checkpoint
 
 Continue the last-life branch at `$130A`, complete the other player's turn
 and follow phase 22 through the award and next stage. Verify a full climb
 against the cabinet program. Later boards, ranking, full attract play,
-sound synthesis and a bootable X16 build remain unfinished.
+X16 sound and a bootable X16 build remain unfinished.
 
 ## Verification
 

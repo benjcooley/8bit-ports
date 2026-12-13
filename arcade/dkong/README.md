@@ -11,7 +11,7 @@ animation and returns a solo player to the height screen for another turn.
 
 ## Try the first board
 
-From the enclosing cc8b checkout, with SDL2 and your local graphics archive
+From the enclosing cc8b checkout, with SDL2 and your local arcade archive
 at `~/Downloads/dkong.zip`, run the [desktop preview](preview/README.md).
 
 ```sh
@@ -19,9 +19,10 @@ python3 -B ports/arcade/dkong/preview/run.py --fast
 ```
 
 Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
-quit. Omit `--fast` to see the opening. The preview is silent and stops at
-board clear or after the last life. The core runs as native C. Only the
-display adapter reads the supplied graphics and color data.
+quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio).
+Omit `--fast` to see and hear the opening. The preview stops at board clear or
+after the last life. The core runs as native C. The desktop adapter reads
+graphics, palettes, music tables and samples from the supplied archive.
 
 ## Hardware bindings
 
@@ -131,7 +132,7 @@ the cabinet's original sprite records.
 
 The first board ends at phase 22. The last life stops at phase 14, before
 the game-over decision. Player handoff, progression, name entry, service
-mode, full attract play, hardware DMA and audio synthesis remain open.
+mode, full attract play, hardware DMA and X16 audio output remain open.
 
 ## Reference and test boundaries
 
