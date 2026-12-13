@@ -1,7 +1,9 @@
-"""Compare the standalone sound sequencer with the verified sound CPU bank."""
+"""Compare isolated cues and the live opening sequence with the verified sound CPU bank."""
 import argparse
 from pathlib import Path
 import runpy
+import shlex
+import shutil
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -20,9 +22,17 @@ def main():
         bank = archive.read(next(i for i in archive.infolist() if i.CRC == 0xd016686b))
     with tempfile.TemporaryDirectory() as temp:
         runner = Path(temp) / "sound"
-        subprocess.run([args.cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
-                        HERE / "test_sound.c", "-o", runner], check=True)
-        subprocess.run([runner], input=bank + data[14251:], check=True)
+        host = [args.cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-I", HERE.parents[3] / "compiler/include"]
+        subprocess.run([*host, HERE / "test_sound.c", "-o", runner], check=True)
+        subprocess.run([runner], input=bank + data[14251:] + data[:539], check=True)
+        if not shutil.which("sdl2-config"):
+            print("SDL2 development files unavailable. Skipping preview audio queue check.")
+            return
+        flags = subprocess.check_output(["sdl2-config", "--cflags", "--libs"], text=True)
+        subprocess.run([*host, HERE / "test_audio_queue.c", "-o", runner,
+                        *shlex.split(flags)], check=True)
+        subprocess.run([runner], input=data, check=True)
 
 
 if __name__ == "__main__":

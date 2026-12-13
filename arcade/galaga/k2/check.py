@@ -81,7 +81,11 @@ def compare(data, build, emu, pgz, name, keys, count, save):
 
 
 def verify(data, build, emu, pgz):
-    compare(data, build, emu, pgz, "cold", "", 330, {1, 194, 330})
+    # Run a full attract cycle, then buy a game during the next card demo.
+    compare(data, build, emu, pgz, "cold",
+            "6100 5 down\n6101 5 up\n6104 1 down\n6105 1 up\n", 6650,
+            {1, 194, 330, 420, 610, 751, 919, 1150, 1300, 1620, 3124, 3999,
+             5290, 5800, 6100, 6101, 6105, 6650})
     compare(data, build, emu, pgz, "play", (HERE / "play.keys").read_text(), 1800,
             {2, 4, 353, 462, 497, 501, 516, 586, 760, 906, 1345, 1602})
     compare(data, build, emu, pgz, "restart",
@@ -95,4 +99,4 @@ def verify(data, build, emu, pgz):
             3100, {1361, 1391, 1430, 1467, 1483, 1499, 1515, 1631, 1819, 2337, 2541, 3100})
     keys, count = replay(data, build)
     compare(data, build, emu, pgz, "clear", keys, count,
-            {1800, 2500, 2598, 2785, 3330, 4000, 5375, 5474, 5750, count})
+            {1800, 2500, 2598, 2785, 3330, 4000, 5375, 5474, 5750, 7616, 7808, count})

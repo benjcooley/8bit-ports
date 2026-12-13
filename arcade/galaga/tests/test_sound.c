@@ -61,6 +61,44 @@ static void compare(unsigned cue, unsigned tick)
     }
 }
 
+/* Deliver the actual game requests to both implementations. Main
+ * $03df..03fd holds the reset line while it clears the playfield. The
+ * portable core completes both writes in one call, so sample the high
+ * pulse once before releasing it and starting the first chord. */
+static unsigned starts, badges;
+static void game_request(uint8_t cue, uint8_t value)
+{
+    chip.memory[cue == 24 ? 0x9a79 : 0x9aa0 + cue] = value;
+    if (cue == 23 && value) sound_nmi();
+    if (cue == 11 && value) ++starts;
+    if (cue == 21 && value) ++badges;
+    sound_request(cue, value);
+}
+#undef EB_HW_AUDIO_COMMAND
+#define EB_HW_AUDIO_COMMAND(cue, value) game_request(cue, value)
+#include "../galaga_arcade.c"
+
+/* Start during and after the credit jingle, covering every phase of the
+ * 32-frame game clock. The badge must leave all three music parts intact. */
+static void opening(const uint8_t *messages, unsigned delay)
+{
+    sound_reset();
+    memset(chip.memory + 0x6800, 0, 32);
+    memset(chip.memory + 0x9a00, 0, 256);
+    galaga_reset();
+    starts = badges = 0;
+    for (unsigned frame = 0; frame < delay + 420; ++frame) {
+        galaga_frame(messages, frame < delay, 0);
+        for (unsigned half = 0; half < 2; ++half) {
+            sound_nmi();
+            sound_tick();
+            compare(GALAGA_SOUND_START, 2 * frame + half);
+        }
+    }
+    assert(starts == 1 && badges == 1);
+    assert(!audio_volume[0] && !audio_volume[1] && !audio_volume[2]);
+}
+
 int main(void)
 {
     static const uint8_t requests[] = {1, 2, 3, 4, 7, 24, 10, 11, 13, 14, 15, 17, 19, 20, 21, 22, 0};
@@ -88,6 +126,11 @@ int main(void)
             compare(cue, tick);
         }
     }
-    printf("%u sound voice comparisons passed\n", comparisons);
+    printf("%u isolated sound voice comparisons passed\n", comparisons);
+    uint8_t messages[GALAGA_MESSAGE_BYTES];
+    assert(fread(messages, sizeof messages, 1, stdin) == 1);
+    comparisons = 0;
+    for (unsigned delay = 1; delay <= 64; ++delay) opening(messages, delay);
+    printf("%u opening voice comparisons passed for 64 coin-to-start delays\n", comparisons);
     return 0;
 }

@@ -6,7 +6,6 @@
 #include "../sound.h"
 #include "../galaga_arcade.c"
 #include "../starfield.h"
-#include "finish.h"
 
 enum { WIDTH = 224, HEIGHT = 288, COLUMNS = WIDTH / 8, ROWS = HEIGHT / 8 };
 static uint8_t messages[GALAGA_MESSAGE_BYTES];
@@ -184,10 +183,27 @@ static void play_audio(void)
     if (!audio_device) return;
     render_audio(samples);
     render_audio(samples + 396);
-    if (SDL_GetQueuedAudioSize(audio_device) < sizeof samples * 4u)
-        SDL_QueueAudio(audio_device, samples, sizeof samples);
+    /* The OS drains device buffers independently of the video clock.
+     * Wait for space to keep every 16.5 ms block of the music intact.
+     * Bound the wait so a stalled device cannot freeze gameplay. */
+    Uint32 began = SDL_GetTicks();
+    while (SDL_GetQueuedAudioSize(audio_device) >= sizeof samples * 4u) {
+        if (SDL_GetTicks() - began >= 100u) {
+            fprintf(stderr, "Audio device stopped consuming samples\n");
+            SDL_CloseAudioDevice(audio_device);
+            audio_device = 0;
+            return;
+        }
+        SDL_Delay(1);
+    }
+    if (SDL_QueueAudio(audio_device, samples, sizeof samples) < 0) {
+        fprintf(stderr, "Audio queue failed: %s\n", SDL_GetError());
+        SDL_CloseAudioDevice(audio_device);
+        audio_device = 0;
+        return;
+    }
     if (SDL_GetAudioDeviceStatus(audio_device) == SDL_AUDIO_PAUSED &&
-        SDL_GetQueuedAudioSize(audio_device) >= sizeof samples * 2u)
+        SDL_GetQueuedAudioSize(audio_device) >= sizeof samples * 3u)
         SDL_PauseAudioDevice(audio_device, 0);
 }
 
@@ -199,7 +215,10 @@ static void reset(void)
     memset(oscillator, 0, sizeof oscillator);
     noise = 0x4000;
     dc = 0;
-    if (audio_device) SDL_ClearQueuedAudio(audio_device);
+    if (audio_device) {
+        SDL_PauseAudioDevice(audio_device, 1);
+        SDL_ClearQueuedAudio(audio_device);
+    }
     galaga_reset();
 }
 
@@ -254,7 +273,6 @@ static void tick(uint8_t held)
         }
     }
     galaga_frame(messages, (uint8_t)((credits / 10) * 16 + credits % 10), held);
-    preview_finish();
     play_audio();
 }
 
@@ -298,8 +316,8 @@ static int play(void)
 {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) return 0;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
-    const char *title = "Galaga preview   |   5 coin   1 / 2 start   R reset   Esc exit";
-    const char *cleared = "Galaga preview   |   Next stage   R reset   Esc exit";
+    const char *title = "Galaga   |   5 coin   1 / 2 start   R reset   Esc exit";
+    const char *cleared = "Galaga   |   Next stage   R reset   Esc exit";
     int showing_clear = 0;
     SDL_Window *window = SDL_CreateWindow(title,
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WIDTH * 3, HEIGHT * 3,

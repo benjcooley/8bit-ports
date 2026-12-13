@@ -21,12 +21,16 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
     ];
     let address = |name: &str| if name == "video" { video } else { addr(name) };
     let length = 2 + regions.iter().map(|r| r.1).sum::<usize>();
-    assert_eq!(data.len(), (3602 + 4) * length);
+    let counts = [1801, 1801, 4, 5570];
+    assert_eq!(data.len(), counts.iter().sum::<usize>() * length);
     for (name, bytes) in regions {
         let start = address(name);
         cpu.memory()[start..start + bytes].fill(0);
     }
-    for (pass, run) in data.chunks(1801 * length).enumerate() {
+    let mut rest = data;
+    for (pass, &count) in counts.iter().enumerate() {
+        let (run, next) = rest.split_at(count * length);
+        rest = next;
         let mut cycles = 0u64;
         let mut instructions = 0;
         let mut peak = 0;
@@ -74,6 +78,10 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
         }
         if pass == 2 {
             println!("Shot contact and reuse match on all three frames");
+            continue;
+        }
+        if pass == 3 {
+            println!("Full attract cycle matches on all 5,569 frames");
             continue;
         }
         println!("{}P start, 1800 frames match. Active mean {:.1} instructions, {:.1} clocks, peak {} on frame {}",

@@ -817,17 +817,48 @@ typedef struct {
 
 CC8B_BSS galaga_wave_t galaga_wave;
 
-/* $25a2..26a7. At difficulty zero the first two stages, stages 6 and 14,
- * and every challenge use fixed pairs. Later mixed groups require the
- * secondary insertion loop at $2612 and its two refresh-register reads.
- * Leave those stages explicitly stopped until that input is available. */
+/* $2c00 expands the packed difficulty row at $2cef. Its final byte
+ * supplies the two motion-processor flags $99c8/$99c9. Challenge rows
+ * clear both flags. Stage 14 uses fast dives but the original entry. */
+static inline uint8_t galaga_fast_entry(void)
+{
+    uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    return stage >= 8u && stage != 14u && (stage & 3u) != 3u;
+}
+
+static inline uint8_t galaga_fast_dive(void)
+{
+    uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    return stage >= 12u && (stage & 3u) != 3u;
+}
+
+/* $25a2..26a7. Each group contains two columns of four regular enemies.
+ * A mixed group adds one or two flybys in each column. Slot numbers for
+ * these extra enemies are reused only after the group has flown past. */
 void galaga_first_wave(void)
 {
-    /* $26f4, $2706, then the eight challenge plans at $27de. Each row
-     * gives the path selectors for five pairs of four-ship flights. */
-    static const uint8_t paths[100] = {
+    /* $26a8. Difficulty zero, indexed by stage. Stages 20..22 repeat
+     * between challenges. The challenge plan cycles separately. */
+    static const uint8_t plans[23] = {
+        0, 0,1,0, 2,3,0,0, 4,6,5,0, 4,6,0,0, 7,9,8,0, 10,12,11
+    };
+    /* $26f4. Offsets of five pairs of approach selectors. The low
+     * nibble of each insertion byte gives the extra enemy count, the
+     * upper bits select their appearance in reverse insertion order. */
+    static const uint8_t routes[13] = {0,10,0,20,30,0,20,30,0,20,30,0,20};
+    static const uint8_t insertions[65] = {
+        0,0,0,0,0,           0,0,0,0,0,
+        0x82,0,0,2,2,        0x82,0,0,2,2,        0x82,0,0,2,2,
+        0x82,0x42,0xf2,2,2,  0xa4,0x52,0xf2,2,2,  0x82,0x52,0xf2,2,2,
+        0xa4,0x42,0xf4,4,4,  0xa4,0x52,0xf4,4,4,
+        0xa4,0x54,0xf4,4,4,  0xa4,0x54,0xf4,4,4,  0xa4,0x54,0xf4,4,4
+    };
+    /* Four ordinary approach patterns, then eight challenges at $27de. */
+    static const uint8_t paths[120] = {
         0x00,0xc0, 0x01,0x01, 0x41,0x41, 0x40,0x40, 0x00,0x00,
         0x42,0x82, 0x03,0x85, 0x43,0xc5, 0x42,0xc4, 0x02,0x84,
+        0x02,0xc2, 0x03,0x85, 0x43,0xc5, 0x42,0xc4, 0x02,0x84,
+        0x00,0xc0, 0x01,0xc1, 0x41,0x81, 0x40,0x80, 0x40,0x80,
         0x06,0xc6, 0x07,0x07, 0x47,0x47, 0x46,0x46, 0x06,0x06,
         0x08,0xc8, 0x09,0xc9, 0x09,0xc9, 0x48,0x48, 0x08,0x08,
         0x0a,0x4a, 0x0b,0xcb, 0x0b,0xcb, 0x0a,0x4a, 0x16,0x56,
@@ -837,37 +868,63 @@ void galaga_first_wave(void)
         0x12,0x12, 0x13,0x13, 0x53,0x53, 0x52,0x52, 0x12,0x12,
         0x14,0xd4, 0x15,0x15, 0x55,0x55, 0x14,0xd4, 0x14,0xd4
     };
-    /* $286e. Interleave the two halves of each group at build time. */
+    /* $286e. Four left-side slots then four right-side slots per group. */
     static const uint8_t slots[40] = {
-        0x58,0x28,0x5a,0x2a,0x5c,0x2c,0x5e,0x2e,
-        0x30,0x50,0x34,0x52,0x36,0x54,0x32,0x56,
-        0x42,0x4a,0x46,0x4e,0x40,0x48,0x44,0x4c,
-        0x1a,0x22,0x1e,0x26,0x20,0x18,0x24,0x1c,
-        0x08,0x10,0x0c,0x14,0x12,0x0a,0x16,0x0e
+        0x58,0x5a,0x5c,0x5e, 0x28,0x2a,0x2c,0x2e,
+        0x30,0x34,0x36,0x32, 0x50,0x52,0x54,0x56,
+        0x42,0x46,0x40,0x44, 0x4a,0x4e,0x48,0x4c,
+        0x1a,0x1e,0x20,0x24, 0x22,0x26,0x18,0x1c,
+        0x08,0x0c,0x12,0x16, 0x10,0x14,0x0a,0x0e
     };
     uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
-    uint8_t path, i, out = 0u;
-    galaga_wave.bomb_mask = 0u;
-    galaga_wave.interval = 20u;
+    uint8_t seed = stage ^ galaga_clock.frame;
+    uint8_t plan, path, group, out = 0u;
     if ((stage & 3u) == 3u) {
-        path = 20u + ((stage >> 2) & 7u) * 10u;
+        plan = 0u;
+        path = 40u + ((stage >> 2) & 7u) * 10u;
         galaga_wave.interval = 0xffu;
-    } else if (stage == 2u) {
-        path = 10u;
-        galaga_wave.bomb_mask = 1u;
-    } else if (stage == 1u || stage == 6u || stage == 14u) {
-        path = 0u;
     } else {
-        galaga_wave.stream[0] = 0x7fu;
-        return;
+        if (stage > 22u) stage = 20u + (stage & 3u);
+        plan = plans[stage];
+        path = routes[plan];
+        galaga_wave.interval = 20u;
     }
-
-    for (i = 0u; i < 40u; ++i) {
-        if ((i & 7u) == 0u) galaga_wave.stream[out++] = 0x7eu;
-        galaga_wave.stream[out++] = paths[path];
-        galaga_wave.stream[out++] = slots[i];
-        path ^= 1u;
-        if ((i & 7u) == 7u) path += 2u;
+    galaga_wave.bomb_mask = plan >= 10u ? 3u : plan != 0u;
+    for (group = 0u; group < 5u; ++group) {
+        uint8_t mix = insertions[plan * 5u + group];
+        uint8_t extra = mix & 15u;
+        uint8_t pairs = 4u + (extra >> 1);
+        uint8_t i, cell, start;
+        galaga_wave.stream[out++] = 0x7eu;
+        start = out + 1u;
+        for (i = 0u; i < pairs; ++i) {
+            galaga_wave.stream[out++] = paths[path];
+            galaga_wave.stream[out++] = 0xffu;
+            galaga_wave.stream[out++] = paths[path + 1u];
+            galaga_wave.stream[out++] = 0xffu;
+        }
+        path += 2u;
+        /* $2612. The arcade draw at $1000 samples CPU refresh timing.
+         * Use a reproducible byte generator seeded by the stage and
+         * frame instead. Retry occupied cells just as the board does. */
+        while (extra) {
+            seed = seed * 5u + 1u;
+            i = seed >> 3;
+            while (i >= pairs) i -= pairs;
+            cell = start + (i << 2) + ((extra & 1u) << 1);
+            if (galaga_wave.stream[cell] != 0xffu) continue;
+            galaga_wave.stream[cell] = 0x38u | (extra << 1) | ((mix & 0x80u) >> 1);
+            --extra;
+            mix <<= 1;
+        }
+        /* $2636. Fill each column's four holes in original slot order.
+         * The largest wave uses 125 bytes plus the optional captive
+         * pair and the terminator, exactly the 128-byte stream. */
+        i = group << 3;
+        for (cell = start; cell < out; cell += 4u)
+            if (galaga_wave.stream[cell] == 0xffu) galaga_wave.stream[cell] = slots[i++];
+        for (cell = start + 2u; cell < out; cell += 4u)
+            if (galaga_wave.stream[cell] == 0xffu) galaga_wave.stream[cell] = slots[i++];
     }
 
     /* $2681. A captured fighter can follow the last left-side path
@@ -1096,7 +1153,6 @@ CC8B_HOT galaga_swarm_t galaga_swarm;
  * the fighter after mirroring it into this flight's coordinates. */
 static uint8_t galaga_dive_aim(galaga_flight_t *f, uint8_t flipped)
 {
-    static const uint8_t duration[8] = {63u,59u,54u,50u,40u,38u,36u,34u};
     uint8_t x = galaga_prompt.position[GALAGA_FIGHTER];
     uint8_t distance;
     if (x < 30u) x = 30u;
@@ -1109,201 +1165,333 @@ static uint8_t galaga_dive_aim(galaga_flight_t *f, uint8_t flipped)
     distance += 24u;
     if (distance & 0x80u) distance = 0u;
     if (distance >= 48u) distance = 47u;
-    return duration[distance / 6u];
+    return distance / 6u;
 }
 
-/* Sub $053a and $0bd1. The first two difficulty-zero rows at main
- * $2cef use six as the threshold. The last five attackers keep diving
- * until the fighter is lost, then return at the next decision point. */
+/* Main $2c00, difficulty zero. Each stage selects four packed
+ * settings. The first pair indexes the bomb and boss tables and
+ * the second selects butterfly and bee timers. The third byte gives
+ * the early/late simultaneous dive limits. Only the low nibble of
+ * the fourth byte is needed for continuous attacks. */
+static const uint8_t galaga_attack_rows[104] = {
+    0x00,0x00,0x12, 6,  0x00,0x11,0x22, 6,  0x00,0x00,0x00, 0,
+    0x11,0x12,0x23, 7,  0x11,0x12,0x23, 7,  0x00,0x11,0x23, 7,
+    0x00,0x00,0x00, 0,  0x21,0x23,0x33, 8,  0x21,0x24,0x33, 8,
+    0x21,0x25,0x34, 8,  0x00,0x00,0x00, 0,  0x22,0x25,0x34, 8,
+    0x32,0x36,0x44, 8,  0x11,0x11,0x23, 7,  0x00,0x00,0x00, 0,
+    0x32,0x36,0x45, 8,  0x32,0x46,0x45, 9,  0x32,0x67,0x45, 9,
+    0x00,0x00,0x00, 0,  0x42,0x67,0x46,10,  0x42,0x78,0x56,10,
+    0x52,0x78,0x56,10,  0x00,0x00,0x00, 0,  0x52,0x88,0x56,12,
+    0x62,0x99,0x57,12,  0x62,0x99,0x57,12
+};
+static CC8B_BSS uint8_t galaga_attack_row;
+
+static uint8_t galaga_attack_band(void)
+{
+    uint8_t alive = galaga_swarm.alive;
+    if (alive >= 40u) return 4u;
+    if (alive >= 30u) return 3u;
+    if (alive >= 20u) return 2u;
+    return alive >= 10u;
+}
+
+/* $0909. A full formation indexes the next row's first byte. */
+static uint8_t galaga_dive_bombs(void)
+{
+    static const uint8_t masks[29] = {
+        3,3,1,1,  3,3,3,1,  7,3,3,1,  7,3,3,3,
+        7,7,3,3,  15,7,3,3,  15,7,7,3,  15
+    };
+    return masks[(galaga_attack_rows[galaga_attack_row] >> 4) * 4u + galaga_attack_band()];
+}
+
+/* Sub $053a and $0bd1. The last attackers keep diving until the
+ * fighter is lost, then return at the next decision point. */
 enum { GALAGA_SOUND_DIVE = 19 };
 static uint8_t galaga_repeat_dive(void)
 {
-    return galaga_swarm.alive < 6u && galaga_start.player_one_tail[GALAGA_ENTRY_OPEN]
+    return galaga_swarm.alive < galaga_attack_rows[galaga_attack_row + 3u]
+        && galaga_start.player_one_tail[GALAGA_ENTRY_OPEN]
         && !galaga_pilot.loss;
 }
 
-/* Sub $034f, $03a9, $0411. The bee rolls back onto the grid after
- * reaching a fixed height. Butterflies and bosses reappear above
- * their own column. The escorts follow their leader's path. */
+/* Sub $034f..0443. Each attack has an initial descent, an optional
+ * repeat and a return. Keep one-byte offsets into the movement plan.
+ * Two-byte destinations have a padding byte so that every original
+ * handoff still has the same path value in the shared flight record. */
+enum {
+    DIVE_JUMP = 128, DIVE_RETURN, DIVE_FAST, DIVE_HOME, DIVE_AIM,
+    DIVE_DESCEND, DIVE_ARM, DIVE_TOP, DIVE_COLUMN, DIVE_ROW
+};
+
 static uint8_t galaga_dive_segment(galaga_flight_t *f, uint8_t flipped)
 {
-    static const uint8_t legs[78] = {
-        /* Alternating speed, turn and ticks. */
-        0x12,24,30, 0x12,0,52, 0x12,0xfb,38, 0x12,0,2,
-        0x12,0xfa,60, 0x12,0xf8,16, 0x12,0,64,
-        0x12,24,29, 0x12,0,40, 0x12,0xfa,2,
-        0x12,4,48, 0x12,0xfc,48, 0x12,0,24,
-        0x12,24,20, 0x12,3,42, 0x12,16,64, 0x12,1,32, 0x12,0xfe,113,
-        /* Bee exit, then the three possible repeated approaches. */
-        0x12,0xf8,16, 0x12,0xfa,92, 0x12,0,35,
-        0x12,1,40, 0x12,10,24, 0x12,1,40, 0x12,10,21, 0x12,2,32
+    static const uint8_t legs[245] = {
+        /* Bee */
+        0x12,24,30,  0x12,0,52,  0x12,0xfb,38,  0x12,0,2,
+        DIVE_DESCEND,46,  0x12,0xfa,60,  DIVE_RETURN,79,0,
+        0x12,0xf8,16,  0x12,0xfa,92,  0x12,0,35,  DIVE_TOP,
+        DIVE_COLUMN,  DIVE_FAST,45,0,  DIVE_ARM,171,  0x12,1,40,
+        0x12,10,24,  DIVE_JUMP,3,0,  DIVE_ARM,176,  0x23,8,30,
+        0x23,0,25,  0x23,0xf8,22,  0x23,0,2,  DIVE_DESCEND,48,
+        0x23,0xf7,38,  DIVE_RETURN,79,0,  0x23,0xf0,10,  0x23,0xf5,49,
+        0x23,0,16,  DIVE_JUMP,29,0,  0x12,0xf8,16,  0x12,0,64,
+        DIVE_HOME,  0x12,0,255,  0xff,
+        /* Butterfly */
+        0x12,24,29,  0x12,0,40,  0x12,0xfa,2,  DIVE_AIM,63,59,54,50,40,38,36,34,
+        0x12,4,48,  0x12,0xfc,48,  0x12,0,24,  DIVE_TOP,
+        DIVE_COLUMN,  DIVE_RETURN,189,0,  DIVE_FAST,136,0,
+        DIVE_ARM,176,  0x12,1,40,  0x12,10,21,  DIVE_JUMP,93,0,
+        DIVE_ARM,192,  0x23,8,16,  0x23,0,35,  0x23,0xf8,15,
+        0x23,0,72,  DIVE_TOP,  DIVE_COLUMN,  DIVE_RETURN,189,0,
+        DIVE_ARM,176,  0x23,8,32,  0x23,0,8,  0x23,0xf8,2,
+        DIVE_AIM,52,49,45,41,34,38,31,24,  0x23,8,24,  0x23,0xf8,24,
+        0x23,0,16,  DIVE_TOP,  DIVE_COLUMN,  DIVE_JUMP,125,0,
+        DIVE_HOME,  0x12,0,255,  0xff,
+        /* Boss and escorts */
+        0x12,24,20,  0x12,3,42,  0x12,16,64,  0x12,1,32,
+        0x12,0xfe,113,  DIVE_COLUMN,  DIVE_ROW,  DIVE_RETURN,189,0,
+        DIVE_FAST,225,0,  DIVE_ARM,171,  0x12,2,32,  DIVE_JUMP,197,0,
+        DIVE_ARM,176,  0x23,4,26,  0x23,3,29,  0x23,26,37,
+        0x23,3,16,  0x23,0xfd,72,  DIVE_JUMP,209,0,
     };
-    uint16_t path = f->path;
-    uint8_t index, turn;
-    /* $0b46. A repeated approach skips the initial peel-off turn. */
-    if (path == 0x379u) path = 0x352u;
-    else if (path == 0x3d4u) path = 0x3acu;
-    else if (path == 0x42du) path = 0x414u;
-    if (path <= 0x358u) index = path - 0x34fu;
-    else if (path == 0x35bu) {
-        /* $0b4e. Keep moving on the last heading until the row test
-         * at $0c2d lets the next leg start. Zero ticks wraps to 255. */
-        f->target_y = 46u;
-        f->target_x = 0u;
-        f->flags |= 0x20u;
-        f->path = 0x35du;
-        return 1u;
-    } else if (path == 0x35du) index = 12u;
-    else if (path == 0x360u) {
-        if (galaga_repeat_dive()) {
-            path = 0x363u;
-            index = 54u;
-        } else {
-            path = 0x39eu;
-            index = 15u;
-        }
-    } else if (path == 0x366u || path == 0x369u) index = 57u + (path - 0x366u);
-    else if (path == 0x373u || path == 0x376u) index = 63u + (path - 0x373u);
-    else if (path == 0x3ceu || path == 0x3d1u) index = 69u + (path - 0x3ceu);
-    else if (path == 0x42au) index = 75u;
-    else if (path == 0x3a1u) index = 18u;
-    else if (path == 0x36eu ||
-             ((path == 0x3c6u || path == 0x422u) && galaga_repeat_dive())) {
-        /* $094e. Both stages select the slow turn. Wait one tick. */
-        f->path = path == 0x36eu ? 0x371u : path + 6u;
-        f->ticks = 1u;
-        return 2u;
-    } else if (path == 0x371u || path == 0x3ccu || path == 0x428u) {
-        /* $0ba8. Reset the angle and arm the next two drops. */
-        uint8_t heading = path == 0x3ccu ? 0xb0u : 0xabu;
-        if (f->flags & 0x80u) heading = 128u - heading;
-        f->angle = (uint16_t)heading << 2;
-        f->bomb_ticks = 30u;
-        f->bomb_mask = 3u;
-        f->path = path + 2u;
-        f->ticks = 1u;
-        return 2u;
-    } else if (path == 0x3a4u || path == 0x3c6u || path == 0x422u) {
-        galaga_return_to_grid(f, flipped);
-        f->path = path == 0x3a4u ? 0x3a8u : 0x410u;
-        f->ticks = 255u;
-        f->turn = 0u;
-        return 1u;
-    } else if (path >= 0x3a9u && path <= 0x3afu) index = 21u + (path - 0x3a9u);
-    else if (path == 0x3b2u) {
-        f->ticks = galaga_dive_aim(f, flipped);
-        f->path = 0x3bbu;
-        return 1u;
-    } else if (path >= 0x3bbu && path <= 0x3c1u) index = 30u + (path - 0x3bbu);
-    else if (path >= 0x411u && path <= 0x41du) index = 39u + (path - 0x411u);
-    else {
-        /* $0b87, $0b5f, $0968. Reposition one axis per tick. Keep
-         * the fractional bytes, and hold the visible sprite still. */
-        if (path == 0x3c4u || path == 0x36cu) f->y = (f->y & 255u) | 0x9c00u;
-        else if (path == 0x3c5u || path == 0x420u || path == 0x36du) {
-            uint8_t column = galaga_anchors[f->slot + 1u];
-            uint8_t x = galaga_grid.position[column];
+    uint8_t leg, action, turn, x, y;
+    if (f->path < 0x34fu || f->path >= 0x444u) return 0u;
+    leg = f->path - 0x34fu;
+    /* Branches take effect on this tick. Changing the repeat speed,
+     * rearming or repositioning instead waits until the next tick. */
+    for (;;) {
+        action = legs[leg];
+        switch (action) {
+        case DIVE_JUMP:
+            leg = legs[leg + 1u];
+            continue;
+        case DIVE_RETURN:
+            leg = galaga_repeat_dive() ? leg + 3u : legs[leg + 1u];
+            continue;
+        case DIVE_HOME:
+            galaga_return_to_grid(f, flipped);
+            ++leg;
+            continue;
+        case DIVE_FAST:
+            leg = galaga_fast_dive() ? legs[leg + 1u] : leg + 3u;
+            break;
+        case DIVE_AIM:
+            /* $0a01. Extend the current butterfly turn by the duration
+             * selected for the fighter's horizontal position. */
+            f->ticks = legs[leg + 1u + galaga_dive_aim(f, flipped)];
+            f->path = 0x34fu + leg + 9u;
+            return 1u;
+        case DIVE_DESCEND:
+            /* $0b4e. Wait on this heading for the bee's trigger row.
+             * Zero ticks wraps to 255 until the test at $0c2d succeeds. */
+            f->target_y = legs[leg + 1u];
+            f->target_x = 0u;
+            f->flags |= 0x20u;
+            f->path = 0x34fu + leg + 2u;
+            return 1u;
+        case DIVE_ARM:
+            /* $0ba8. Reset the heading and arm the next two drops. */
+            turn = legs[leg + 1u];
+            if (f->flags & 0x80u) turn = 128u - turn;
+            f->angle = (uint16_t)turn << 2;
+            f->bomb_ticks = 30u;
+            f->bomb_mask = galaga_dive_bombs();
+            leg += 2u;
+            break;
+        case DIVE_TOP:
+            f->y = (f->y & 255u) | 0x9c00u;
+            ++leg;
+            break;
+        case DIVE_COLUMN:
+            /* $0b5f. Reappear above this enemy's column. Keep each
+             * fractional byte and hold the visible sprite still. */
+            x = galaga_grid.position[galaga_anchors[f->slot + 1u]];
             if (flipped) x = 242u - x;
             f->x = (f->x & 255u) | ((uint16_t)(x >> 1) << 8);
             if (galaga_repeat_dive()) {
                 galaga_front.requests[GALAGA_SOUND_DIVE] = 1u;
                 EB_HW_AUDIO_COMMAND(GALAGA_SOUND_DIVE, 1u);
             }
-        } else if (path == 0x421u) {
-            uint8_t row = galaga_anchors[f->slot];
-            uint8_t y = galaga_grid.motion[row + 1u] + 32u;
+            ++leg;
+            break;
+        case DIVE_ROW:
+            y = galaga_grid.motion[galaga_anchors[f->slot] + 1u] + 32u;
             f->y = (f->y & 255u) | ((uint16_t)y << 8);
-        } else return 0u;
-        f->path = path + 1u;
+            ++leg;
+            break;
+        default:
+            /* Alternating speeds, signed turn per tick, duration. */
+            if (action != 0x12u && action != 0x23u) return 0u;
+            f->odd_speed = action & 15u;
+            f->even_speed = action >> 4;
+            turn = legs[leg + 1u];
+            f->turn = (f->flags & 0x80u) ? 0u - turn : turn;
+            f->ticks = legs[leg + 2u];
+            f->path = 0x34fu + leg + 3u;
+            return 1u;
+        }
+        f->path = 0x34fu + leg;
         f->ticks = 1u;
         return 2u;
     }
-    if (legs[index] != 0x12u) return 0u;
-    f->odd_speed = 2u;
-    f->even_speed = 1u;
-    turn = legs[index + 1u];
-    f->turn = (f->flags & 0x80u) ? 0u - turn : turn;
-    f->ticks = legs[index + 2u];
-    f->path = path + 3u;
-    return 1u;
 }
 
-/* Secondary CPU $090e, $0bdc. Give the six formation routes and both
- * challenge routes their own slices of the movement table. Each leg has
- * a speed pair (even/odd), signed turn and tick count. Keep the offsets
- * relative to the original launch paths so flight records can be compared
- * directly. The empty triples preserve the spacing after a branch. */
+/* Flight records retain the motion CPU's original path offsets. Store
+ * just the movement data here. Omit its interrupt vectors, anchor table,
+ * dive paths and unrelated code between the five data ranges. */
+static uint16_t galaga_leg_index(uint16_t path)
+{
+    if (path >= 0x160u && path < 0x34fu) return 195u + (path - 0x160u);
+    if (path >= 0x67u && path < 0xf8u) return 50u + (path - 0x67u);
+    if (path >= 0x4bu && path < 0x66u) return 23u + (path - 0x4bu);
+    if (path >= 0x1du && path < 0x34u) return path - 0x1du;
+    if (path >= 0xfdau && path < 0xffdu) return 690u + (path - 0xfdau);
+    return 0xffffu;
+}
+
+enum {
+    GALAGA_LEG_BONUS = 0xf7, GALAGA_LEG_FAST = 0xf0,
+    GALAGA_LEG_AIM = 0xfe, GALAGA_LEG_HOME = 0xfb, GALAGA_LEG_END = 0xff
+};
+
+/* Sub $090e..091f, $0bdc. A leg gives even/odd speeds, signed turn
+ * and duration. Zero speed spins in place. Forks hold a relative path
+ * displacement and one padding byte to preserve the original spacing.
+ * The top routes for challenges 3 and 4 each have two launch poses. */
 static uint8_t galaga_flight_segment(galaga_flight_t *f, uint8_t flipped)
 {
-    static const uint8_t legs[174] = {
-        /* Stage 1, top and side. */
-        0x23,6,22,  0x23,0,25,  0x23,0xf0,2,  0,0,0,
-        0,0,1,      0x23,0xf0,36, 0x23,0,255,
-        0x23,8,8,   0x23,3,27,  0x23,8,15,    0x23,22,21, 0x23,22,3, 0,0,0,
-        0,0,1,      0x23,22,25, 0x23,0,255,
-        /* Stage 2 sends a fast and a slow flight into each group. */
-        0x33,6,24,  0x23,0,24,  0x23,0xf0,8,  0,0,0,
-        0,0,1,      0x23,0xf0,32, 0x23,0,255,
-        0x23,3,24,  0x33,4,16,  0x23,8,10,    0x44,22,18, 0x44,22,3, 0,0,0,
-        0,0,1,      0x44,22,29, 0x23,0,255,
-        0x23,6,24,  0x23,0,24,  0x44,0xf0,8,  0,0,0,
-        0,0,1,      0x44,0xf0,32, 0x23,0,255,
-        0x23,3,32,  0x23,8,15,  0x23,22,18,  0x23,22,3, 0,0,0,
-        0,0,1,      0x23,22,29, 0x23,0,255,
-        /* Stage 3. Fly out of bounds instead of returning to the grid. */
-        0x23,0,16,  0x23,1,64,  0x22,12,55,  0x23,0,255,
-        0x23,2,58,  0x23,16,9,  0x23,0,24,   0x23,32,16,
-        0x23,0,24,  0x23,32,13, 0x23,0,255
+    static const uint8_t legs[725] = {
+        /* Top. Ordinary, bonus target and fast approach. */
+        0x23,6,22,  0x23,0,25,  GALAGA_LEG_BONUS,40,0,  0x23,0xf0,2,
+        GALAGA_LEG_FAST,53,0,  0x23,0xf0,36,  GALAGA_LEG_HOME,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x23,0xf0,38,  0x23,20,19,  GALAGA_LEG_AIM,13,11,10,8,6,4,3,1,  0x23,0xff,255,
+        GALAGA_LEG_END,
+        0x44,0xe4,24,  GALAGA_LEG_HOME,  0x44,0,255,  GALAGA_LEG_END,
+        /* Side. Ordinary, bonus target and fast approach. */
+        0x23,8,8,  0x23,3,27,  0x23,8,15,  0x23,22,21,  GALAGA_LEG_BONUS,17,0,
+        0x23,22,3,  GALAGA_LEG_FAST,30,0,  0x23,22,25,  GALAGA_LEG_HOME,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x23,22,1,  GALAGA_LEG_AIM,13,12,10,8,6,4,3,1,  0x23,0xfc,48,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x44,39,14,  GALAGA_LEG_HOME,  0x44,0,255,  GALAGA_LEG_END,
+        /* Top, alternating speeds. Ordinary, bonus target and fast approach. */
+        0x33,6,24,  0x23,0,24,  GALAGA_LEG_BONUS,17,0,  0x23,0xf0,8,
+        GALAGA_LEG_FAST,33,0,  0x23,0xf0,32,  GALAGA_LEG_HOME,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x23,0xf0,32,  0x23,16,13,  GALAGA_LEG_AIM,26,24,21,16,12,8,5,3,  0x23,0xfe,48,
+        0x23,0,255,  GALAGA_LEG_END,
+        0x33,0xe0,16,  GALAGA_LEG_HOME,  0x44,0,255,  GALAGA_LEG_END,
+        /* Side, alternating speeds. Ordinary, bonus target and fast approach. */
+        0x23,3,24,  0x33,4,16,  0x23,8,10,  0x44,22,18,  GALAGA_LEG_BONUS,128,0,
+        0x44,22,3,  GALAGA_LEG_FAST,141,0,  0x44,22,29,  GALAGA_LEG_HOME,  0x23,0,255,
+        GALAGA_LEG_END,
+        /* $00f1. The score-card team turns once, then flies offscreen. */
+        0x12,24,23,  0x12,0,128,  GALAGA_LEG_END,
+        /* $0160. Resume the bonus and fast branches of the side route. */
+        0x44,22,6,  GALAGA_LEG_AIM,12,11,10,8,6,4,2,1,  0x23,0xfe,48,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x66,32,20,  GALAGA_LEG_HOME,  0x44,0,255,  GALAGA_LEG_END,
+        /* Top, fast turn. Ordinary, bonus target and fast approach. */
+        0x23,6,24,  0x23,0,24,  GALAGA_LEG_BONUS,17,0,  0x44,0xf0,8,
+        GALAGA_LEG_FAST,33,0,  0x44,0xf0,32,  GALAGA_LEG_HOME,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x44,0xf0,38,  0x23,16,11,  GALAGA_LEG_AIM,34,32,30,27,24,21,18,16,
+        0x23,0xfe,48,  0x23,0,255,  GALAGA_LEG_END,
+        0x66,0xe0,16,  GALAGA_LEG_HOME,  0x44,0,255,  GALAGA_LEG_END,
+        /* Side, wide turn. Ordinary, bonus target and fast approach. */
+        0x23,3,32,  0x23,8,15,  0x23,22,18,  GALAGA_LEG_BONUS,17,0,  0x23,22,3,
+        GALAGA_LEG_FAST,33,0,  0x23,22,29,  GALAGA_LEG_HOME,  0x23,0,255,
+        GALAGA_LEG_END,
+        0x23,22,1,  GALAGA_LEG_AIM,13,12,11,9,7,5,3,2,  0x23,2,32,  0x23,0xfc,18,
+        0x23,0,255,  GALAGA_LEG_END,
+        0x44,32,20,  GALAGA_LEG_HOME,  0x44,0,255,  GALAGA_LEG_END,
+        /* Challenge 1, top and side. */
+        0x23,0,16,  0x23,1,64,  0x22,12,55,  0x23,0,255,  GALAGA_LEG_END,
+        0x23,2,58,  0x23,16,9,  0x23,0,24,  0x23,32,16,  0x23,0,24,  0x23,32,13,
+        0x23,0,255,  GALAGA_LEG_END,
+        /* Challenge 2, top and side. */
+        0x23,0,16,  0x23,1,48,  0,64,8,  0x23,0xff,48,  0x23,0,255,  GALAGA_LEG_END,
+        0x23,0,48,  0x23,5,128,  0x23,5,76,  0x23,4,1,  0x23,0,80,  GALAGA_LEG_END,
+        /* Challenge 3, top and side. */
+        0x23,0,40,  0x23,6,29,  0x23,0,17,  0,64,8,  0x23,0,17,  0x23,0xfa,29,
+        0x23,0,80,  GALAGA_LEG_END,
+        0x23,0,33,  0,32,16,  0x23,0xf8,32,  0x23,0xff,32,  0x23,0xf8,27,
+        0x23,0xe8,11,  0x23,0,33,  0,32,8,  0x23,0,66,  GALAGA_LEG_END,
+        /* Challenge 4, top and side. */
+        0x23,0,8,  0,32,8,  0x23,0xf0,32,  0x23,16,32,  0x23,0xf0,64,  0x23,16,32,
+        0x23,0xf0,32,  0,32,8,  0x23,0,48,  GALAGA_LEG_END,
+        0x23,16,12,  0x23,0,32,  0x23,0xe8,16,  0x23,0xf4,16,  0x23,0xe8,16,
+        0x23,0xf4,50,  0x23,0xe8,16,  0x23,0xf4,50,  0x23,0xe8,16,  0x23,0xf4,16,
+        0x23,0xe8,14,  0x23,2,48,  GALAGA_LEG_END,
+        /* Challenge 5, top and side. */
+        0x23,0xf1,8,  0x23,0,16,  0x23,5,60,  0x23,7,66,  0x23,10,64,  0x23,16,45,
+        0x23,32,25,  0,0xfc,20,  0x23,2,74,  GALAGA_LEG_END,
+        0x23,4,32,  0x23,0,22,  0x23,0xf0,48,  0x23,0,18,  0x23,16,48,  0x23,0,18,
+        0x23,16,48,  0x23,0,22,  0x23,4,32,  0x23,0,16,  GALAGA_LEG_END,
+        /* Challenge 6, top and side. */
+        0x23,0,21,  0,32,8,  0x23,0,17,  0,0xe0,8,  0x23,0,24,  0,32,8,  0x23,0,19,
+        0,0xe0,8,  0x23,0,31,  0,32,8,  0x23,0,48,  GALAGA_LEG_END,
+        0x23,2,14,  0x23,0,52,  0x23,18,25,  0x23,0,32,  0x23,0xe0,14,  0x23,0,18,
+        0x23,32,14,  0x23,0,12,  0x23,0xe0,14,  0x23,27,8,  0x23,0,16,  GALAGA_LEG_END,
+        /* Challenge 7, top and side. */
+        0x23,0,13,  0,0xc0,4,  0x23,0,33,  0,64,6,  0x23,0,81,  0,0xc0,6,  0x23,0,115,
+        GALAGA_LEG_END,
+        0x23,8,32,  0x23,0,22,  0x23,0xe0,12,  0x23,2,11,  0x23,17,12,  0x23,2,11,
+        0x23,0xe0,12,  0x23,0,22,  0x23,8,32,  GALAGA_LEG_END,
+        /* Challenge 8, top and side. */
+        0x23,0,27,  0x23,0xf0,64,  0x23,0,9,  0x23,5,17,  0x23,0,16,  0x23,16,64,
+        0x23,4,48,  GALAGA_LEG_END,
+        0x23,2,53,  0x23,8,16,  0x23,16,60,  0x23,0,255,  GALAGA_LEG_END,
     };
     uint16_t path = f->path;
-    uint8_t index, remaining, speed, turn;
-    if (path >= 0x34fu) return galaga_dive_segment(f, flipped);
-    if (path >= 0x1e8u) {
-        if (path <= 0x1f1u) index = 141u + (path - 0x1e8u);
-        else if (path >= 0x1f5u && path <= 0x207u) index = 153u + (path - 0x1f5u);
-        else if (path == 0x1f4u || path == 0x20au) {
-            /* $ff, $0e4d. An unclaimed target retires at path end. */
-            galaga_prompt.enabled[f->slot] = 0x80u;
-            galaga_prompt.position[f->slot] = 0u;
-            f->flags = 0u;
-            return 2u;
-        } else return 0u;
-    } else {
-        /* Every ordinary route has the same suffix. Measure from the
-         * start of the final homing leg to find its three decisions. */
-        uint16_t home;
-        uint8_t end;
-        if (path <= 0x2fu)      { home = 0x2fu;  end = 18u; }
-        else if (path <= 0x7fu) { home = 0x7fu;  end = 45u; }
-        else if (path <= 0xb1u) { home = 0xb1u;  end = 66u; }
-        else if (path <= 0xecu) { home = 0xecu;  end = 93u; }
-        else if (path <= 0x18du) { home = 0x18du; end = 114u; }
-        else                    { home = 0x1c5u; end = 138u; }
-        remaining = (uint8_t)(home - path);
-        if (remaining > 24u) return 0u;
-        if (remaining > 18u && end != 45u && end != 93u &&
-            (end != 138u || remaining > 21u)) return 0u;
-        index = end - remaining;
-        if (remaining == 12u) {
-            /* $f7. Special targets take a separate route. */
-            if ((f->slot & 0x38u) == 0x38u) return 0u;
-            path += 3u;
-        } else if (remaining == 6u) {
-            /* $f0. The option is clear on both stages, costing one tick. */
-            f->ticks = 1u;
-            f->path = path + 3u;
-            return 2u;
-        } else if (!remaining) {
-            /* $fb. Set the approach angle and begin moving immediately. */
-            galaga_return_to_grid(f, flipped);
-            ++path;
-        }
-    }
+    uint16_t index;
+    uint8_t speed, turn;
+    if (path >= 0x34fu && path < 0xfdau) return galaga_dive_segment(f, flipped);
+    index = galaga_leg_index(path);
+    if (index >= sizeof legs) return 0u;
     speed = legs[index];
-    /* Reject a gap or an offset into the middle of a leg. None of the
-     * durations or signed turns in these eight routes are speed pairs. */
-    if (speed != 0x23u && speed != 0x33u && speed != 0x44u && speed != 0x22u)
-        return 0u;
+    if (speed == GALAGA_LEG_END) {
+        /* $0e4d. Retire card, challenge and bonus targets. */
+        galaga_prompt.enabled[f->slot] = 0x80u;
+        galaga_prompt.position[f->slot] = 0u;
+        f->flags = 0u;
+        return 2u;
+    }
+    if (speed == GALAGA_LEG_FAST) {
+        /* $0955. Both alternatives consume one tick before turning. */
+        if (galaga_fast_entry()) path += legs[index + 1u];
+        else path += 3u;
+        f->path = path;
+        f->ticks = 1u;
+        return 2u;
+    }
+    if (speed == GALAGA_LEG_AIM) {
+        /* $0b16. Bonus targets extend their turn by one of eight times.
+         * The sprite transfer latches fighter X before movement. Mirror
+         * the aiming bands for the opposite launch and cocktail screen. */
+        uint8_t x = galaga_prompt.position[GALAGA_FIGHTER];
+        if (!x) x = 128u;
+        if (!((f->flags >> 7) ^ flipped)) x = 242u - x;
+        x += 14u;
+        f->ticks = legs[index + x / 30u];
+        f->path = path + 9u;
+        return 1u;
+    }
+    if (speed == GALAGA_LEG_BONUS) {
+        /* $0b98. Slots $38..3e peel away before the homing turn. */
+        path += (f->slot & 0x38u) == 0x38u ? legs[index + 1u] : 3u;
+        index = galaga_leg_index(path);
+    } else if (speed == GALAGA_LEG_HOME) {
+        galaga_return_to_grid(f, flipped);
+        ++index;
+        ++path;
+    }
+    if (index > sizeof legs - 3u) return 0u;
+    speed = legs[index];
+    if (speed && speed != 0x12u && speed != 0x22u && speed != 0x23u &&
+        speed != 0x33u && speed != 0x44u && speed != 0x66u) return 0u;
     f->odd_speed = speed & 15u;
     f->even_speed = speed >> 4;
     turn = legs[index + 1u];
@@ -2017,6 +2205,9 @@ static CC8B_BSS uint8_t galaga_team[3], galaga_team_count, galaga_team_leader;
 
 static void galaga_attacks_reset(void)
 {
+    uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    if (stage > 26u) stage = 23u + ((stage - 23u) & 3u);
+    galaga_attack_row = stage ? (stage - 1u) << 2 : 0u;
     galaga_dive_delay[0] = 22u;
     galaga_dive_delay[1] = galaga_dive_delay[2] = 2u;
     galaga_team_count = 0u;
@@ -2043,9 +2234,8 @@ static void galaga_dive(uint8_t slot, uint16_t path, uint8_t leader)
         f->path = path;
         f->ticks = 1u;
         f->bomb_ticks = 30u;
-        /* $0909. The ten-enemy bands share a four-byte row. A full
-         * formation indexes the first byte of the following row. */
-        f->bomb_mask = galaga_swarm.alive >= 20u && galaga_swarm.alive < 40u ? 1u : 3u;
+        /* $10ff. The score card uses the same dive launcher unarmed. */
+        f->bomb_mask = galaga_prompt.display_phase ? galaga_dive_bombs() : 0u;
         f->slot = slot;
         f->flags = leader & 2u ? 0x81u : 1u;
         galaga_prompt.enabled[slot] = 9u;
@@ -2056,8 +2246,8 @@ static void galaga_dive(uint8_t slot, uint16_t path, uint8_t leader)
 
 /* $1c36..1d32. Each boss looks at a different overlapping group of
  * three butterflies. Prefer two available escorts, then one, then none.
- * Stage 1 and 2 have no transformed trio. Until capture is implemented,
- * a capture turn also sends an ordinary boss team. */
+ * Transformation and capture remain disabled. A capture turn sends
+ * an ordinary boss team. */
 static void galaga_queue_team(void)
 {
     static const uint8_t bosses[4] = {48,52,54,50};
@@ -2098,38 +2288,53 @@ static void galaga_queue_team(void)
 
 /* Main $0857, $1b6b..1c05. Task 16 updates only on the 16-tick
  * boundary, except when draining a queued team. Expiry of an earlier
- * clock leaves the later clocks untouched. Difficulty zero rows at
- * $2cef and $2cf4 select the intervals below for the first two stages. */
+ * clock leaves the later clocks untouched. */
 static void galaga_attacks_tick(void)
 {
-    /* $08cd, $08eb. The stage clock selects one of three columns. */
-    static const uint8_t waits[12] = {9,7,5, 8,6,4, 6,5,4, 5,4,3};
-    static const uint8_t boss_waits[5] = {6,10,15,15,4};
-    uint8_t alive = galaga_swarm.alive, delay = galaga_start.stage_delay;
-    uint8_t lane, slot, end, index;
-    if (alive < 6u && galaga_front.requests[0]) {
+    /* $08cd and $08eb. The stage clock selects one of three columns. */
+    static const uint8_t waits[60] = {
+        9,7,5,  8,6,4,  7,5,4,  6,4,3,  5,3,3,
+        4,3,3,  4,2,2,  3,3,2,  3,2,2,  2,2,2,
+        6,5,4,  5,4,3,  5,3,3,  4,3,2,  4,2,2,
+        3,3,2,  3,2,1,  2,2,1,  2,1,1,  1,1,1
+    };
+    /* $0929. At 40 alive the final row reads the byte at $0935. */
+    static const uint8_t boss_waits[13] = {6,10,15,15,4,8,13,13,4,6,10,10,58};
+    uint8_t row = galaga_attack_row;
+    uint8_t repeating = galaga_swarm.alive < galaga_attack_rows[row + 3u];
+    uint8_t delay = galaga_start.stage_delay;
+    uint8_t lane, slot, end, index, limit;
+    if (repeating && galaga_front.requests[0]) {
         galaga_front.requests[0] = 0u;
         EB_HW_AUDIO_COMMAND(0u, 0u);
     }
     if (galaga_team_count) {
         --galaga_team_count;
-        galaga_dive(galaga_team[galaga_team_count], 0x0411u, galaga_team_leader);
+        /* $1caa. The card team flies off screen instead of homing. */
+        galaga_dive(galaga_team[galaga_team_count],
+                    galaga_prompt.display_phase ? 0x0411u : 0x00f1u, galaga_team_leader);
         return;
     }
     if (galaga_clock.frame & 15u) return;
     for (lane = 0u; lane < 3u; ++lane) {
         if (--galaga_dive_delay[lane]) continue;
-        if (galaga_previous_flying >= (delay < 60u || galaga_start.player_one[GALAGA_STAGE_NUMBER] == 2u ? 2u : 1u)) {
+        limit = galaga_attack_rows[row + 2u];
+        if (delay < 60u) limit &= 15u;
+        else limit >>= 4;
+        if (galaga_prompt.display_phase == 1u) limit = 2u; /* demo, $187e */
+        if (galaga_previous_flying >= limit) {
             galaga_dive_delay[lane] = 1u;
             return;
         }
-        if (alive < 6u) galaga_dive_delay[lane] = 2u;
+        if (!galaga_prompt.display_phase) galaga_dive_delay[lane] = lane == 2u ? 255u : 13u;
+        else if (repeating) galaga_dive_delay[lane] = 2u;
         else if (!lane) {
-            index = alive >= 40u ? 4u : alive >= 30u ? 3u : alive >= 20u ? 2u : alive >= 10u;
+            index = (galaga_attack_rows[row] & 15u) * 4u + galaga_attack_band();
             galaga_dive_delay[lane] = boss_waits[index];
         } else {
-            index = lane == 1u ? 0u : 6u;
-            if (galaga_start.player_one[GALAGA_STAGE_NUMBER] == 2u) index += 3u;
+            index = galaga_attack_rows[row + 1u];
+            if (lane == 1u) index = (index >> 4) * 3u;
+            else index = 30u + (index & 15u) * 3u;
             if (delay < 40u) ++index;
             if (!delay) ++index;
             galaga_dive_delay[lane] = waits[index];
@@ -2246,7 +2451,7 @@ enum {
 };
 typedef struct {
     uint8_t phase;
-    uint8_t score_line;
+    uint8_t attract_step;
     uint8_t fire_held;
 } galaga_session_t;
 CC8B_HOT galaga_session_t galaga_session;
@@ -2292,38 +2497,11 @@ void galaga_reset(void)
     galaga_hits.rescue_step = galaga_hits.rescue_spin = 0u;
     galaga_hits.trio_hundreds = galaga_hits.trio_image = 0u;
     for (i = 0u; i < 12u; ++i) galaga_flights[i].flags = 0u;
+    for (i = 0u; i < 16u; ++i) galaga_start.score_events[i] = 0u;
+    galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 0u;
     galaga_session.phase = GALAGA_SCORE_CARD;
-    galaga_session.fire_held = galaga_session.score_line = 0u;
+    galaga_session.fire_held = galaga_session.attract_step = 0u;
     galaga_start.stage_delay = 2u;
-}
-
-/* $1948..19a6. The first five messages appear successively. The last
- * three also add an enemy using descriptors at $195c. */
-static void galaga_score_card(const uint8_t *table)
-{
-    static const uint8_t image[3] = {30u, 22u, 14u};
-    static const uint8_t shade[3] = {3u, 2u, 0u};
-    static const uint8_t x[3] = {68u, 68u, 124u};
-    static const uint8_t y[3] = {116u, 132u, 160u};
-    uint8_t line, slot;
-    if (galaga_start.stage_delay) return;
-    galaga_start.stage_delay = 2u;
-    line = galaga_session.score_line;
-    if (line == 5u) {
-        galaga_session.phase = GALAGA_INSERT_COIN;
-        return;
-    }
-    ++galaga_session.score_line;
-    galaga_draw_message(table, 14u + line, 0u);
-    if (line < 2u) return;
-    line -= 2u;
-    slot = 8u + line * 2u;
-    galaga_prompt.code_color[slot] = image[line];
-    galaga_prompt.code_color[slot + 1u] = shade[line];
-    galaga_prompt.position[slot] = x[line];
-    galaga_prompt.position[slot + 1u] = y[line];
-    galaga_prompt.enabled[slot] = 1u;
-    EB_HW_SPRITE_WRITE(slot >> 1, x[line], y[line], image[line], shade[line]);
 }
 
 /* $01c5..0224. Replace the flight stream and reset the group cursor.
@@ -2338,6 +2516,238 @@ static void galaga_prepare_stage(void)
     galaga_attacks_reset();
     galaga_bombs_reset();
     galaga_start.stage_delay = 120u;
+}
+
+/* Main $17b2. The first five steps write the card one line at a time.
+ * The fighter then demonstrates what the enemies on the card are worth,
+ * followed by two runs against a live formation and the ranking table. */
+enum {
+    CARD_TARGETS = 5, CARD_PLAY, CARD_PAUSE, CARD_COPYRIGHT,
+    DEMO_WAIT, DEMO_START, DEMO_FIRST, DEMO_RETURN, DEMO_SECOND, DEMO_RANKS
+};
+
+/* $195c and $129e, expanded into the same object planes used in play. */
+static void galaga_card_enemy(uint8_t index)
+{
+    static const uint8_t slots[10] = {8,10,12,52,48,50,74,54,88,82};
+    static const uint8_t image[10] = {30,22,14,14,14,14,22,14,22,22};
+    static const uint8_t shade[10] = {3,2,0,0,0,0,2,0,2,2};
+    static const uint8_t x[10] = {68,68,124,52,100,148,164,196,180,212};
+    static const uint8_t y[10] = {116,132,160,184,184,184,200,184,200,200};
+    uint8_t slot = slots[index];
+    galaga_prompt.code_color[slot] = image[index];
+    galaga_prompt.code_color[slot + 1u] = shade[index];
+    galaga_prompt.position[slot] = x[index];
+    galaga_prompt.position[slot + 1u] = y[index];
+    galaga_prompt.enabled[slot] = 1u;
+    EB_HW_SPRITE_WRITE(slot >> 1, x[index], y[index], image[index], shade[index]);
+}
+
+/* Main $1700..17b1. Move for a number of four-frame intervals, then
+ * shoot once. A burst also fires on every available frame. Tracking
+ * follows the selected object, so the positions depend on real hits. */
+enum {
+    DEMO_PAUSE = 64, TRACK = 129, LEFT = 130, RIGHT = 136, HOLD = 138,
+    BURST_LEFT = 162, BURST_RIGHT = 168, BURST_HOLD = 170, DEMO_END = 192
+};
+
+typedef struct {
+    uint8_t cursor, command, remaining, target;
+} galaga_demo_t;
+static CC8B_BSS galaga_demo_t galaga_demo;
+
+static uint8_t galaga_demo_controls(void)
+{
+    /* $1928, $1887 and $181f in playback order. A value below 64
+     * selects the sprite to track. The stored index is a sprite number,
+     * while the game stores coordinates in consecutive X/Y pairs. */
+    static const uint8_t script[] = {
+        27,TRACK,61,TRACK,10, DEMO_PAUSE+2, 25,TRACK,40,TRACK,8,
+        24,TRACK,46,TRACK,3, 26,TRACK,17,TRACK,5, DEMO_PAUSE+2,DEMO_END,
+
+        HOLD,4,LEFT,7,BURST_HOLD,40,RIGHT,16,BURST_HOLD,56,LEFT,18,
+        BURST_HOLD,32,RIGHT,20,BURST_HOLD,32,LEFT,6,BURST_RIGHT,14,
+        BURST_LEFT,23,RIGHT,18,BURST_LEFT,20,24,RIGHT,27,TRACK,42,
+        DEMO_PAUSE+31,DEMO_PAUSE+12,DEMO_END,
+
+        24,HOLD,8,RIGHT,6,TRACK,40,TRACK,5,DEMO_PAUSE+20,26,RIGHT,18,
+        TRACK,15,BURST_LEFT,22,BURST_HOLD,20,RIGHT,24,RIGHT,16,
+        DEMO_PAUSE+3,LEFT,16,RIGHT,6,BURST_LEFT,32,DEMO_PAUSE+22,DEMO_END
+    };
+    uint8_t command = galaga_demo.command;
+    if (command >= 128u) {
+        uint8_t controls = command & 10u;
+        if (command & 32u) galaga_fire(0u, 0u);
+        if (command == TRACK) {
+            uint8_t x = galaga_prompt.position[GALAGA_FIGHTER];
+            uint8_t target = galaga_prompt.position[galaga_demo.target];
+            controls = x == target ? 10u : x < target ? 8u : 2u;
+        }
+        galaga_move_fighter(controls, 0u);
+        if (galaga_clock.frame & 3u) return 0u;
+        if (--galaga_demo.remaining) return 0u;
+        galaga_fire(0u, 0u);
+    } else if (command >= DEMO_PAUSE) {
+        if (galaga_clock.frame & 15u) return 0u;
+        if (--galaga_demo.remaining) return 0u;
+    }
+    command = script[galaga_demo.cursor++];
+    if (command == DEMO_END) {
+        galaga_demo.command = 0u;
+        return 1u;
+    }
+    galaga_demo.command = command;
+    if (command < DEMO_PAUSE) galaga_demo.target = command << 1;
+    else if (command < 128u) galaga_demo.remaining = command & 31u;
+    else galaga_demo.remaining = script[galaga_demo.cursor++];
+    return 0u;
+}
+
+/* $3214. Factory rankings, before any initials have been recorded. */
+static void galaga_rankings(void)
+{
+    static const uint8_t title[19] = { /* THE GALACTIC HEROES */
+        29,17,14,36,16,10,21,10,12,29,18,12,36,17,14,27,24,14,28
+    };
+    static const uint8_t best[12] = {38,38,36,11,14,28,29,36,5,36,38,38};
+    static const uint8_t heading[14] = {28,12,24,27,14,36,36,36,36,36,23,10,22,14};
+    static const uint8_t suffix[10] = {28,29,23,13,27,13,29,17,29,17};
+    static const uint8_t initials[5] = {23,10,22,12,24};
+    uint8_t i;
+    uint16_t cell = 0x325u;
+    for (i = 0u; i < 19u; ++i) {
+        EB_HW_TILE_WRITE(cell, title[i]);
+        EB_HW_COLOR_WRITE(cell, 2u);
+        cell -= 32u;
+    }
+    cell = 0x2ccu;
+    for (i = 0u; i < 12u; ++i) {
+        EB_HW_TILE_WRITE(cell, best[i]);
+        EB_HW_COLOR_WRITE(cell, 4u);
+        cell -= 32u;
+    }
+    cell = 0x292u;
+    for (i = 0u; i < 14u; ++i) {
+        EB_HW_TILE_WRITE(cell, heading[i]);
+        cell -= 32u;
+    }
+    for (i = 0u; i < 5u; ++i) {
+        cell = 0x354u + i * 2u;
+        EB_HW_TILE_WRITE(cell, i + 1u);
+        EB_HW_TILE_WRITE(cell - 32u, suffix[i * 2u]);
+        EB_HW_TILE_WRITE(cell - 64u, suffix[i * 2u + 1u]);
+        EB_HW_TILE_WRITE(cell - 192u, 2u);
+        EB_HW_TILE_WRITE(cell - 224u, 0u);
+        EB_HW_TILE_WRITE(cell - 256u, 0u);
+        EB_HW_TILE_WRITE(cell - 288u, 0u);
+        EB_HW_TILE_WRITE(cell - 320u, 0u);
+        EB_HW_TILE_WRITE(cell - 544u, initials[i]);
+        EB_HW_TILE_WRITE(cell - 576u, 42u);
+        EB_HW_TILE_WRITE(cell - 608u, initials[i]);
+    }
+}
+
+/* Discard the demonstration's pending hits on every exit, including a
+ * coin in the middle of a dive. Keep the actual score and credit rows. */
+static void galaga_clear_playfield(void)
+{
+    uint8_t i;
+    galaga_clear_screen();
+    galaga_clear_objects();
+    EB_HW_SPRITES_CLEAR();
+    for (i = 0u; i < 12u; ++i) galaga_flights[i].flags = 0u;
+    for (i = 0u; i < 16u; ++i) galaga_start.score_events[i] = 0u;
+    for (i = 0u; i < 96u; i += 2u) galaga_hits.pending[i] = 0u;
+    galaga_swarm.entry = galaga_swarm.pulsing = galaga_swarm.drifting = 0u;
+    galaga_swarm.counting = galaga_swarm.alive = 0u;
+    galaga_team_count = galaga_flying = galaga_previous_flying = 0u;
+    galaga_prompt.display_phase = galaga_start.credit_flag = 0u;
+    galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 0u;
+    galaga_hits.rescuing = galaga_pilot.loss = galaga_pilot.stride = 0u;
+    galaga_clock.capture_delay = galaga_start.challenge_targets = 0u;
+}
+
+/* Run the card, both demonstrations and the rankings without changing
+ * the credit task's mode or collecting any of the simulated player's points. */
+static void galaga_attract(const uint8_t *table)
+{
+    uint8_t i, step = galaga_session.attract_step;
+    switch (step) {
+    default:
+        if (galaga_start.stage_delay) return;
+        galaga_start.stage_delay = 2u;
+        galaga_draw_message(table, 14u + step, 0u);
+        if (step >= 2u) galaga_card_enemy(step - 2u);
+        break;
+    case CARD_TARGETS:
+        if (galaga_start.stage_delay) return;
+        for (i = 3u; i < 10u; ++i) galaga_card_enemy(i);
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = 1u;
+        galaga_start.player_one[GALAGA_DUAL] = 0u;
+        galaga_start.player_one[GALAGA_CAPTURE_ACTIVE] = 1u;
+        galaga_formation(0u, 0u);
+        galaga_formation_start();
+        galaga_swarm.entry = galaga_swarm.drifting = 0u;
+        galaga_start_objects();
+        galaga_spawn_fighter(0u);
+        galaga_attacks_reset();
+        galaga_dive_delay[0] = galaga_dive_delay[1] = 13u;
+        galaga_dive_delay[2] = 255u;
+        galaga_demo.cursor = galaga_demo.command = 0u;
+        break;
+    case CARD_PLAY:
+        if (!galaga_demo_controls()) return;
+        galaga_start.stage_delay = 9u;
+        break;
+    case CARD_PAUSE:
+        if (galaga_start.stage_delay != 6u) return;
+        galaga_prompt.position[GALAGA_FIGHTER] = 0u;
+        galaga_draw_message(table, 19u, 0u);
+        galaga_draw_message(table, 20u, 0u);
+        break;
+    case CARD_COPYRIGHT:
+        if (galaga_start.stage_delay != 1u) return;
+        galaga_clear_playfield();
+        break;
+    case DEMO_WAIT:
+        if ((galaga_clock.frame & 31u) != 31u) return;
+        galaga_draw_message(table, 2u, 0u);
+        break;
+    case DEMO_START:
+        galaga_start.player_one[GALAGA_STAGE_PHASE] = 1u;
+        galaga_start.player_one[GALAGA_CAPTURE_ACTIVE] = 0u;
+        galaga_prepare_stage();
+        galaga_start_objects();
+        galaga_spawn_fighter(0u);
+        galaga_prompt.display_phase = 1u;
+        galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 1u;
+        galaga_start.player_one[GALAGA_ATTACK_PARITY] = 1u;
+        break;
+    case DEMO_FIRST:
+        if (!galaga_demo_controls()) return;
+        galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 0u;
+        break;
+    case DEMO_RETURN:
+        /* $1808 calls $134c. Let the last attack finish before the
+         * next run. Keep the coin task responsive during the wait. */
+        if (galaga_previous_flying || galaga_flying) return;
+        galaga_spawn_fighter(0u);
+        galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 1u;
+        break;
+    case DEMO_SECOND:
+        if (!galaga_demo_controls()) return;
+        galaga_clear_playfield();
+        galaga_rankings();
+        galaga_start.delay = 10u;
+        break;
+    case DEMO_RANKS:
+        if (galaga_start.delay != 1u) return;
+        galaga_clear_playfield();
+        galaga_start.stage_delay = 2u;
+        galaga_session.attract_step = 0u;
+        return;
+    }
+    ++galaga_session.attract_step;
 }
 
 /* $0612..0631. Only a fresh fighter goes through the READY sequence. */
@@ -2410,8 +2820,20 @@ static void galaga_challenge_results(const uint8_t *table)
         galaga_session.phase = GALAGA_RESULTS;
         break;
     }
-    if (galaga_session.phase == GALAGA_RESULTS) galaga_collect_points(7u);
-    else galaga_start.delay = 3u;
+    if (galaga_session.phase == GALAGA_RESULTS) {
+        galaga_collect_points(7u);
+        /* $06bf. Both calls to the three-pulse wait run after the award. */
+        galaga_start.delay = 6u;
+    } else galaga_start.delay = 3u;
+}
+
+/* $04dc. Run the badge animation and the three-pulse caption timer
+ * together, regardless of which type of stage just finished. */
+static void galaga_next_stage(const uint8_t *table)
+{
+    galaga_announce_stage(table);
+    galaga_begin_badges(galaga_clock.frame, 0u);
+    galaga_session.phase = GALAGA_NEXT_STAGE;
 }
 
 /* Main $081b, $049e, $04e2 and $0604. A loss closes the next group
@@ -2445,6 +2867,9 @@ static void galaga_after_loss(const uint8_t *table)
 void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
 {
     uint8_t controls = 0xffu;
+    uint8_t demo = galaga_session.phase == GALAGA_SCORE_CARD &&
+        ((galaga_session.attract_step >= CARD_PLAY && galaga_session.attract_step <= CARD_COPYRIGHT)
+         || (galaga_session.attract_step >= DEMO_FIRST && galaga_session.attract_step <= DEMO_SECOND));
     uint8_t press = actions & EB_ACTION_PRIMARY;
     if (actions & EB_ACTION_LEFT) controls &= 0xf7u;
     if (actions & EB_ACTION_RIGHT) controls &= 0xfdu;
@@ -2453,8 +2878,7 @@ void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
     /* Motion CPU first. Only its previous active count controls the next
      * launch. Then dispatch the main CPU tasks in interrupt slot order. */
     galaga_advance_clock();
-    if (galaga_session.phase == GALAGA_SCORE_CARD) galaga_score_card(table);
-    if (galaga_session.phase >= GALAGA_FLYING) {
+    if (demo || galaga_session.phase >= GALAGA_FLYING) {
         galaga_latch_bounds(galaga_clock.frame);
         galaga_move_flights(galaga_clock.frame, 0u);
         galaga_move_shots();
@@ -2466,12 +2890,15 @@ void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
     }
     if (galaga_session.phase >= GALAGA_READY || galaga_session.phase <= GALAGA_PROMPT)
         galaga_formation_step(galaga_clock.frame);
-    if (galaga_session.phase >= GALAGA_FLYING) {
+    if (demo || galaga_session.phase >= GALAGA_FLYING) {
         galaga_bombs_tick();
-        if (galaga_session.phase == GALAGA_FLYING && !galaga_swarm.entry &&
+        if (demo && !galaga_swarm.entry && galaga_session.attract_step != DEMO_RETURN)
+            galaga_attacks_tick();
+        else if (galaga_session.phase == GALAGA_FLYING && !galaga_swarm.entry &&
             galaga_swarm.alive && !galaga_pilot.loss &&
             galaga_start.player_one[GALAGA_STAGE_PHASE]) galaga_attacks_tick();
     }
+    if (!credits && galaga_session.phase == GALAGA_SCORE_CARD) galaga_attract(table);
     galaga_flash_players(galaga_clock.frame);
     if (galaga_session.phase >= GALAGA_READY && !galaga_pilot.loss) {
         galaga_move_fighter(controls, 0u);
@@ -2485,11 +2912,11 @@ void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
     case GALAGA_SCORE_CARD:
     case GALAGA_INSERT_COIN:
         if (galaga_front.mode == GALAGA_WAIT_START) {
-            galaga_clear_screen();
-            galaga_clear_objects();
-            EB_HW_SPRITES_CLEAR();
+            galaga_clear_playfield();
             galaga_start_prompt(table, 2u, 7u);
             galaga_session.phase = GALAGA_PROMPT;
+        } else if (galaga_session.phase == GALAGA_INSERT_COIN) {
+            galaga_session.phase = GALAGA_SCORE_CARD;
         }
         break;
     case GALAGA_PROMPT:
@@ -2540,11 +2967,7 @@ void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
             galaga_session.phase = GALAGA_HIT_LABEL;
             break;
         }
-        /* $04dc. Announce once, then allow the timed badges and the
-         * three-pulse caption delay to run concurrently. */
-        galaga_announce_stage(table);
-        galaga_begin_badges(galaga_clock.frame, 0u);
-        galaga_session.phase = GALAGA_NEXT_STAGE;
+        galaga_next_stage(table);
         break;
     case GALAGA_NEXT_STAGE:
         if (!galaga_step_badges(galaga_clock.frame) || galaga_start.stage_delay) break;
@@ -2555,21 +2978,21 @@ void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
         galaga_after_loss(table);
         break;
     case GALAGA_GAME_OVER:
-        /* Return to the credit display with the high score preserved.
-         * The full rankings and alternating player flow are still pending. */
         if (!galaga_start.delay) {
-            uint8_t i;
-            galaga_clear_objects();
-            galaga_clear_screen();
-            for (i = 0u; i < 12u; ++i) galaga_flights[i].flags = 0u;
-            galaga_swarm.entry = galaga_swarm.pulsing = galaga_swarm.drifting = 0u;
-            galaga_flying = galaga_previous_flying = 0u;
+            galaga_clear_playfield();
+            galaga_session.attract_step = 0u;
+            galaga_start.stage_delay = 2u;
             galaga_front.mode = GALAGA_ATTRACT;
             galaga_session.phase = GALAGA_INSERT_COIN;
         }
         break;
     case GALAGA_RESULTS:
-        /* Leave the challenge result visible until the next reset. */
+        if (galaga_start.delay) break;
+        /* $06c5. Erase hits, bonus and perfect before the next heading. */
+        galaga_draw_message(table, 11u, 0x83b0u);
+        galaga_draw_message(table, 11u, 0x83b3u);
+        galaga_draw_message(table, 11u, 0u);
+        galaga_next_stage(table);
         break;
     default:
         galaga_challenge_results(table);

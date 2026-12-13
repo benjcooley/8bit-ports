@@ -248,9 +248,19 @@ static int check_progression(void (*advance)(uint8_t), int save)
     CHECK(galaga_session.phase == GALAGA_RESULTS && frame == 7616);
     CHECK(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
     CHECK(galaga_hits.airborne == 11 && displayed_score() == 12330);
-    CHECK(galaga_video[cell(1, 26)] == 'E' - 0x37);
-    CHECK(galaga_video[cell(26, 26)] == 'T' - 0x37);
     if (save) CHECK(capture("challenge-results.bmp"));
+    for (int i = 0; i < 192; ++i) {
+        CHECK(galaga_session.phase == GALAGA_RESULTS);
+        advance(0);
+    }
+    CHECK(galaga_session.phase == GALAGA_NEXT_STAGE && displayed_score() == 12330);
+    CHECK(galaga_start.player_one[GALAGA_STAGE_NUMBER] == 4);
+    if (save) CHECK(capture("stage-four.bmp"));
+    for (int i = 0; i < 96; ++i) advance(0);
+    CHECK(galaga_session.phase == GALAGA_FLYING && galaga_swarm.entry);
+    for (int i = 0; i < 86; ++i) advance(0);
+    CHECK(galaga_flying && galaga_swarm.alive && displayed_score() == 12330);
+    if (save) CHECK(capture("stage-four-entry.bmp"));
     return 1;
 }
 
@@ -400,6 +410,21 @@ static int check(void)
             }
             CHECK(!credits && galaga_front.mode == GALAGA_ATTRACT);
             CHECK(capture("score-card.bmp"));
+            for (unsigned frame = 331; frame <= 6100; ++frame) {
+                tick(0);
+                CHECK(!credits && galaga_front.mode == GALAGA_ATTRACT);
+                if (frame == 420) {
+                    CHECK(galaga_swarm.alive == 10 && galaga_prompt.position[GALAGA_FIGHTER] > 122);
+                    CHECK(capture("score-demonstration.bmp"));
+                }
+                if (frame == 1600) CHECK(galaga_session.attract_step == DEMO_FIRST && galaga_flying);
+                if (frame == 4000) CHECK(galaga_session.attract_step == DEMO_SECOND && galaga_swarm.alive);
+                if (frame == 5290) {
+                    CHECK(galaga_session.attract_step == DEMO_RANKS);
+                    CHECK(capture("rankings.bmp"));
+                }
+            }
+            CHECK(galaga_session.attract_step == CARD_PLAY && galaga_flying);
         }
         key_down(SDLK_5);
         key_down(SDLK_2); /* one credit cannot start a pair */
@@ -455,6 +480,6 @@ static int check(void)
     CHECK(credits == 99 && galaga_front.last_credits == 0x99);
     CHECK(check_waves(0));
     CHECK(check_waves(1));
-    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, enemy attacks, respawn, two clears and challenge results at 12,330 points.");
+    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, attract loop, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, enemy attacks, respawn, challenge results and stage four entry at 12,330 points.");
     return 1;
 }

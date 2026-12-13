@@ -50,7 +50,7 @@ def main():
     parser.add_argument("archive", nargs="?", type=Path, default=Path.home() / "Downloads/galaga.zip",
                         help="local data ZIP (default ~/Downloads/galaga.zip)")
     parser.add_argument("--check", action="store_true",
-                        help="test video, controls, scoring, both clears and the challenge without a window")
+                        help="check video, controls, attract mode and play through stage four entry without a window")
     parser.add_argument("--cc", default=os.environ.get("CC", "cc"),
                         help="C compiler executable (default $CC or cc)")
     args = parser.parse_args()

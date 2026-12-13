@@ -73,7 +73,12 @@ static void sound_request(uint8_t cue, uint8_t value)
     for (i = 0u; i < 3u; ++i) sound_part(cue, i);
 }
 
-#define EB_HW_AUDIO_COMMAND(cue, value) sound_request(cue, value)
+/* The silent demonstration shares the gameplay logic. Keep credit
+ * feedback audible even when the first coin interrupts the demo. */
+#define EB_HW_AUDIO_COMMAND(cue, value) do { \
+    if (galaga_front.mode != GALAGA_ATTRACT || (uint8_t)(cue) == GALAGA_SOUND_COIN) \
+        sound_request((cue), (value)); \
+} while (0)
 
 /* Sound CPU $0581..$06aa. Note lengths already include the tempo
  * multiplier. Count from one, then apply the attack and release curves. */

@@ -21,7 +21,7 @@ def build(data):
     binary = source.with_suffix(".bin")
     # cc8b resolves its built-in headers. Expand the local includes.
     adapter = (HERE / "adapter.c").read_text()
-    for name in ("galaga_arcade.c", "starfield.h", "sound.h", "preview/finish.h"):
+    for name in ("galaga_arcade.c", "starfield.h", "sound.h"):
         adapter = adapter.replace(f'#include "../{name}"', (GAME / name).read_text())
     source.write_text(adapter)
     subprocess.run([CC8B, "--target", "65816", "--whole-program", "--link", "-O1",

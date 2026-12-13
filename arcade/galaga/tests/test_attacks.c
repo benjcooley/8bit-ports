@@ -30,6 +30,11 @@ static void step(void)
         cpu.f = (flags & (Z80_S | Z80_Z)) | (a & 1u);
         break;
     case 0x2f: cpu.a = (uint8_t)~a; cpu.f |= Z80_N | Z80_H; break;
+    case 0xf6: /* OR n */
+        cpu.a |= sub;
+        z80_flags(&cpu, cpu.a, 0u);
+        length = 2u;
+        break;
     case 0x8f:
         z80_add_a_carry(&cpu, a, flags & Z80_C);
         break;
@@ -115,9 +120,8 @@ static void setup(unsigned stage, unsigned alive, unsigned delay)
     cpu.memory[0x92ae] = galaga_start.stage_delay = delay;
     cpu.memory[0x982d] = galaga_start.player_one[GALAGA_TRIO_LEADER] = 1;
     cpu.memory[0x982c] = galaga_start.player_one[GALAGA_ATTACK_PARITY] = 0;
-    cpu.memory[0x920b] = 3;
+    cpu.memory[0x920b] = galaga_prompt.display_phase = 3;
     cpu.memory[0x9015] = cpu.memory[0x9aa0] = galaga_front.requests[0] = 1;
-    cpu.memory[0x92aa] = alive < 6u;
     memset(cpu.memory + 0x92ca, 0xff, 12);
     memset(galaga_start.player_one + GALAGA_BOSS_AWARD, 0, 8);
     memset(galaga_prompt.enabled, 0x80, 128);
@@ -127,6 +131,7 @@ static void setup(unsigned stage, unsigned alive, unsigned delay)
         cpu.memory[0x9b00 + i] = galaga_prompt.attributes[i] = (uint8_t)delay;
     }
     task(0x2c00);
+    cpu.memory[0x92aa] = alive < cpu.memory[0x99c7];
     galaga_attacks_reset();
     assert(!memcmp(cpu.memory + 0x92c0, galaga_dive_delay, 3));
 }
@@ -159,13 +164,14 @@ int main(void)
     memset(cpu.executable, 1, 0x4000);
     assert(sizeof galaga_flights == 240);
 
-    /* Both difficulty-zero stages, every formation count, every
-     * table boundary, and the three lanes at and above the flight cap. */
-    for (unsigned stage = 1; stage <= 2; ++stage)
+    /* Every ordinary difficulty-zero row and the first repeat. Check
+     * all formation counts, each table boundary and all three lanes. */
+    for (unsigned stage = 1; stage <= 30; ++stage) {
+        if (stage % 4 == 3) continue;
         for (unsigned alive = 1; alive <= 40; ++alive)
             for (unsigned i = 0; i < sizeof delays; ++i)
                 for (unsigned lane = 0; lane < 3; ++lane)
-                    for (unsigned flying = 0; flying <= 2; ++flying) {
+                    for (unsigned flying = 0; flying <= 7; ++flying) {
                         setup(stage, alive, delays[i]);
                         cpu.memory[0x92c0 + lane] = galaga_dive_delay[lane] = 1;
                         galaga_prompt.enabled[48] = 1;
@@ -173,6 +179,8 @@ int main(void)
                         galaga_prompt.enabled[8 + (alive & 14)] = 1;
                         compare(0, flying);
                     }
+
+    }
 
     /* Every entry-to-formation transition phase, including timer
      * boundaries. The shared divider continues running across waves. */

@@ -132,18 +132,24 @@ static void launch(uint8_t number, uint8_t slot, uint8_t command)
 {
     uint16_t base = 0x9100u + number * 20u;
     /* Main $29d1 launch poses, independent of the C launch helper. */
-    static const uint16_t entry[] = {0x1d, 0x67, 0x9f, 0xd4, 0x17b, 0x1b0, 0x1e8, 0x1f5};
+    static const uint16_t entry[] = {
+        0x1d,0x67,0x9f,0xd4,0x17b,0x1b0,0x1e8,0x1f5,
+        0x20b,0x21b,0x22b,0x241,0x25d,0x279,0x29e,0x2ba,
+        0x2d9,0x2fb,0x31d,0x333,0xfda,0xff0,0x22b,0x25d
+    };
     uint8_t route = command & 0x3fu;
-    uint8_t right = command & 0x40u, side = command & 1u;
+    uint8_t right = command & 0x40u, side = route < 22u && (command & 1u);
     uint8_t image = galaga_prompt.code_color[slot];
     uint8_t top_x = route == 2u ? 44u : 52u;
-    assert(route < 8u);
+    assert(route < 24u);
+    if (route == 10u || route == 12u) top_x = right ? 68u : 52u;
+    if (route >= 22u) top_x = right ? 52u : 68u;
     cpu.memory[base + 1u] = side ? (route == 5u ? 43u : 35u) : 155u;
     cpu.memory[base + 3u] = side ? (right ? 120u : 0u) : (right ? 120u - top_x : top_x);
     cpu.memory[base + 5u] = side ? (right ? 2u : 0u) : 3u;
     z80_store_word(&cpu, base + 8u, entry[route]);
     cpu.memory[base + 13u] = 1u;
-    cpu.memory[base + 14u] = side ? 68u : 8u;
+    cpu.memory[base + 14u] = (command & 1u) ? 68u : 8u;
     if (image & 0x80u) cpu.memory[base + 15u] = galaga_wave.bomb_mask;
     cpu.memory[base + 16u] = slot;
     cpu.memory[base + 19u] = right ? 0x81u : 1u;
@@ -164,7 +170,7 @@ static void snapshot(void)
     fwrite(cpu.memory + 0x9286u, 1u, 2u, stdout);
 }
 
-/* Native fixtures contain the eight-ship entry groups. Individual
+/* Native fixtures contain the entry groups. Individual
  * dive paths use the same scanner and comparisons without emitting
  * snapshots, since those paths also read the fighter and grid planes. */
 static void scan_flights(uint8_t first_frame, uint8_t record)
@@ -189,6 +195,7 @@ static void scan_flights(uint8_t first_frame, uint8_t record)
             fputc(frame, stdout);
             fputc(flipped, stdout);
             fputc(galaga_wave.interval, stdout);
+            fputc(galaga_start.player_one[GALAGA_STAGE_NUMBER], stdout);
             fwrite(cpu.memory + 0x9900u, 1u, 32u, stdout);
             snapshot();
         }
@@ -218,6 +225,13 @@ static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
     /* Keep enemy bombing disabled. The scanner still shifts out the
      * nonzero stage-two drop mask and reloads its timer on schedule. */
     cpu.memory[0x92e2] = galaga_wave.interval;
+    /* Main $2c23 expands the difficulty row. $93e2 is the latched
+     * fighter position read on a bonus flyby. Hold it still per run. */
+    uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    cpu.memory[0x99c8] = stage >= 8u && stage != 14u && stage % 4u != 3u;
+    static const uint8_t aim[8] = {16u, 46u, 76u, 106u, 136u, 166u, 196u, 226u};
+    cpu.memory[0x93e2] = cpu.memory[0x9362] =
+        first_frame ? aim[(stage + group + first_frame) & 7u] : 0u;
     galaga_seed_enemies();
     galaga_formation(flipped, 0u);
     for (i = 0; i < 32; i += 2u)
@@ -225,14 +239,38 @@ static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
     memcpy(cpu.memory + 0x9900u, galaga_grid.motion, 32u);
     /* Exercise every actor in a full group, rotating the
      * motion records so the last four records get covered as well. */
-    const uint8_t *pair = galaga_wave.stream + 17u * group + 1u;
-    for (i = 0; i < 8; ++i)
-        launch((uint8_t)((4u * group + i) % 12u), pair[i*2+1], pair[i*2]);
-    scan_flights(first_frame, 1u);
+    const uint8_t *pair = galaga_wave.stream;
+    for (i = 0; i < group; ++i) {
+        assert(*pair == GALAGA_GROUP_BREAK);
+        ++pair;
+        while (*pair != GALAGA_GROUP_BREAK) {
+            assert(*pair != GALAGA_ENTRY_END && pair < galaga_wave.stream + 126u);
+            pair += 2;
+        }
+    }
+    assert(*pair == GALAGA_GROUP_BREAK);
+    ++pair;
+    uint8_t count = 0u;
+    uint8_t slots[12];
+    while (*pair != GALAGA_GROUP_BREAK && *pair != GALAGA_ENTRY_END) {
+        assert(count < 12u && pair < galaga_wave.stream + 126u);
+        uint8_t slot = pair[1];
+        if ((slot & 0x78u) == 0x78u) slot &= 0xbfu;
+        if ((slot & 0x38u) == 0x38u)
+            galaga_prompt.code_color[slot] = (pair[1] & 0x40u) ? 0x12u : group == 1u ? 8u : 0x1bu;
+        launch((uint8_t)((4u * group + count) % 12u), slot, pair[0]);
+        slots[count++] = slot;
+        pair += 2;
+    }
+    assert(count >= 8u);
+    scan_flights(first_frame, stage <= 3u || (!first_frame && !flipped));
     /* Without the foreground clipping pass challenge targets continue
      * to the path terminator. Ordinary entrants instead land in state 2. */
     uint8_t final = galaga_start.player_one[GALAGA_STAGE_PHASE] ? 2u : 0x80u;
-    for (i = 0; i < 8; ++i) assert(galaga_prompt.enabled[pair[i*2+1]] == final);
+    for (i = 0; i < count; ++i) {
+        uint8_t slot = slots[i];
+        assert(galaga_prompt.enabled[slot] == ((slot & 0x38u) == 0x38u ? 0x80u : final));
+    }
 }
 
 /* Start from the main CPU's $108a handoff. Read each home position
@@ -245,10 +283,11 @@ static void run_dive(uint8_t slot, uint16_t path, uint8_t fighter, uint8_t parit
     cpu.memory[0x9215] = flipped;
     cpu.memory[0x92e2] = galaga_wave.interval = 33u;
     cpu.memory[0x9362] = fighter;
+    cpu.memory[0x99c9] = galaga_start.player_one[GALAGA_STAGE_NUMBER] == 12u;
     if (galaga_swarm.alive == 5u) {
         galaga_pilot.loss = 0u;
         cpu.memory[0x92aa] = cpu.memory[0x9015] = 1u;
-        cpu.memory[0x92c8] = 3u;
+        cpu.memory[0x92c8] = cpu.memory[0x99c9] ? 7u : 3u;
         /* Suppress actual drops here. The reload and shift still run. */
         galaga_clock.capture_delay = cpu.memory[0x92ad] = 1u;
         galaga_front.requests[GALAGA_SOUND_DIVE] = 0u;
@@ -260,8 +299,15 @@ static void run_dive(uint8_t slot, uint16_t path, uint8_t fighter, uint8_t parit
     uint8_t column = cpu.memory[0x101u + slot];
     cpu.memory[0x8800u + slot] = 9u;
     cpu.memory[0x8801u + slot] = 0u;
-    cpu.memory[0x9101] = cpu.memory[0x9901u + row];
-    z80_store_word(&cpu, 0x9102u, (uint16_t)cpu.memory[0x9901u + column] << 7);
+    if (path == 0xf1u) {
+        /* The score card's outer bosses start at (52,184) and (196,184)
+         * from main $195c, independent of the formation offsets. */
+        z80_store_word(&cpu, 0x9100u, (353u - 184u) << 7);
+        z80_store_word(&cpu, 0x9102u, (slot == 52u ? 52u : 196u) << 7);
+    } else {
+        cpu.memory[0x9101] = cpu.memory[0x9901u + row];
+        z80_store_word(&cpu, 0x9102u, (uint16_t)cpu.memory[0x9901u + column] << 7);
+    }
     z80_store_word(&cpu, 0x9104u, 0x100u);
     z80_store_word(&cpu, 0x9108u, path);
     cpu.memory[0x910d] = 1u;
@@ -269,7 +315,10 @@ static void run_dive(uint8_t slot, uint16_t path, uint8_t fighter, uint8_t parit
     cpu.memory[0x9110] = slot;
     cpu.memory[0x9113] = (slot & 2u) ? 0x81u : 1u;
     scan_flights(parity, 0u);
-    assert(galaga_prompt.enabled[slot] == 2u);
+    if (path == 0xf1u) {
+        assert(galaga_prompt.enabled[slot] == 0x80u);
+        assert(!galaga_prompt.position[slot] && !galaga_flights[0].flags);
+    } else assert(galaga_prompt.enabled[slot] == 2u);
 }
 
 int main(void)
@@ -278,7 +327,9 @@ int main(void)
     assert(sizeof(galaga_flight_t) == 20u);
     assert(fread(cpu.memory,1,4096u,stdin) == 4096u);
     memset(cpu.executable, 1, 4096u);
-    for (uint8_t stage = 1; stage <= 3; ++stage) {
+    /* All ordinary presets and each of the eight distinct challenges. */
+    for (uint8_t stage = 1; stage <= 31; ++stage) {
+        if (stage > 22u && stage % 4u != 3u) continue;
         galaga_start.player_one[GALAGA_STAGE_NUMBER] = stage;
         galaga_start.player_one[GALAGA_STAGE_PHASE] = (stage + 1u) & 3u;
         galaga_first_wave();
@@ -293,7 +344,17 @@ int main(void)
     }
     fprintf(stderr, "Motion record agreement: %u ticks\n", frames);
     frames = 0;
+    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 1u;
+    galaga_attacks_reset();
     galaga_swarm.alive = 6u;
+    for (flipped = 0u; flipped < 2u; ++flipped) {
+        for (uint8_t parity = 0u; parity < 2u; ++parity) {
+            run_dive(52u, 0xf1u, 122u, parity);
+            run_dive(54u, 0xf1u, 122u, parity);
+        }
+    }
+    fprintf(stderr, "Score-card dive agreement: %u ticks\n", frames);
+    frames = 0;
     galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 1u;
     for (flipped = 0u; flipped < 2u; ++flipped) {
         for (uint8_t parity = 0u; parity < 2u; ++parity) {
@@ -309,12 +370,18 @@ int main(void)
     fprintf(stderr, "Dive motion agreement: %u ticks\n", frames);
     frames = 0;
     galaga_swarm.alive = 5u;
-    for (flipped = 0u; flipped < 2u; ++flipped) {
-        for (uint8_t parity = 0u; parity < 2u; ++parity) {
-            for (uint8_t side = 0u; side < 4u; side += 2u) {
-                run_dive(8u + side, 0x34fu, 122u, parity);
-                run_dive(48u + side, 0x411u, 122u, parity);
-                run_dive(64u + side, 0x3a9u, 122u, parity);
+    /* Stage 12 selects the fast second pass at the $99c9 fork.
+     * Inject the same five-enemy repeat condition in both runs. */
+    for (uint8_t fast = 0u; fast < 2u; ++fast) {
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = fast ? 12u : 1u;
+        galaga_attacks_reset();
+        for (flipped = 0u; flipped < 2u; ++flipped) {
+            for (uint8_t parity = 0u; parity < 2u; ++parity) {
+                for (uint8_t side = 0u; side < 4u; side += 2u) {
+                    run_dive(8u + side, 0x34fu, 122u, parity);
+                    run_dive(48u + side, 0x411u, 122u, parity);
+                    run_dive(64u + side, 0x3a9u, 122u, parity);
+                }
             }
         }
     }

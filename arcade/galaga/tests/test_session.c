@@ -147,6 +147,47 @@ static void shot_reuse(const uint8_t *table)
     fprintf(stderr, "Shot reuse after a same-frame hit and fire press matched\n");
 }
 
+/* Export a full uninterrupted loop, including the return to the first
+ * message. Interrupt each of the 15 steps on a separate warm boot. */
+static void attract_loop(const uint8_t *table)
+{
+    unsigned first[DEMO_RANKS + 1] = {0};
+    galaga_reset();
+    snapshot(0u, 0u);
+    for (unsigned tick = 1; tick <= 5569; ++tick) {
+        galaga_frame(table, 0u, 0u);
+        snapshot(0u, 0u);
+        unsigned step = galaga_session.attract_step;
+        assert(step <= DEMO_RANKS && galaga_front.mode == GALAGA_ATTRACT);
+        if (!first[step]) first[step] = tick;
+        if (tick == 400) assert(galaga_swarm.alive == 10 && galaga_prompt.position[GALAGA_FIGHTER] > 122);
+        if (tick == 610) assert(galaga_flying == 3 && galaga_prompt.position[GALAGA_FIRST_BOMB] == 0);
+        if (tick == 1600) assert(step == DEMO_FIRST && galaga_flying && galaga_swarm.alive);
+        if (tick == 4000) assert(step == DEMO_SECOND && galaga_swarm.alive);
+        if (tick == 5290) assert(step == DEMO_RANKS && galaga_video[0x354] == 1);
+        if (tick == 5505) assert(step == 0 && galaga_video[0x354] == 0x24);
+        if (tick == 5569) assert(step == 1 && galaga_video[0x242] == 16);
+        assert(galaga_video[0x3f1] == 2 && !player_score());
+    }
+    for (unsigned step = 0; step <= DEMO_RANKS; ++step) {
+        assert(first[step]);
+        galaga_reset();
+        for (unsigned tick = 0; tick < first[step]; ++tick) galaga_frame(table, 0u, 0u);
+        assert(galaga_session.attract_step == step);
+        galaga_frame(table, 1u, 0u);
+        assert(galaga_session.phase == GALAGA_PROMPT && galaga_front.last_credits == 1u);
+        assert(!galaga_flying && !galaga_previous_flying && !galaga_swarm.alive);
+        for (unsigned i = 0; i < 16; ++i) assert(!galaga_start.score_events[i]);
+        galaga_frame(table, 0u, 0u);
+        assert(galaga_session.phase == GALAGA_START_WAIT);
+        for (unsigned i = 0; i < 550; ++i) galaga_frame(table, 0u, 0u);
+        assert(galaga_session.phase == GALAGA_FLYING && galaga_swarm.entry);
+        assert(!player_score() && galaga_front.reserves[0] == 2);
+        assert(!galaga_start.player_one_tail[GALAGA_SHOTS_HIT]);
+    }
+    fprintf(stderr, "Score card, both demos, ranks and all 15 coin interrupts passed\n");
+}
+
 /* Start at the end of stage three with 100 points still pending. The
  * separate challenge award must be added once, even on a perfect run. */
 static void challenge_scores(const uint8_t *table)
@@ -170,10 +211,52 @@ static void challenge_scores(const uint8_t *table)
         assert(galaga_session.phase == GALAGA_RESULTS);
         assert(galaga_front.requests[hits == 40 ? 20 : 14]);
         assert(player_score() == 100u + bonus);
-        for (unsigned i = 0; i < 128; ++i) galaga_frame(table, 0u, 0u);
+        uint8_t reserves = galaga_front.reserves[0];
+        assert(galaga_start.delay == 6);
+        for (unsigned i = 0; i < 300 && galaga_session.phase != GALAGA_FLYING; ++i)
+            galaga_frame(table, 0u, 0u);
+        assert(galaga_session.phase == GALAGA_FLYING && galaga_swarm.entry);
+        assert(galaga_front.reserves[0] == reserves);
+        assert(galaga_start.player_one[GALAGA_STAGE_NUMBER] == 4);
         assert(player_score() == 100u + bonus && !galaga_start.score_events[GALAGA_HUNDREDS]);
     }
     fprintf(stderr, "Challenge results and one-time awards matched for 0 through 40 hits\n");
+}
+
+/* Start each entry independently, including the byte wrap to stage 0.
+ * Hide the fighter so a collision cannot interrupt the stream test. */
+static void stage_entries(const uint8_t *table)
+{
+    unsigned ordinary = 0, challenges = 0;
+    for (unsigned stage = 0; stage <= 255; ++stage) {
+        galaga_reset();
+        galaga_front.mode = GALAGA_PLAYING;
+        assert(galaga_begin_game(table, 2u));
+        galaga_start.delay = 0u;
+        assert(galaga_finish_start(table, 2u));
+        galaga_start.player_one[GALAGA_STAGE_NUMBER] = stage - 1;
+        galaga_announce_stage(table);
+        galaga_ready(table);
+        galaga_prompt.position[GALAGA_FIGHTER] = 0u;
+        for (unsigned frame = 0; frame < 5000; ++frame) {
+            galaga_frame(table, 0u, 0u);
+            if (galaga_session.phase == GALAGA_NEXT_STAGE) break;
+            if (galaga_start.player_one[GALAGA_STAGE_PHASE] && !galaga_swarm.entry &&
+                galaga_swarm.alive == 40u) break;
+        }
+        if ((stage & 3) == 3) {
+            assert(galaga_session.phase == GALAGA_NEXT_STAGE);
+            assert(galaga_start.player_one[GALAGA_STAGE_NUMBER] == (uint8_t)(stage + 1));
+            ++challenges;
+        } else {
+            assert(galaga_session.phase == GALAGA_FLYING);
+            assert(!galaga_swarm.entry && galaga_swarm.alive == 40);
+            ++ordinary;
+        }
+        assert(galaga_front.reserves[0] == 2 && !galaga_pilot.loss);
+    }
+    fprintf(stderr, "%u ordinary formations and %u challenge transitions passed\n",
+            ordinary, challenges);
 }
 
 /* No input after Start. Each hit consumes one life, then a new credit
@@ -212,7 +295,9 @@ int main(void)
     session(image + GALAGA_MESSAGE_TABLE, 1u);
     session(image + GALAGA_MESSAGE_TABLE, 2u);
     shot_reuse(image + GALAGA_MESSAGE_TABLE);
+    attract_loop(image + GALAGA_MESSAGE_TABLE);
     challenge_scores(image + GALAGA_MESSAGE_TABLE);
+    stage_entries(image + GALAGA_MESSAGE_TABLE);
     idle_game(image + GALAGA_MESSAGE_TABLE);
     return 0;
 }

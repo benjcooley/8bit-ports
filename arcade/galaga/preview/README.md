@@ -1,7 +1,6 @@
 # Galaga desktop preview
 
-Play stages 1 and 2 and the first challenge round from the
-[portable C source](../galaga_arcade.c). You can hit enemies in flight
+Play the [portable C version](../galaga_arcade.c) in SDL. Hit enemies in flight
 or after they join the formation. Expect attack runs and aimed fire once
 the formation has assembled. The last few enemies can make repeated dives.
 
@@ -36,10 +35,11 @@ once per shot. Two shots can be on screen at a time.
 | Reset to zero credits | R | |
 | Exit | Esc | |
 
-**The preview ends at the challenge results.** Press **R** to reset.
-Both starts play one pilot. After losing your last fighter, wait for the
-credit display to reappear and insert another coin. Boss capture, later
-stages and alternating turns are [unfinished](../UNFINISHED.md).
+After each challenge, wait about three seconds for the next stage.
+After GAME OVER, the score card, two demonstration runs and the rankings
+repeat. Press **5** at any point in that loop to insert another coin.
+Both starts play one pilot. Boss capture and alternating turns are
+[unfinished](../UNFINISHED.md).
 
 ## Display and timing
 
@@ -47,9 +47,12 @@ The launcher checks the size, CRC and SHA-1 of nine chips. It extracts
 539 message bytes at `$13F1–$160B`, three graphics banks, three color PROMs,
 notes from the sound processor and a waveform PROM. The C core runs
 the game logic. SDL mixes three voices at 48 kHz, with two sound updates
-per tick. A separate noise burst approximates the loss of a fighter.
-If the audio device cannot open, the preview reports the error
-and continues silently. Star positions and colors approximate the
+per tick. The opening tune uses all three voices. Playback buffers three
+frames before starting and waits for queue space to preserve every note.
+Demo effects stay silent. Inserting a coin still plays the credit cue.
+A separate noise burst approximates the loss of a fighter. If the audio
+device cannot open or stalls, the preview reports the error and continues
+silently. Star positions and colors approximate the
 separate hardware generator. Both display adapters use the same pattern.
 
 The host schedules a tick every 16.5 ms, about 60.6 Hz. A long pause
@@ -85,6 +88,7 @@ Scripted inputs check both starts, credits from 0 to 99, steering, fire
 presses and shot reuse. One replay fires during entry and checks blasts
 and scoring. Another waits until just before the first dive, loses one
 fighter, then clears both formations with 88 hits for **10,130 points**.
-The challenge replay then checks 11 hits, the final score of 12,330 and
-the reset prompt.
+The challenge replay checks 11 hits and 12,330 points, waits through the
+results and checks the score again as stage 4 enemies enter. A separate
+run buys a game during the second score-card demo after a complete loop.
 Controller tests exercise button mappings without a physical gamepad.

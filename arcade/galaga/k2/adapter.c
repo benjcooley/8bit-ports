@@ -46,7 +46,6 @@ static void clear_interior(void)
 #include "../sound.h"
 #include "../galaga_arcade.c"
 #include "../starfield.h"
-#include "../preview/finish.h"
 
 /* Each rear layer reads one of two 320-dot strips. The strip maps
  * begin at $30000, $30800, $31000 and $31800. Scrolling to the left
@@ -274,7 +273,6 @@ void k2_game(void)
         publish_stars();
         publish_sprites();
         galaga_frame((const uint8_t *)MESSAGES, credits, actions);
-        preview_finish();
         update_sound();
         second_half = 1u;
     }

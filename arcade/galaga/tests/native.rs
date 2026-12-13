@@ -168,7 +168,7 @@ fn main() {
     let extra = test_badges(&mut cpu, &symbols, video, extra);
     let (grid, extra) = extra.split_at(65536 * (65 + 130));
     test_grid(&mut cpu, &symbols, grid);
-    let (wave, extra) = extra.split_at(272 * 135);
+    let (wave, extra) = extra.split_at(1020 * 135);
     test_wave(&mut cpu, &symbols, wave);
     let extra = test_points(&mut cpu, &symbols, video, extra);
     let (&has_sub, extra) = extra.split_first().unwrap();
