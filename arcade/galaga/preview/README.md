@@ -46,14 +46,16 @@ Both starts play one pilot. Boss capture and alternating turns are
 The launcher checks the size, CRC and SHA-1 of nine chips. It extracts
 539 message bytes at `$13F1–$160B`, three graphics banks, three color PROMs,
 notes from the sound processor and a waveform PROM. The C core runs
-the game logic. SDL mixes three voices at 48 kHz, with two sound updates
-per tick. The opening tune uses all three voices. Playback buffers three
-frames before starting and waits for queue space to preserve every note.
-Demo effects stay silent. Inserting a coin still plays the credit cue.
-A separate noise burst approximates the loss of a fighter. If the audio
-device cannot open or stalls, the preview reports the error and continues
-silently. Star positions and colors approximate the
-separate hardware generator. Both display adapters use the same pattern.
+the game logic. SDL requests mono audio at 48 kHz. Its callback advances
+the three voices once per 396 samples (8.25 ms) and saves the unused part
+of each block for the next request. The music keeps time even when video
+runs at 60 Hz or pauses. A reset discards any remaining samples.
+
+Demo effects stay silent. Coins play a credit cue while the opening tune
+continues to advance underneath it. A separate noise burst approximates
+the loss of a fighter. If the audio device cannot open, the preview reports
+the error and continues silently. Both display adapters approximate the
+hardware star generator with the same pattern.
 
 The host schedules a tick every 16.5 ms, about 60.6 Hz. A long pause
 discards excess backlog. Coin and start taps advance one switch per
@@ -71,6 +73,19 @@ values use nominal resistor weights. See the
 for the chip order and display geometry.
 
 ## Checks
+
+To check playback on the local audio device, run
+
+```sh
+python3 -B ports/arcade/galaga/tests/sound.py ~/Downloads/galaga.zip --cc clang --device
+```
+
+The test compares all 332,640 opening samples during two 110 ms video
+stalls with a continuous reference. It checks the callback output before
+device conversion and sends silence to the speakers. Omit `--device` to
+run the sound CPU and buffer tests without opening an audio device.
+
+To check the game and display, run
 
 ```sh
 python3 -B ports/arcade/galaga/preview/run.py --check --cc clang

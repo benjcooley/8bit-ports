@@ -59,8 +59,8 @@ table, graphics, colors, sound sequences and waveforms from the archive.
   masked. It drains PS/2 scan codes and consumes one coin or start event per
   tick. A press and release of Space between polls still counts as a shot.
 
-The measured build has 24,101 code bytes, 2,082 constant bytes, 1,444 BSS
-bytes and 176 direct-page bytes. The single **678,325-byte PGZ** includes
+The measured build has 24,434 code bytes, 2,082 constant bytes, 1,508 BSS
+bytes and 176 direct-page bytes. The single **678,658-byte PGZ** includes
 524,288 bytes of precomputed small sprites. This trades storage for a
 shorter sprite update. Keep the generated image and archive local.
 
@@ -97,8 +97,8 @@ comparisons](../README.md#reproduce-the-checks) are separate.
 
 A local CPU trace measured work from the line-zero acknowledgement to
 the wait loop, plus the second sound update during the wait. On the clear
-replay, ticks 449–7,990 averaged 32,367 clocks and peaked at 61,629.
-The highest tick across all five runs took 85,785 of 105,000 clocks. No tick overran. The emulator completes DMA
+replay, ticks 449–7,990 averaged 34,212 clocks and peaked at 64,230.
+The highest tick across all five runs took 89,310 of 105,000 clocks. No tick overran. The emulator completes DMA
 synchronously and draws at frame end. Check DMA stalls, scanout, input
 and pacing on a physical K2 before relying on these timings. The model
 runs at 60 Hz, slightly slower than the 16.5 ms arcade tick.

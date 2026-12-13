@@ -84,11 +84,13 @@ and bonus illustrations. For live sprites the preview reads the object
 planes directly. `EB_HW_AUDIO_COMMAND` records sound requests, including
 repeated cues. IDs 0–23 correspond to the request block and 24 carries the
 credit increment. Command 25 triggers an approximation of the separate
-fighter explosion circuit. [The sequencer](sound.h) advances twice per frame.
-The desktop uses the supplied waveforms and K2 uses its square-wave PSG.
-Both adapters suppress demo effects while allowing the credit cue. The
-opening music and stage badge share the three voices. Priority for other
-overlapping commands is approximate.
+fighter explosion circuit. [The sequencer](sound.h) tracks music, effects
+and credits separately and combines them into three voices. Coins queue
+behind earlier credits. Music keeps its place while a higher-priority cue
+uses a voice. Both adapters suppress demo effects while allowing credit
+sounds. The desktop advances the supplied waveforms on the SDL audio
+clock. K2 updates its square-wave PSG twice per refresh. Some overlapping
+effects still use approximate priorities.
 
 [Star controls](starfield.h) select two of four banks, change one bank
 every eight ticks and ramp the scroll rate after launch. A [seeded
@@ -164,10 +166,15 @@ for 900 updates per isolated cue. It compares three voices over 17 cues
 (45,900 comparisons), checking volume, pitch while gated and waveform
 while audible. It also compares all three voices from the credit cue
 through the opening music and stage badge for 64 coin-to-start delays
-(173,760 comparisons). With `sdl2-config` installed, the [SDL queue
-check](tests/test_audio_queue.c) verifies silent demo effects and compares
-368,280 opening samples against uninterrupted playback while a simulated
-device drains the queue in 512-sample blocks.
+(173,760 comparisons). Another 54,090 comparisons cover extra coins,
+shots during the challenge music and an extra fighter awarded during
+regular and perfect challenge results.
+
+With `sdl2-config` installed, the [SDL callback check](tests/test_audio_callback.c)
+verifies silent demo effects, a partial-buffer reset and 368,280 samples
+of coin and opening audio across varying request sizes. Video stops
+entirely after Start in that test. Add [`--device`](preview/README.md#checks)
+to compare a live, muted output callback during two shorter video stalls.
 
 ## Size and timing
 

@@ -78,25 +78,80 @@ static void game_request(uint8_t cue, uint8_t value)
 #define EB_HW_AUDIO_COMMAND(cue, value) game_request(cue, value)
 #include "../galaga_arcade.c"
 
-/* Start during and after the credit jingle, covering every phase of the
- * 32-frame game clock. The badge must leave all three music parts intact. */
-static void opening(const uint8_t *messages, unsigned delay)
+static void reset_game(void)
 {
     sound_reset();
     memset(chip.memory + 0x6800, 0, 32);
     memset(chip.memory + 0x9a00, 0, 256);
     galaga_reset();
     starts = badges = 0;
+}
+
+static void compare_frame(unsigned cue, unsigned frame)
+{
+    for (unsigned half = 0; half < 2; ++half) {
+        sound_nmi();
+        sound_tick();
+        compare(cue, 2 * frame + half);
+    }
+}
+
+/* Start during and after the credit jingle, covering every phase of the
+ * 32-frame game clock. Extra coins temporarily take all three voices.
+ * Compare the entire tune so a pause or a restart also fails. */
+static void opening(const uint8_t *messages, unsigned delay, unsigned coin, unsigned count)
+{
+    reset_game();
+    uint8_t credits = 1;
     for (unsigned frame = 0; frame < delay + 420; ++frame) {
-        galaga_frame(messages, frame < delay, 0);
-        for (unsigned half = 0; half < 2; ++half) {
-            sound_nmi();
-            sound_tick();
-            compare(GALAGA_SOUND_START, 2 * frame + half);
-        }
+        if (frame == delay) credits = 0;
+        if (frame >= delay + coin && frame < delay + coin + count) ++credits;
+        galaga_frame(messages, credits, 0);
+        compare_frame(GALAGA_SOUND_START, frame);
     }
     assert(starts == 1 && badges == 1);
     assert(!audio_volume[0] && !audio_volume[1] && !audio_volume[2]);
+}
+
+/* The fighter can shoot during the stage-three heading. Fire uses the
+ * third voice, but the music has priority until its terminating tick.
+ * A late shot should still be audible when the heading tune finishes. */
+static void challenge_fire(const uint8_t *messages, unsigned delay)
+{
+    reset_game();
+    galaga_front.mode = GALAGA_PLAYING;
+    galaga_spawn_fighter(0);
+    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 2;
+    galaga_next_stage(messages);
+    assert(galaga_front.requests[GALAGA_SOUND_CHALLENGE]);
+    for (unsigned frame = 0; frame < 96; ++frame) {
+        galaga_frame(messages, 0, frame == delay ? EB_ACTION_PRIMARY : 0);
+        compare_frame(GALAGA_SOUND_CHALLENGE, frame);
+    }
+    assert(galaga_front.requests[GALAGA_SOUND_FIRE]);
+    assert(!audio_volume[0] && !audio_volume[1] && !audio_volume[2]);
+}
+
+/* The final hit can cross 20,000 just as the result music starts.
+ * The extra fighter takes priority, then the canon becomes audible
+ * on the note it would have reached without the award. */
+static void challenge_award(const uint8_t *messages, uint8_t hits)
+{
+    reset_game();
+    galaga_front.mode = GALAGA_PLAYING;
+    galaga_init_scores(2);
+    assert(galaga_finish_start(messages, 2));
+    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 3;
+    galaga_start.player_one[GALAGA_STAGE_PHASE] = 0;
+    galaga_session.phase = GALAGA_STAGE_CLEAR;
+    galaga_hits.airborne = hits;
+    galaga_start.score_events[GALAGA_HUNDREDS] = 200;
+    unsigned cue = hits == 40 ? 20 : 14;
+    for (unsigned frame = 0; frame < 420; ++frame) {
+        galaga_frame(messages, 0, 0);
+        compare_frame(cue, frame);
+    }
+    assert(galaga_front.requests[10] && galaga_front.requests[cue]);
 }
 
 int main(void)
@@ -130,7 +185,15 @@ int main(void)
     uint8_t messages[GALAGA_MESSAGE_BYTES];
     assert(fread(messages, sizeof messages, 1, stdin) == 1);
     comparisons = 0;
-    for (unsigned delay = 1; delay <= 64; ++delay) opening(messages, delay);
+    for (unsigned delay = 1; delay <= 64; ++delay) opening(messages, delay, 0, 0);
     printf("%u opening voice comparisons passed for 64 coin-to-start delays\n", comparisons);
+    comparisons = 0;
+    opening(messages, 1, 24, 1);
+    opening(messages, 1, 24, 2);
+    opening(messages, 1, 230, 1);
+    for (unsigned delay = 0; delay < 72; ++delay) challenge_fire(messages, delay);
+    challenge_award(messages, 39);
+    challenge_award(messages, 40);
+    printf("%u voice comparisons passed for extra credits, fire and awards during music\n", comparisons);
     return 0;
 }

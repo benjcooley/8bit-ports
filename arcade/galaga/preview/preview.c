@@ -142,7 +142,10 @@ static uint8_t pad[SDL_CONTROLLER_BUTTON_MAX], fire_tap;
  * 32-sample PROM waveforms, averaging two 96 kHz steps per output sample.
  * Phase is continuous across note changes. A DC blocker removes offsets
  * in the PROM values without a discontinuity between adjacent buffers. */
+enum { SOUND_RATE = 48000, SOUND_SAMPLES = 396 };
 static SDL_AudioDeviceID audio_device;
+static int16_t audio_block[SOUND_SAMPLES];
+static size_t audio_offset = sizeof audio_block;
 static uint16_t oscillator[3];
 static int32_t dc;
 static uint16_t noise;
@@ -153,7 +156,7 @@ static void render_audio(int16_t *samples)
     sound_tick();
     for (unsigned i = 0; i < 3; ++i)
         step[i] = sound_word(PHASE_STEPS + 2u * audio_pitch[i]);
-    for (unsigned at = 0; at < 396; ++at) {
+    for (unsigned at = 0; at < SOUND_SAMPLES; ++at) {
         int mix = 0;
         for (unsigned i = 0; i < 3; ++i) {
             if (!audio_volume[i] || !step[i]) continue;
@@ -177,49 +180,50 @@ static void render_audio(int16_t *samples)
     }
 }
 
-static void play_audio(void)
+/* The device owns the sound clock. A 60 Hz renderer would supply only
+ * 47,520 of the required 48,000 samples per second. Keep unused bytes
+ * across callbacks so the device buffer size never changes note timing.
+ * No allocations, locks, device calls or video work on the audio thread. */
+static void SDLCALL fill_audio(void *unused, Uint8 *out, int bytes)
 {
-    int16_t samples[792];
-    if (!audio_device) return;
-    render_audio(samples);
-    render_audio(samples + 396);
-    /* The OS drains device buffers independently of the video clock.
-     * Wait for space to keep every 16.5 ms block of the music intact.
-     * Bound the wait so a stalled device cannot freeze gameplay. */
-    Uint32 began = SDL_GetTicks();
-    while (SDL_GetQueuedAudioSize(audio_device) >= sizeof samples * 4u) {
-        if (SDL_GetTicks() - began >= 100u) {
-            fprintf(stderr, "Audio device stopped consuming samples\n");
-            SDL_CloseAudioDevice(audio_device);
-            audio_device = 0;
-            return;
+    (void)unused;
+    while (bytes > 0) {
+        if (audio_offset == sizeof audio_block) {
+            render_audio(audio_block);
+            audio_offset = 0;
         }
-        SDL_Delay(1);
+        size_t count = sizeof audio_block - audio_offset;
+        if (count > (size_t)bytes) count = (size_t)bytes;
+        memcpy(out, (const Uint8 *)audio_block + audio_offset, count);
+        audio_offset += count;
+        out += count;
+        bytes -= (int)count;
     }
-    if (SDL_QueueAudio(audio_device, samples, sizeof samples) < 0) {
-        fprintf(stderr, "Audio queue failed: %s\n", SDL_GetError());
-        SDL_CloseAudioDevice(audio_device);
-        audio_device = 0;
-        return;
-    }
-    if (SDL_GetAudioDeviceStatus(audio_device) == SDL_AUDIO_PAUSED &&
-        SDL_GetQueuedAudioSize(audio_device) >= sizeof samples * 3u)
-        SDL_PauseAudioDevice(audio_device, 0);
+}
+
+static SDL_AudioSpec audio_spec(void)
+{
+    SDL_AudioSpec output = {0};
+    output.freq = SOUND_RATE;
+    output.format = AUDIO_S16SYS;
+    output.channels = 1;
+    output.samples = 512;
+    output.callback = fill_audio;
+    return output;
 }
 
 static void reset(void)
 {
     credits = queued = fire_tap = 0;
     reset_stars();
+    if (audio_device) SDL_LockAudioDevice(audio_device);
     sound_reset();
+    audio_offset = sizeof audio_block;
     memset(oscillator, 0, sizeof oscillator);
     noise = 0x4000;
     dc = 0;
-    if (audio_device) {
-        SDL_PauseAudioDevice(audio_device, 1);
-        SDL_ClearQueuedAudio(audio_device);
-    }
     galaga_reset();
+    if (audio_device) SDL_UnlockAudioDevice(audio_device);
 }
 
 static void key_down(SDL_Keycode key)
@@ -272,8 +276,11 @@ static void tick(uint8_t held)
             credits -= button;
         }
     }
+    /* A tick can write several ordered voice commands. Serialize only
+     * the core update with the mixer, never rendering or waiting for SDL. */
+    if (audio_device) SDL_LockAudioDevice(audio_device);
     galaga_frame(messages, (uint8_t)((credits / 10) * 16 + credits % 10), held);
-    play_audio();
+    if (audio_device) SDL_UnlockAudioDevice(audio_device);
 }
 
 /* Both CPUs copy their sprite slots before movement. Render them into
@@ -333,15 +340,12 @@ static int play(void)
     SDL_RenderSetIntegerScale(renderer, SDL_TRUE);
     /* SDL sends a device-added event for every already attached pad. */
     SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
-    SDL_AudioSpec output = {0};
-    output.freq = 48000;
-    output.format = AUDIO_S16SYS;
-    output.channels = 1;
-    output.samples = 512;
+    SDL_AudioSpec output = audio_spec();
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
         audio_device = SDL_OpenAudioDevice(NULL, 0, &output, NULL, 0);
     if (!audio_device) fprintf(stderr, "Sound unavailable: %s\n", SDL_GetError());
     reset();
+    if (audio_device) SDL_PauseAudioDevice(audio_device, 0);
 
     /* One update per 384 × 264 clocks at 6.144 MHz. Limit backlog after
      * the window is dragged or the machine resumes from sleep. */

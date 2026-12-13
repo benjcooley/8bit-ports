@@ -27,8 +27,8 @@ boss team and loss replays as regressions.
 - Alternating turns, post-game statistics, initials entry and service mode.
   Both starts currently play the first pilot only. The attract loop shows
   factory rankings. Demo motion and timing still need a full board trace.
-- Exact star generator patterns, sound priority beyond the tested credit,
-  start and stage badge sequence, and physical K2 validation.
+- Exact star generator patterns, priorities for overlapping effects beyond
+  the [tested sound sequences](README.md#reproduce-the-checks), and physical K2 validation.
   Both adapters approximate the fighter explosion
   with noise. K2 approximates the other waveforms with square waves.
   The linked Z80 and 6502 programs are test builds.

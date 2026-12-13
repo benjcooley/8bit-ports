@@ -309,17 +309,17 @@ static int check_waves(int firing)
     return 1;
 }
 
-/* Exercise the desktop mixer without opening a device. Each game tick
- * normally queues two buffers. Check both polarities to reject DC. */
+/* Advance the sound clock by two interrupts per game tick without a
+ * live device. Check both polarities to reject DC. */
 static int audible_ticks(unsigned ticks)
 {
-    int16_t samples[396];
+    int16_t samples[SOUND_SAMPLES];
     int low = 0, high = 0;
     while (ticks--) {
         tick(0);
         for (unsigned half = 0; half < 2; ++half) {
             render_audio(samples);
-            for (unsigned i = 0; i < 396; ++i) {
+            for (unsigned i = 0; i < SOUND_SAMPLES; ++i) {
                 if (samples[i] < low) low = samples[i];
                 if (samples[i] > high) high = samples[i];
             }
@@ -336,9 +336,9 @@ static int check_audio(void)
     key_down(SDLK_1);
     CHECK(audible_ticks(120));
     key_down(SDLK_r);
-    int16_t samples[396];
+    int16_t samples[SOUND_SAMPLES];
     render_audio(samples);
-    for (unsigned i = 0; i < 396; ++i) CHECK(!samples[i]);
+    for (unsigned i = 0; i < SOUND_SAMPLES; ++i) CHECK(!samples[i]);
     return 1;
 }
 
