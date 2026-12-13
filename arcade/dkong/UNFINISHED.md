@@ -7,9 +7,27 @@ drain `dk_run_task` and call `dk_idle`. The translated code handles credits,
 one- and two-player starts, scores, the opening climb and jumps, the height
 screen and board setup. Phase 12 is the current stopping point.
 
-The custom display bindings are exercised in [tests/test_hw.c](tests/test_hw.c).
+The custom display and audio bindings are exercised in [tests/test_hw.c](tests/test_hw.c).
 The default 6502 and Z80 builds each ran 4,324 frames with 3,976 tile and
 sprite snapshots against the original through spawn.
+
+## Audio timing
+
+Bind `EB_HW_AUDIO_COMMAND(id, value)` before including the C file. The
+adapter receives each trigger as it happens. Keep repeated commands in
+order, including those issued while draining the foreground task queue.
+
+| Command | When the game sends it | Value |
+| --- | --- | --- |
+| `DK_AUDIO_COIN` | On a new coin press outside play, before the frame updates timers | Initial counter 3 |
+| `DK_AUDIO_IMPACT` | On landing and each of the five bounces | Initial counter 3 |
+| `DK_AUDIO_TUNE` | At the climb, end of the opening and height display | Tune 1, 15 or 2 |
+| `DK_AUDIO_MUSIC` | At first board setup and each bonus display task with a zero tens digit | Music 8 or 3 |
+
+Holding a coin input, polling a counter, decrementing a timer and clearing
+state produce no commands. The counters run even without a binding. The
+tests check these requests and their order. Sound synthesis and audible
+timing remain unverified.
 
 ## Next checkpoint
 

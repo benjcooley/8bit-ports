@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 static uint8_t actions[2], switches, samples;
-static uint8_t next_sprite, next_voice;
+static uint8_t next_sprite, next_voice, commits;
 static uint8_t player_order[6];
 static uint32_t pitch[3];
 static uint8_t volume[3], waveform[3];
@@ -33,6 +33,13 @@ static void record_voice(uint8_t channel, uint8_t wave, uint32_t step, uint8_t l
 #define EB_HW_ACTIONS sample
 #define EB_HW_SYSTEM() sample(2u)
 #define EB_HW_SPRITE_WRITE place
+static void publish_audio(void)
+{
+    assert(next_voice == 3u);
+    ++commits;
+}
+
+#define EB_HW_AUDIO_COMMIT publish_audio
 #define EB_HW_VOICE_WRITE record_voice
 #define EB_HW_TILE_BASE 0x8000u
 #define EB_HW_COLOR_BASE 0x8800u
@@ -91,7 +98,7 @@ int main(void)
     arcade_game.audio.effects[0].waveform = 9u;
     arcade_game.audio.effects[2].waveform = 3u;
     arcade_sound_stage();
-    assert(next_voice == 3u);
+    assert(next_voice == 3u && commits == 1u);
     assert(pitch[0] == 0x4321bu && pitch[1] == 0x98760u && pitch[2] == 0xedcb0u);
     assert(volume[0] == 5u && volume[1] == 10u && volume[2] == 15u);
     assert(waveform[0] == 1u && waveform[1] == 6u && waveform[2] == 3u);

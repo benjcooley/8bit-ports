@@ -12,6 +12,11 @@ driver supplies the timer updates.
 Using $A000 and $A400 removes 2,048 bytes of private buffers. The mapped
 6502 and Z80 builds each passed 402,136 comparisons.
 
+The same test records `EB_HW_AUDIO_COMMAND` writes. Slots 0–23 follow
+the sound request block and ID 24 carries the credit increment. It checks
+the skipped slot during clearing and both edges of the start pulse.
+Audio synthesis and the sound processor schedule remain open.
+
 ## Next checkpoint
 
 Trace the main CPU's stage setup at `$060F` and compare its first writes

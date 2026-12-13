@@ -27,6 +27,22 @@ agents. Read the cc8b C and platform port skills in the tools checkout.
   Use custom setup for graphics, audio and interrupt configuration. Keep
   full coordinates, palette and sprite flags separate. Compare hits and
   misses with both default and replacement sprite bindings.
+- Group hardware conditionals at the binding boundary. For optional sprite,
+  scroll and voice outputs, include `<cc8b_hw_output.h>` after binding them.
+  Missing outputs omit their arguments. Keep mutations, inputs, collisions
+  and required memory effects independent of presentation calls.
+- Select the smallest supported hardware pitch with a constant request
+  such as `#define TILE_STRIDE EB_HW_TILE_STRIDE(40u)`. Keep source RAM,
+  row templates and loop bounds at their original width. Test row padding.
+- Preserve ordered sound commands, voice gate edges and repeated cues.
+  Keep speech timing in the core and sample playback in the adapter. Check
+  the event sequence separately from rendered audio and mixer timing.
+- Compute a tile offset once. Use `EB_HW_TILE_OFFSET(x, y, stride)` for
+  row-major byte coordinates or a pure helper for a rotated or split map.
+  Reuse the saved cell for tile and color access and advance it in loops.
+  For repeated tile accesses, reuse `EB_HW_TILE_ADDR(cell)` with
+  `EB_HW_TILE_READ_AT` and `EB_HW_TILE_WRITE_AT`. Check generated arithmetic
+  and the exact order of device transactions.
 - Follow the replay procedure in `skills/cc8b-c/references/verification.md`.
   Record original-instruction checks separately from compiler comparisons.
   Count snapshots as well as ticks and disclose injected state and exclusions.

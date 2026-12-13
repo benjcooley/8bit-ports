@@ -6,6 +6,14 @@
 #include <stdint.h>
 #include <cc8b.h>
 #include <cc8b_hw.h>
+#include <cc8b_hw_audio.h>
+
+/* Send each trigger when the game issues it. Coin and impact carry the
+ * initial countdown. Tune and music carry the selected number. */
+enum {
+    DK_AUDIO_COIN = 0, DK_AUDIO_IMPACT = 1,
+    DK_AUDIO_TUNE = 2, DK_AUDIO_MUSIC = 3
+};
 
 enum {
     DK_STARTUP = 0, DK_ATTRACT = 1, DK_WAIT_START = 2, DK_PLAYING = 3,
@@ -259,7 +267,10 @@ static void dk_coin(uint8_t in2)
     }
     if (dk_game.coin_armed == 0u) return;
     dk_game.coin_armed = 0u;
-    if (dk_game.mode != DK_PLAYING) dk_game.coin_sound = 3u;
+    if (dk_game.mode != DK_PLAYING) {
+        dk_game.coin_sound = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_COIN, dk_game.coin_sound);
+    }
     ++dk_game.coins;
     if (dk_game.coins != dk_game.coins_needed) return;
     dk_game.coins = 0u;
@@ -582,6 +593,7 @@ static void dk_intro(void)
         DK_COMMIT_POSE(3u);
         dk_game.tune = 1u;
         dk_game.tune_ticks = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
         break;
     case 2:
         dk_climb();
@@ -605,6 +617,7 @@ static void dk_intro(void)
         dk_move_group(3u, 0xfcu);
         do { dk_shorten_ladder(); } while (dk_game.ladder_row != 10u);
         dk_game.impact = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_IMPACT, dk_game.impact);
         dk_draw_segments(dk_landing);
         EB_HW_TILE_WRITE(0x0aa, 0x10u);
         EB_HW_TILE_WRITE(0x08a, 0x10u);
@@ -622,6 +635,7 @@ static void dk_intro(void)
         }
         dk_game.bounce = 0u;
         dk_game.impact = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_IMPACT, dk_game.impact);
         --dk_game.jumps;
         dk_draw_segments(dk_tilts + (dk_game.jumps << 4));
         if (dk_game.jumps != 0u) return;
@@ -631,6 +645,7 @@ static void dk_intro(void)
         if (dk_game.wait_high == 144u) {
             dk_game.tune = 15u;
             dk_game.tune_ticks = 3u;
+            EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
             ++dk_pose[25];
             DK_COMMIT_POSE(6u);
         } else if (dk_game.wait_high == 24u) {
@@ -663,6 +678,7 @@ static void dk_height(void)
     dk_game.palette = 1u;
     dk_game.tune = 2u;
     dk_game.tune_ticks = 3u;
+    EB_HW_AUDIO_COMMAND(DK_AUDIO_TUNE, dk_game.tune);
     if (dk_game.active.height >= 6u) dk_game.active.height = 5u;
     if (dk_game.active.last_stage != stage) ++dk_game.active.height;
     dk_game.active.last_stage = stage;
@@ -821,6 +837,7 @@ static void dk_first_board(void)
     dk_enqueue(DK_BONUS, 1u);
     dk_game.palette = 2u;
     dk_game.music = 8u;
+    EB_HW_AUDIO_COMMAND(DK_AUDIO_MUSIC, dk_game.music);
     dk_draw_segments(dk_girders);
     dk_stage_init();
     dk_girder_objects();
@@ -903,8 +920,8 @@ static void dk_prepare_turn(void)
 }
 
 /* $0066..00DF. One vertical blank. The four arguments are the active-high
- * cabinet ports. Sound synthesis, DMA and the service ROM are outside this
- * slice. Expose the sound command counters to the adapter. */
+ * cabinet ports. Timer updates never retrigger sounds. Sound synthesis,
+ * DMA and the service ROM are outside this slice. */
 void dk_frame(uint8_t in0, uint8_t in1, uint8_t in2, uint8_t dip)
 {
     if (dk_game.no_credits == 0u) {
@@ -1096,6 +1113,7 @@ static void dk_show_bonus(void)
     lo = (uint8_t)(dk_game.bonus & 15u);
     if (hi == 0u) {
         dk_game.music = 3u;
+        EB_HW_AUDIO_COMMAND(DK_AUDIO_MUSIC, dk_game.music);
         EB_HW_TILE_WRITE(0xa6, 0x70u);
         EB_HW_TILE_WRITE(0x86, 0x70u);
         lo += 0x70u;

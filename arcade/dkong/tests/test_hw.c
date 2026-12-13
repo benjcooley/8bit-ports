@@ -5,6 +5,8 @@
 
 static uint8_t cells[1024], sprites[96][4], ports[3];
 static unsigned reads, writes, clears, samples;
+static unsigned commands;
+static void audio_command(uint8_t command, uint8_t value);
 
 static uint8_t sample(unsigned port)
 {
@@ -28,7 +30,36 @@ static void sprite(unsigned slot, uint8_t x, uint8_t y, uint8_t image, uint8_t p
 #define EB_HW_SPRITES_CLEAR() (++clears, memset(sprites, 0, sizeof sprites))
 #define EB_HW_ACTIONS(player) sample(player)
 #define EB_HW_SYSTEM() sample(2u)
+#define EB_HW_AUDIO_COMMAND audio_command
 #include "../dkong_arcade.c"
+
+/* Two coins, climb, landing and five bounces, end of intro, height screen
+ * and the first board. Check timer values at the trigger itself. The coin
+ * counter may already have decremented by the end of the same tick. */
+static const uint8_t opening[][2] = {
+    {DK_AUDIO_COIN, 3u}, {DK_AUDIO_COIN, 3u}, {DK_AUDIO_TUNE, 1u},
+    {DK_AUDIO_IMPACT, 3u}, {DK_AUDIO_IMPACT, 3u}, {DK_AUDIO_IMPACT, 3u},
+    {DK_AUDIO_IMPACT, 3u}, {DK_AUDIO_IMPACT, 3u}, {DK_AUDIO_IMPACT, 3u},
+    {DK_AUDIO_TUNE, 15u}, {DK_AUDIO_TUNE, 2u}, {DK_AUDIO_MUSIC, 8u}
+};
+enum { OPENING_COMMANDS = sizeof opening / sizeof opening[0] };
+
+static void audio_command(uint8_t command, uint8_t value)
+{
+    if (commands < OPENING_COMMANDS) {
+        assert(command == opening[commands][0] && value == opening[commands][1]);
+    } else {
+        assert(command == DK_AUDIO_MUSIC && value == 3u);
+    }
+    switch (command) {
+    case DK_AUDIO_COIN: assert(dk_game.coin_sound == 3u); break;
+    case DK_AUDIO_IMPACT: assert(dk_game.impact == 3u); break;
+    case DK_AUDIO_TUNE: assert(dk_game.tune == value && dk_game.tune_ticks == 3u); break;
+    case DK_AUDIO_MUSIC: assert(dk_game.music == value); break;
+    default: assert(0);
+    }
+    ++commands;
+}
 
 static void tick(uint8_t system)
 {
@@ -50,11 +81,16 @@ int main(void)
     for (i = 0u; i < 1024u; ++i) assert(cells[i] == 0x10u);
     assert(sprites[95][3] == 0u);
     tick(0u);
+    assert(commands == 0u);
     tick(EB_SYSTEM_COIN2);
+    assert(commands == 1u);
+    tick(EB_SYSTEM_COIN2);
+    assert(commands == 1u && dk_game.credits == 1u);
     tick(0u);
     ports[0] = EB_ACTION_PRIMARY | EB_ACTION_UP | EB_ACTION_RIGHT;
     ports[1] = EB_ACTION_SECOND | EB_ACTION_DOWN | EB_ACTION_LEFT;
     tick(EB_SYSTEM_COIN1);
+    assert(commands == 2u && dk_game.coin_sound == 2u);
     assert(dk_game.credits == 2u && dk_game.input == (DK_JUMP_EDGE | DK_UP | DK_RIGHT));
     dk_game.turn = 1u;
     tick(EB_SYSTEM_START2);
@@ -65,5 +101,21 @@ int main(void)
     assert(dk_game.phase == 12u && reads == 42u);
     assert(sprites[19][0] == 0x3fu && sprites[19][1] == 0x80u);
     assert(sprites[19][2] == 2u && sprites[19][3] == 0xf0u);
+    assert(commands == OPENING_COMMANDS);
+    tick(EB_SYSTEM_COIN1);
+    assert(commands == OPENING_COMMANDS && dk_game.credits == 1u);
+
+    /* Two queued countdown tasks can request the same music in one tick.
+     * Each request belongs to task execution, never to enqueue or polling. */
+    dk_game.bonus = 0x10u;
+    dk_enqueue(DK_BONUS, 1u);
+    dk_enqueue(DK_BONUS, 1u);
+    assert(commands == OPENING_COMMANDS);
+    assert(dk_run_task() != 0u && commands == OPENING_COMMANDS + 1u);
+    assert(dk_run_task() != 0u && commands == OPENING_COMMANDS + 2u);
+    assert(dk_run_task() == 0u && commands == OPENING_COMMANDS + 2u);
+    assert(dk_game.bonus == 0x08u);
+    dk_reset();
+    assert(commands == OPENING_COMMANDS + 2u);
     return 0;
 }

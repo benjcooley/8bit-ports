@@ -59,6 +59,7 @@
 #include <stddef.h>
 #include <cc8b.h>
 #include <cc8b_hw.h>
+#include <cc8b_hw_audio.h>
 
 /* -------------------------------------------------------------------------
  * Types and canonical game state.
@@ -3767,6 +3768,8 @@ void arcade_sound_stage(void)
     ARCADE_VOICE(1u, 5u, 0u);
     ARCADE_VOICE(2u, 10u, 0u);
 #undef ARCADE_VOICE
+    /* Publish all voices together. Sustain phase across successive ticks. */
+    EB_HW_AUDIO_COMMIT();
 #else
     uint8_t i;
     for (i = 0u; i < 16u; ++i)

@@ -70,7 +70,9 @@ direction masks, five system switches and cabinet type.
   The adapter applies the screen origin, orientation and hardware encoding.
 - `EB_HW_VOICE_WRITE` receives the previous tick's three voices in order.
   Waveforms range from 0 to 7. Pitch is a 20-bit phase increment per 96 kHz
-  sample and volume ranges from 0 to 15.
+  sample and volume ranges from 0 to 15. With a voice writer bound,
+  `EB_HW_AUDIO_COMMIT()` publishes the three voices together after the last
+  write. The built-in presentation bank is unchanged when unbound.
 
 Run `python3 -B ports/arcade/pacman/tests/hw_budget.py` from the tools root
 to measure the marginal cost of each binding on a flat 6502. The test uses
@@ -169,37 +171,37 @@ outcome.
 
 | CPU and build | CODE bytes | Static instructions | Mean instructions/frame | Mean clocks/frame | Peak clocks/frame |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 baseline | 17,958 | 8,465 | 2,885 | 25,722 | 41,053 |
-| Z80 size | 15,968 | 7,172 | 3,285 | 30,143 | 47,716 |
-| Z80 balanced (default) | 16,304 | 7,385 | 2,989 | 26,778 | 43,646 |
-| 6502 baseline | 22,893 | 10,793 | 4,243 | 13,011 | 21,071 |
-| 6502 size | 20,032 | 9,089 | 4,629 | 15,182 | 24,619 |
-| 6502 balanced (default) | 20,604 | 9,479 | 4,311 | 13,299 | 21,883 |
+| Z80 baseline | 17,170 | 8,264 | 2,771 | 24,393 | 38,677 |
+| Z80 size | 15,334 | 7,029 | 3,170 | 28,830 | 45,292 |
+| Z80 balanced (default) | 15,649 | 7,231 | 2,878 | 25,506 | 41,241 |
+| 6502 baseline | 21,758 | 10,235 | 3,535 | 10,879 | 18,032 |
+| 6502 size | 19,186 | 8,706 | 3,832 | 12,490 | 20,673 |
+| 6502 balanced (default) | 19,605 | 8,993 | 3,553 | 10,890 | 18,423 |
 
 Clocks are Z80 T-states or 6502 cycles. The original board allows 50,688
 T-states per frame. All three Z80 builds stayed within budget for the
 4,360 direct-play samples and 8,796 active front-end samples. The balanced
-direct-play peak left **7,042 T-states**. The balanced front-end peak was
-42,868 T-states. Initialization and full redraws can take several frame periods.
+direct-play peak left **9,447 T-states**. The balanced front-end peak was
+40,850 T-states. Initialization and full redraws can take several frame periods.
 
-For direct play, the balanced Z80 build uses 336 more code bytes than the
-size build and **11.2% fewer T-states**. The flat 6502 balanced build uses
-572 more bytes and **12.4% fewer cycles**.
+For direct play, the balanced Z80 build uses 315 more code bytes than the
+size build and **11.5% fewer T-states**. The flat 6502 balanced build uses
+419 more bytes and **12.8% fewer cycles**.
 
 Compare the original 16 KiB program with the **whole linked image**.
-Balanced Z80 CODE fits in 16 KiB with 80 bytes to spare. Including constants,
-the image is **19,237 bytes**, 2,853 above the original. The size build
-is **18,901 bytes**, 2,517 above the original. All six images contain the same 20
+Balanced Z80 CODE fits in 16 KiB with 735 bytes to spare. Including constants,
+the image is **18,582 bytes**, 2,198 above the original. The size build
+is **18,267 bytes**, 1,883 above the original. All six images contain the same 20
 [verified tables](tests/REFERENCE_PROVENANCE.md#check-constants-in-the-linked-images)
 totaling 2,933 bytes. Z80 CODE includes 218 bytes of switch addresses.
 The 6502 puts 320 dispatch bytes in RODATA, bringing the balanced flat image
-to **23,857 bytes**.
+to **22,858 bytes**.
 
 Z80 uses 2,801 bytes of BSS. The flat 6502 uses 2,659 BSS bytes and 164
 zero-page bytes, including 24 bytes of persistent sprite state, scratch,
 alignment and overlapping call frames. Both initializers are empty.
 The X16 adapter reserves its own zero-page ranges. Its balanced core
-uses **22,665 code bytes** and 2,800 BSS bytes. The 2,383 adapter bytes
+uses **22,161 code bytes** and 2,800 BSS bytes. The 2,383 adapter bytes
 are separate from all core figures.
 
 The arcade board read its own program to choose frightened ghost directions.
@@ -268,7 +270,7 @@ build emits exactly two, both at the queue accesses.
 The Commander X16 port has a dedicated loader, banked state,
 VERA tiles/sprites, PCM audio, keyboard/controller input and hardware timing.
 Build and run it with `make -C ports/arcade/pacman x16-run`. The resulting
-`build/arcade-x16/single/PACMAN.PRG` (24,734 bytes) includes all required
+`build/arcade-x16/single/PACMAN.PRG` (24,408 bytes) includes all required
 graphics and audio. See the [X16 guide](X16.md) for controls, memory use
 and current hardware limits.
 

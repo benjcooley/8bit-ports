@@ -26,6 +26,15 @@ static void illustration(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint
     ++sprites;
 }
 
+static uint8_t command_id[32], command_value[32], commands;
+static void record_command(uint8_t id, uint8_t value)
+{
+    assert(commands < 32u);
+    command_id[commands] = id;
+    command_value[commands++] = value;
+}
+
+#define EB_HW_AUDIO_COMMAND record_command
 #define EB_HW_SPRITE_WRITE illustration
 #define EB_HW_SPRITES_CLEAR() (++clears)
 #define EB_HW_TILE_WRITE(cell, value) record(0u, (cell), (value))
@@ -72,15 +81,50 @@ int main(void)
         table[2u * i + 1u] = 0x14u;
     }
     table[61] = 0x81u;
+    /* Walk through offset zero. The terminator still returns the next
+     * board address, even if it is outside the plane. An additional
+     * character must fail before it can write to either plane. */
+    table[62] = 7u;
+    table[63] = 0x41u;
+    table[64] = 0x30u;
+    table[65] = 0x2fu;
+    count = 0u;
+    assert(galaga_draw_message(table, 1u, 0x8020u) == 0x7fe0u);
+    assert(count == 4u);
+    expect(0u, 0u, 0x20u, 10u);
+    expect(1u, 1u, 0x20u, 7u);
+    expect(2u, 0u, 0u, 0u);
+    expect(3u, 1u, 0u, 7u);
+    count = 0u;
+    assert(galaga_draw_message(table, 1u, 0x8000u) == 0u);
+    assert(count == 2u);
     table[63] = 0x2fu;
     count = 0u;
     galaga_start_prompt(table, 2u, 3u);
     assert(sprites == 3u && clears == 0u);
     count = 0u;
+    commands = 0u;
     galaga_front.mode = GALAGA_WAIT_START;
     assert(galaga_begin_game(table, 2u) == 0u && clears == 0u);
+    assert(commands == 0u);
     galaga_front.mode = GALAGA_PLAYING;
     galaga_begin_game(table, 2u);
     assert(clears == 1u);
+    assert(commands == 3u);
+    assert(command_id[0] == 23u && command_value[0] == GALAGA_PLAYING);
+    assert(command_id[1] == 23u && command_value[1] == 0u);
+    assert(command_id[2] == 11u && command_value[2] == 1u);
+
+    count = 0u;
+    commands = 0u;
+    galaga_front.mode = GALAGA_ATTRACT;
+    galaga_front.last_credits = 0u;
+    galaga_credit_task(1u);
+    assert(commands == 24u);
+    for (i = 0u; i < 23u; ++i) {
+        assert(command_id[i] == (i < 8u ? i : i + 1u));
+        assert(command_value[i] == 0u);
+    }
+    assert(command_id[23] == GALAGA_SOUND_COIN && command_value[23] == 1u);
     return 0;
 }

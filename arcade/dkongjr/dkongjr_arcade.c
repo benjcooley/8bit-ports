@@ -5,6 +5,9 @@
 #include <cc8b.h>
 #include <cc8b_hw.h>
 
+/* Display bindings and state layout. The default sparse outputs keep their
+ * original positions for comparison. A target writer owns its output instead,
+ * so the corresponding fields take no space in the game record. */
 typedef struct {
     uint8_t x, code, palette, y;
 } dkjr_sprite_t;
@@ -43,7 +46,9 @@ typedef struct {
 static dkjr_game_t dkjr_game;
 
 /* The display advances by -32 cells per column. Keep sparse output for
- * reference probes, or send it straight to the target's tile writer. */
+ * reference probes, or send it straight to the target's tile writer.
+ * The two pair macros are standalone blocks. Pass ordinary locals only.
+ * The score writer advances its cursor by two digits. */
 #ifdef EB_HW_TILE_WRITE
 #define DKJR_LIFE(index, tile) EB_HW_TILE_WRITE((uint16_t)(0xe2u - 32u * (index)), (tile))
 static inline void dkjr_label_tile(uint8_t index, uint8_t tile)
@@ -53,9 +58,45 @@ static inline void dkjr_label_tile(uint8_t index, uint8_t tile)
     EB_HW_TILE_WRITE((uint16_t)(cell - 32u * index), tile);
 }
 #define DKJR_LABEL(index, tile) dkjr_label_tile((index), (tile))
+
+typedef uint16_t dkjr_score_cell_t;
+#define DKJR_SCORE_START(base) ((base) == 0u ? 0x381u : ((base) == 3u ? 0x121u : 0x241u))
+#define DKJR_SCORE_PAIR(cell, digits) { \
+    EB_HW_TILE_WRITE((cell), (uint8_t)((digits) >> 4)); \
+    EB_HW_TILE_WRITE((uint16_t)((cell) - 32u), (uint8_t)((digits) & 15u)); \
+    (cell) = (uint16_t)((cell) - 64u); \
+}
 #else
 #define DKJR_LIFE(index, tile) (dkjr_game.life_tiles[(index)] = (tile))
 #define DKJR_LABEL(index, tile) (dkjr_game.labels[(index)] = (tile))
+
+typedef uint8_t dkjr_score_cell_t;
+#define DKJR_SCORE_START(base) ((uint8_t)((base) + (base)))
+#define DKJR_SCORE_PAIR(cell, digits) { \
+    dkjr_game.score_tiles[(cell)++] = (digits) >> 4; \
+    dkjr_game.score_tiles[(cell)++] = (digits) & 15u; \
+}
+#endif
+
+/* Four bytes per original sprite slot, starting at $6900. */
+#ifdef EB_HW_SPRITE_WRITE
+#define DKJR_PLAYER_PAIR(primary, partner, spacing) { \
+    EB_HW_SPRITE_WRITE(19u, (uint8_t)(dkjr_game.player.x + (spacing)), \
+        dkjr_game.player.y, (primary), 7u); \
+    EB_HW_SPRITE_WRITE(21u, (uint8_t)(dkjr_game.player.x - (spacing)), \
+        dkjr_game.player.y, (partner), 7u); \
+}
+#else
+#define DKJR_PLAYER_PAIR(primary, partner, spacing) { \
+    dkjr_game.first.x = (uint8_t)(dkjr_game.player.x + (spacing)); \
+    dkjr_game.second.x = (uint8_t)(dkjr_game.player.x - (spacing)); \
+    dkjr_game.first.code = (primary); \
+    dkjr_game.second.code = (partner); \
+    dkjr_game.first.palette = 7u; \
+    dkjr_game.second.palette = 7u; \
+    dkjr_game.first.y = dkjr_game.player.y; \
+    dkjr_game.second.y = dkjr_game.player.y; \
+}
 #endif
 
 /* $0291..02A3. An empty slot has bit 7 set in its first byte. Keep the
@@ -82,22 +123,11 @@ void dkjr_enqueue(uint8_t kind, uint8_t parameter)
  * Draw the high digit first, starting with the most significant byte. */
 static void dkjr_draw_score(uint8_t base)
 {
-#ifdef EB_HW_TILE_WRITE
-    uint16_t cell = base == 0u ? 0x381u : (base == 3u ? 0x121u : 0x241u);
-#else
-    uint8_t tile = (uint8_t)(base + base);
-#endif
+    dkjr_score_cell_t cell = DKJR_SCORE_START(base);
     uint8_t i = (uint8_t)(base + 3u);
     do {
         uint8_t digits = dkjr_game.scores[--i];
-#ifdef EB_HW_TILE_WRITE
-        EB_HW_TILE_WRITE(cell, (uint8_t)(digits >> 4));
-        EB_HW_TILE_WRITE((uint16_t)(cell - 32u), (uint8_t)(digits & 15u));
-        cell = (uint16_t)(cell - 64u);
-#else
-        dkjr_game.score_tiles[tile++] = digits >> 4;
-        dkjr_game.score_tiles[tile++] = digits & 15u;
-#endif
+        DKJR_SCORE_PAIR(cell, digits);
     } while (i != base);
 }
 
@@ -334,22 +364,7 @@ void dkjr_player_sprites(void)
     uint8_t code = (uint8_t)(((pose & 0x7fu) + 0x64u) | (pose & 0x80u));
     uint8_t offset = 8u;
     if ((code & 0x80u) != 0u) offset = 0xf8u;
-#ifdef EB_HW_SPRITE_WRITE
-    /* Four bytes per original slot, starting at $6900. */
-    EB_HW_SPRITE_WRITE(19u, (uint8_t)(dkjr_game.player.x + offset),
-        dkjr_game.player.y, pose, 7u);
-    EB_HW_SPRITE_WRITE(21u, (uint8_t)(dkjr_game.player.x - offset),
-        dkjr_game.player.y, code, 7u);
-#else
-    dkjr_game.first.x = (uint8_t)(dkjr_game.player.x + offset);
-    dkjr_game.second.x = (uint8_t)(dkjr_game.player.x - offset);
-    dkjr_game.first.code = pose;
-    dkjr_game.second.code = code;
-    dkjr_game.first.palette = 7u;
-    dkjr_game.second.palette = 7u;
-    dkjr_game.first.y = dkjr_game.player.y;
-    dkjr_game.second.y = dkjr_game.player.y;
-#endif
+    DKJR_PLAYER_PAIR(pose, code, offset);
 }
 
 /* $1247..127B. Return the requested task in DE order on expiry, even
