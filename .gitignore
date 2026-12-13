@@ -10,6 +10,7 @@
 !/c64/shared/
 !/c64/impossible_mission/
 !/tests/support/
+!/shared/x16/
 !/images/pacman-x16.png
 
 # Keep ROMs and generated disassemblies local, for all ports.
