@@ -457,6 +457,7 @@ int main(int argc, char **argv)
                           (uint16_t)sizeof(ess_tables), 0xe000u, phrases[k]);
             while (ab_ess.active && ticks < 80000) {
                 int8_t s = c64_ess_step(&ab_ess);
+                assert(s >= -112 && s <= 127); /* Never wrap +128 to -128 */
                 energy += (double)s * (double)s;
                 ++ticks;
             }

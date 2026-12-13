@@ -330,7 +330,7 @@ static void c64_ess_period_done(c64_ess_t *e)
     }
 }
 
-/* Advance one ESS tick (~10,126 Hz) and return signed 8-bit PCM sample (-112..+128). */
+/* Advance one ESS tick (~10,126 Hz) and return signed 8-bit PCM sample (-112..+127). */
 static int8_t c64_ess_step(c64_ess_t *e)
 {
     if (!e->active) return 0;
@@ -360,7 +360,10 @@ static int8_t c64_ess_step(c64_ess_t *e)
         e->last_sample = 7u;
         e->active = 0u;
     }
-    return (int8_t)(((int)e->last_sample - 7) * 16);
+    {
+        int s = ((int)e->last_sample - 7) * 16;
+        return (int8_t)(s > 127 ? 127 : s);
+    }
 }
 
 #endif /* C64_ESS_H */

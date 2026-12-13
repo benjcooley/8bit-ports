@@ -103,25 +103,67 @@ static int load_game_assets(const char *path)
     return 1;
 }
 
-/* Compute VIC-II $D01E sprite-to-sprite bounding overlap mask for host play. */
+/* Test whether logical sprite s has a non-transparent pixel at VIC coord (vx, vy). */
+static uint8_t im_host_spr_pixel(uint8_t s, int vx, int vy)
+{
+    uint8_t bit = im_bit_mask[s];
+    int lx = vx - (int)im_spr_get_x(s);
+    int ly = vy - (int)im_sprites.y[s];
+    const uint8_t *spr;
+    uint8_t byte_val;
+
+    if ((im_sprites.expand_x & bit) != 0u) lx >>= 1;
+    if ((im_sprites.expand_y & bit) != 0u) ly >>= 1;
+    if (lx < 0 || lx >= 24 || ly < 0 || ly >= 21) return 0u;
+    if ((im_sprites.flip_x & bit) != 0u && s >= 1u && s <= 3u) {
+        lx = 23 - lx;
+    }
+    spr = &vic_bank1[(uint16_t)im_sprites.image[s] * 64u + (uint16_t)ly * 3u];
+    byte_val = spr[lx >> 3];
+    if ((im_sprites.multicolor & bit) != 0u) {
+        uint8_t shift = (uint8_t)(6u - (uint8_t)(lx & 6));
+        return (uint8_t)(((byte_val >> shift) & 0x03u) != 0u);
+    }
+    return (uint8_t)((byte_val & (0x80u >> (lx & 7))) != 0u);
+}
+
+/* Compute pixel-exact VIC-II $D01E sprite-to-sprite overlap mask for host play.
+ * Pixel-level checks are essential because robots ($C0..$C6, pixels in x=4..17)
+ * fire plasma ($16/$17 at robot_x+18 / robot_x-44) whose 24x21 bounding boxes
+ * overlap by 6 transparent margin pixels while actual pixels never touch. */
 static uint8_t im_host_sprite_overlap(void)
 {
     uint8_t mask = 0u;
     uint8_t a, b;
     for (a = 0u; a < IM_SPRITE_COUNT; ++a) {
-        if ((im_sprites.enabled & im_bit_mask[a]) == 0u) continue;
+        int ax, ay, aw, ah;
+        if ((im_sprites.enabled & im_bit_mask[a]) == 0u || im_sprites.y[a] == 0u) continue;
+        ax = (int)im_spr_get_x(a);
+        ay = (int)im_sprites.y[a];
+        aw = (im_sprites.expand_x & im_bit_mask[a]) ? 48 : 24;
+        ah = (im_sprites.expand_y & im_bit_mask[a]) ? 42 : 21;
         for (b = (uint8_t)(a + 1u); b < IM_SPRITE_COUNT; ++b) {
-            int ax, bx, aw, bw, ay, by, ah, bh;
-            if ((im_sprites.enabled & im_bit_mask[b]) == 0u) continue;
-            ax = (int)im_spr_get_x(a);
+            int bx, by, bw, bh, x0, y0, x1, y1, x, y;
+            int hit = 0;
+            if ((im_sprites.enabled & im_bit_mask[b]) == 0u || im_sprites.y[b] == 0u) continue;
             bx = (int)im_spr_get_x(b);
-            aw = (im_sprites.expand_x & im_bit_mask[a]) ? 48 : 24;
-            bw = (im_sprites.expand_x & im_bit_mask[b]) ? 48 : 24;
-            ay = (int)im_sprites.y[a];
             by = (int)im_sprites.y[b];
-            ah = (im_sprites.expand_y & im_bit_mask[a]) ? 42 : 21;
+            bw = (im_sprites.expand_x & im_bit_mask[b]) ? 48 : 24;
             bh = (im_sprites.expand_y & im_bit_mask[b]) ? 42 : 21;
-            if (ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah) {
+            x0 = ax > bx ? ax : bx;
+            y0 = ay > by ? ay : by;
+            x1 = (ax + aw) < (bx + bw) ? (ax + aw) : (bx + bw);
+            y1 = (ay + ah) < (by + bh) ? (ay + ah) : (by + bh);
+            if (x0 >= x1 || y0 >= y1) continue;
+            for (y = y0; y < y1 && !hit; ++y) {
+                for (x = x0; x < x1; ++x) {
+                    if (im_host_spr_pixel(a, x, y) && im_host_spr_pixel(b, x, y)) {
+                        hit = 1;
+                        break;
+                    }
+                }
+            }
+            if (hit) {
                 mask |= (uint8_t)(im_bit_mask[a] | im_bit_mask[b]);
             }
         }
@@ -286,18 +328,25 @@ int main(int argc, char **argv)
     SDL_AudioSpec want, have;
     SDL_AudioDeviceID adev;
     uint32_t ess_acc = 0u;
-    int8_t ess_cur = 0;
+    int32_t ess_prev = 0;
+    int32_t ess_cur = 0;
+    int32_t ess_lp = 0;
     uint8_t intro_stage = 0u;
     uint8_t intro_wait = 0u;
-    uint32_t next_tick;
+    uint32_t start_tick;
+    uint32_t frame_num = 0u;
 
     memset(&want, 0, sizeof(want));
     want.freq = 48000;
     want.format = AUDIO_S16SYS;
     want.channels = 1;
-    want.samples = 1024;
+    want.samples = 512;
     adev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (adev != 0) {
+        /* Pre-buffer 2 frames (33ms) of silence so CoreAudio never underruns on frame 0. */
+        memset(pcm, 0, sizeof(pcm));
+        SDL_QueueAudio(adev, pcm, sizeof(pcm));
+        SDL_QueueAudio(adev, pcm, sizeof(pcm));
         SDL_PauseAudioDevice(adev, 0);
     }
 
@@ -317,7 +366,7 @@ int main(int argc, char **argv)
                       (uint16_t)sizeof(ess_tables), 0xe000u, 2u);
     }
 
-    next_tick = SDL_GetTicks();
+    start_tick = SDL_GetTicks();
     {
         int running = 1;
         while (running) {
@@ -391,18 +440,23 @@ int main(int argc, char **argv)
                 }
             }
 
-            if (adev != 0 && SDL_GetQueuedAudioSize(adev) < 48000u / 4u) {
+            if (adev != 0 && SDL_GetQueuedAudioSize(adev) < 48000u / 2u) {
                 int i;
                 c64_sid_render(&host_sid, host_sid_regs, pcm, 800);
-                if (host_ess.active) {
+                if (host_ess.active || ess_lp != 0) {
                     for (i = 0; i < 800; ++i) {
+                        int32_t interp;
                         ess_acc += 10126u;
                         while (ess_acc >= 48000u) {
                             ess_acc -= 48000u;
-                            ess_cur = c64_ess_step(&host_ess);
+                            ess_prev = ess_cur;
+                            ess_cur = host_ess.active ? (int32_t)c64_ess_step(&host_ess) * 140 : 0;
                         }
+                        interp = ess_prev + (int32_t)(((int64_t)(ess_cur - ess_prev) * (int64_t)ess_acc) / 48000);
+                        /* Gentle 1-pole low-pass (~4.5 kHz) matching C64 analog audio stage. */
+                        ess_lp += (interp - ess_lp) >> 2;
                         {
-                            int32_t mixed = (int32_t)pcm[i] + ((int32_t)ess_cur * 140);
+                            int32_t mixed = (int32_t)pcm[i] + ess_lp;
                             if (mixed > 32767) mixed = 32767;
                             if (mixed < -32768) mixed = -32768;
                             pcm[i] = (int16_t)mixed;
@@ -419,13 +473,15 @@ int main(int argc, char **argv)
             SDL_RenderCopy(ren, tex, NULL, NULL);
             SDL_RenderPresent(ren);
 
-            next_tick += 16u;
+            ++frame_num;
             {
-                int32_t rem = (int32_t)(next_tick - SDL_GetTicks());
+                uint32_t target_tick = start_tick + (uint32_t)((uint64_t)frame_num * 1000u / 60u);
+                int32_t rem = (int32_t)(target_tick - SDL_GetTicks());
                 if (rem > 0) {
                     SDL_Delay((uint32_t)rem);
                 } else if (rem < -100) {
-                    next_tick = SDL_GetTicks();
+                    start_tick = SDL_GetTicks();
+                    frame_num = 0u;
                 }
             }
         }
