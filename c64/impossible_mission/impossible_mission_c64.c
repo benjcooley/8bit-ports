@@ -1483,7 +1483,7 @@ void im_scroll_shaft_down_screen(void)
 /* $7612: Paint 17 Color RAM cells on row (1..14) for side (0=right, 1=left). */
 static void im_paint_shaft_row17(uint8_t side, uint8_t row_idx, uint8_t color)
 {
-    uint16_t base = (uint16_t)((uint16_t)(row_idx + 1u) * 40u);
+    uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(row_idx + 1u), IM_SCREEN_COLS);
     uint8_t col = im_side_full[side];
     uint8_t i;
     for (i = 0u; i < 17u; ++i) {
@@ -1520,7 +1520,7 @@ void im_scroll_shaft_down_color(void)
             }
         }
         if (rock_row != 0xffu) {
-            uint16_t base = (uint16_t)((uint16_t)(rock_row + 1u) * 40u);
+            uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(rock_row + 1u), IM_SCREEN_COLS);
             uint8_t col = im_side_inner[side];
             uint8_t i;
             for (i = 0u; i < 16u; ++i) {
@@ -2358,7 +2358,7 @@ void im_init_mission(uint8_t raster)
 /* $AC1B..$AC4D helper: compute 40-column offset row * 40 + col. */
 static uint16_t im_rowcol_off(uint8_t row, uint8_t col)
 {
-    return (uint16_t)((uint16_t)row * 40u + (uint16_t)col);
+    return EB_HW_TILE_OFFSET(col, row, IM_SCREEN_COLS);
 }
 
 /* $A6FF: Shared zero-page descriptor cursor over im_room_heap. */
@@ -3219,7 +3219,7 @@ uint8_t im_tile_solid(uint16_t x9, uint8_t y, uint8_t *out_tile, uint16_t *out_o
     if (col >= IM_SCREEN_COLS) {
         return 0u;
     }
-    off = (uint16_t)((uint16_t)row * 40u + (uint16_t)col);
+    off = EB_HW_TILE_OFFSET(col, row, IM_SCREEN_COLS);
     tile = im_screen[off];
     if (out_tile) *out_tile = tile;
     if (out_off) *out_off = off;
