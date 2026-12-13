@@ -66,8 +66,109 @@ static c64_ess_t host_ess;
 static uint8_t host_title_active;
 static uint8_t host_intro_active;
 static uint8_t host_elvin_active;
+static uint8_t host_score_decorated;
 static uint8_t host_death_stage_timer;
 static uint32_t host_erode_rng = 0x12345678u;
+
+/* $B78A..$B9FA: Authentic 1984 C64 5-panel chrome-blue riveted end-of-game score screen. */
+static void host_score_put_u16(uint16_t off, uint16_t val)
+{
+    uint8_t d = 4u;
+    for (;;) {
+        im_screen[off + d] = (uint8_t)(0x8bu + (uint8_t)(val % 10u));
+        im_color[off + d] = 0x01u;
+        val = (uint16_t)(val / 10u);
+        if (val == 0u || d == 0u) break;
+        --d;
+    }
+}
+
+static void host_score_draw_box(uint8_t top_row, uint8_t bot_row)
+{
+    uint8_t c, r;
+    uint16_t o = im_rowcol_off(top_row, 0u);
+    im_screen[o + 0u] = 0xc8u; im_screen[o + 1u] = 0xc9u;
+    for (c = 2u; c < 38u; ++c) im_screen[o + c] = 0xcau;
+    im_screen[o + 38u] = 0xcbu; im_screen[o + 39u] = 0xccu;
+    im_screen[o + 4u] = 0xdau; im_screen[o + 6u] = 0xdau; im_screen[o + 8u] = 0xdau;
+    im_screen[o + 31u] = 0xdau; im_screen[o + 33u] = 0xdau; im_screen[o + 35u] = 0xdau;
+
+    for (r = (uint8_t)(top_row + 1u); r < bot_row; ++r) {
+        o = im_rowcol_off(r, 0u);
+        im_screen[o + 0u] = 0xcdu;
+        im_screen[o + 1u] = (r == (uint8_t)(bot_row - 1u)) ? 0xceu : 0xd8u;
+        im_screen[o + 38u] = (r == (uint8_t)(bot_row - 1u)) ? 0xcfu : 0xd7u;
+        im_screen[o + 39u] = 0xd0u;
+    }
+
+    o = im_rowcol_off(bot_row, 0u);
+    im_screen[o + 0u] = 0xd1u; im_screen[o + 1u] = 0xd2u;
+    for (c = 2u; c < 38u; ++c) im_screen[o + c] = 0xd3u;
+    im_screen[o + 38u] = 0xd5u; im_screen[o + 39u] = 0xd6u;
+    im_screen[o + 4u] = 0xd4u; im_screen[o + 6u] = 0xd4u; im_screen[o + 8u] = 0xd4u;
+    im_screen[o + 31u] = 0xd4u; im_screen[o + 33u] = 0xd4u; im_screen[o + 35u] = 0xd4u;
+}
+
+static void host_score_decorate(void)
+{
+    uint8_t i;
+    uint8_t won = im_state.mission_won;
+    uint16_t rem_sec = 0u;
+    uint8_t *sp;
+    uint8_t *cp;
+
+    im_state.bg_color = 0x00u;
+    im_state.bg1_color = 0x03u;
+    im_state.bg2_color = 0x0eu;
+    im_clear_screen();
+    im_fill_buf1000(im_color, 0x09u);
+
+    host_score_draw_box(0u, 3u);
+    host_score_draw_box(4u, 7u);
+    host_score_draw_box(8u, 10u);
+    host_score_draw_box(11u, 15u);
+    host_score_draw_box(16u, 24u);
+
+    if (won != 0u) {
+        uint8_t hr = (im_state.clock_hour == 0x12u) ? 0u : im_state.clock_hour;
+        if (hr < 6u) {
+            uint8_t m = (uint8_t)(((im_state.clock_min >> 4) * 10u) + (im_state.clock_min & 0x0fu));
+            uint8_t s = (uint8_t)(((im_state.clock_sec >> 4) * 10u) + (im_state.clock_sec & 0x0fu));
+            uint16_t elapsed = (uint16_t)((uint16_t)hr * 3600u + (uint16_t)m * 60u + (uint16_t)s);
+            if (elapsed < 21600u) rem_sec = (uint16_t)(21600u - elapsed);
+        }
+    }
+
+    im_end_puts(im_rowcol_off(1u, 4u), "PUZZLE PIECES FOUND", 0x07u);
+    host_score_put_u16(im_rowcol_off(1u, 30u), (uint16_t)im_state.pieces_found);
+    im_end_puts(im_rowcol_off(2u, 4u), "PASSWORDS FOUND", 0x07u);
+    host_score_put_u16(im_rowcol_off(2u, 30u), (uint16_t)im_state.codes_found);
+
+    im_end_puts(im_rowcol_off(5u, 4u), "PUZZLES SOLVED", 0x07u);
+    host_score_put_u16(im_rowcol_off(5u, 30u), (uint16_t)im_state.puzzles_solved);
+    im_end_puts(im_rowcol_off(6u, 4u), "SECONDS REMAINING", 0x07u);
+    host_score_put_u16(im_rowcol_off(6u, 30u), rem_sec);
+
+    if (won != 0u) {
+        im_end_puts(im_rowcol_off(9u, 5u), "M I S S I O N  C O M P L E T E", 0x05u);
+    } else {
+        im_end_puts(im_rowcol_off(9u, 3u), "M I S S I O N  T E R M I N A T E D", 0x02u);
+    }
+
+    im_end_puts(im_rowcol_off(13u, 5u), "T O T A L   S C O R E", 0x07u);
+    sp = im_screen + im_rowcol_off(13u, 29u);
+    cp = im_color + im_rowcol_off(13u, 29u);
+    for (i = 3u; i > 0u; ) {
+        uint8_t b = im_state.score_bcd[--i];
+        *sp++ = (uint8_t)(0x8bu + (b >> 4));
+        *sp++ = (uint8_t)(0x8bu + (b & 0x0fu));
+        *cp++ = 0x01u;
+        *cp++ = 0x01u;
+    }
+
+    im_end_puts(im_rowcol_off(18u, 9u), "H A L L  O F  F A M E", 0x07u);
+    im_end_puts(im_rowcol_off(21u, 8u), "PRESS FIRE TO PLAY AGAIN", 0x03u);
+}
 
 #if IM_CHEATS
 static uint8_t host_cheat_immune;
@@ -1253,19 +1354,31 @@ static void im_host_sync_vic(c64_vic_view_t *view)
         }
     }
 
-    /* Authentic 1984 Elvin Atombender control-room victory graphic ($AADF..$AB0F). */
+    /* Authentic 1984 Elvin Atombender control-room victory graphic ($AADF..$AB0F),
+     * followed by the 5-panel chrome-blue riveted score screen ($B78A..$B9FA). */
     if (host_title_active == 0u && im_state.game_over == 2u) {
         if (host_elvin_active == 0u) {
             im_rle_decode(im_elvin_win_scr_rle, im_screen);
             im_rle_decode(im_elvin_win_col_rle, im_color);
             host_elvin_active = 1u;
         }
+        host_score_decorated = 0u;
         host_vic_regs[0x15] = 0x00u;
         host_vic_regs[0x21] = 0x0bu; /* Dark grey control-room wall ($D021) */
         host_vic_regs[0x22] = 0x0fu; /* Light grey console & glasses ($D022) */
         host_vic_regs[0x23] = 0x0au; /* Light red / pink skin tone ($D023) */
+    } else if (host_title_active == 0u && im_state.game_over == 3u) {
+        host_elvin_active = 0u;
+        if (host_score_decorated == 0u) {
+            host_score_decorate();
+            host_score_decorated = 1u;
+        }
+        host_vic_regs[0x21] = 0x00u;
+        host_vic_regs[0x22] = 0x03u;
+        host_vic_regs[0x23] = 0x0eu;
     } else {
         host_elvin_active = 0u;
+        host_score_decorated = 0u;
     }
 
     /* Blended 1984 Epyx title + live hallway raster splits (rows 17..23 room, row 24 footer). */

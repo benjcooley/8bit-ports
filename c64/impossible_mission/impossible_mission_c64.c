@@ -5999,7 +5999,8 @@ static void im_pocket_step(uint8_t joy_mask)
     if (beep != 0u) im_pocket_beep(beep);
 }
 
-/* Draw ASCII string (A-Z, 0-9, space) into room charset ($71='A', $8B='0'). */
+/* Draw ASCII string (A-Z, 0-9, space) into elevator charset ($71='A', $8B='0').
+ * Keep col in 0..7 so C64 multicolor text mode renders crisp hi-res glyphs. */
 static void im_end_puts(uint16_t off, const char *txt, uint8_t col)
 {
     uint8_t *sp = im_screen + off;
@@ -6038,7 +6039,7 @@ static void im_ending_draw_score(uint8_t won)
         *cp++ = 0x01u;
         *cp++ = 0x01u;
     }
-    im_end_puts(570u, "PRESS FIRE TO PLAY AGAIN", 0x0eu);
+    im_end_puts(570u, "PRESS FIRE TO PLAY AGAIN", 0x03u);
 }
 
 /* $8401..$84A0 & $AA40..$B8A0: Per-frame ending / timeout / score screen handler. */
