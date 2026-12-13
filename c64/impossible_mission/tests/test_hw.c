@@ -1,9 +1,12 @@
 /* Exercise the compile-time <cc8b_hw.h> platform-independent hardware, sprite,
- * dirty tile/color staging, latched overlap, voice/gate, and action bindings
+ * dirty tile/color staging, latched overlap, speech, voice/gate, and action bindings
  * of impossible_mission_c64.c. Build with -fsanitize=address,undefined as well. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <cc8b_hw.h>
+
+enum { HW_PITCH = EB_HW_TILE_STRIDE(40u), HW_CELLS = 25u * HW_PITCH };
 
 static uint8_t hw_actions;
 static uint8_t hw_samples;
@@ -11,8 +14,8 @@ static uint8_t hw_overlap_val;
 static uint8_t hw_overlap_reads;
 static uint16_t hw_tile_writes;
 static uint16_t hw_color_writes;
-static uint8_t hw_tiles[1000];
-static uint8_t hw_colors[1000];
+static uint8_t hw_tiles[HW_CELLS];
+static uint8_t hw_colors[HW_CELLS];
 static uint8_t hw_spr_count;
 static uint8_t hw_spr_flags_count;
 static uint8_t hw_spr_cleared;
@@ -24,6 +27,11 @@ static uint16_t hw_voice_step[3];
 static uint8_t hw_gate_log_len;
 static uint8_t hw_gate_log_ch[16];
 static uint8_t hw_gate_log_on[16];
+static uint8_t hw_speech_log[8]; /* 0xff = stop, 0..7 = ESS phrase */
+static uint8_t hw_speech_count;
+static uint8_t hw_commit_count;
+static uint8_t hw_committed_gates;
+static uint8_t hw_committed_voices;
 
 static uint8_t sample_actions(uint8_t player)
 {
@@ -41,14 +49,14 @@ static uint8_t sample_overlap(uint8_t group)
 
 static void write_tile(uint16_t cell, uint8_t code)
 {
-    assert(cell < 1000u);
+    assert(cell < HW_CELLS && cell % HW_PITCH < 40u);
     hw_tiles[cell] = code;
     ++hw_tile_writes;
 }
 
 static void write_color(uint16_t cell, uint8_t col)
 {
-    assert(cell < 1000u);
+    assert(cell < HW_CELLS && cell % HW_PITCH < 40u);
     hw_colors[cell] = col;
     ++hw_color_writes;
 }
@@ -95,6 +103,15 @@ static void write_voice_gate(uint8_t ch, uint8_t on)
     }
 }
 
+static void play_speech(uint8_t lane, uint8_t cue, uint8_t flags);
+static void stop_speech(uint8_t lane);
+static void commit_audio(void)
+{
+    ++hw_commit_count;
+    hw_committed_gates = hw_gate_log_len;
+    hw_committed_voices = hw_voice_count;
+}
+
 #define EB_HW_ACTIONS sample_actions
 #define EB_HW_SPRITE_OVERLAP sample_overlap
 #define EB_HW_TILE_WRITE write_tile
@@ -104,7 +121,23 @@ static void write_voice_gate(uint8_t ch, uint8_t on)
 #define EB_HW_SPRITES_CLEAR clear_sprites
 #define EB_HW_VOICE_WRITE write_voice
 #define EB_HW_VOICE_GATE write_voice_gate
+#define EB_HW_AUDIO_PLAY play_speech
+#define EB_HW_AUDIO_STOP stop_speech
+#define EB_HW_AUDIO_COMMIT commit_audio
 #include "../impossible_mission_c64.c"
+
+static void play_speech(uint8_t lane, uint8_t cue, uint8_t flags)
+{
+    assert(lane == IM_SPEECH_LANE && flags == EB_AUDIO_ONCE);
+    assert(cue < 8u && hw_speech_count < sizeof(hw_speech_log));
+    hw_speech_log[hw_speech_count++] = cue;
+}
+
+static void stop_speech(uint8_t lane)
+{
+    assert(lane == IM_SPEECH_LANE && hw_speech_count < sizeof(hw_speech_log));
+    hw_speech_log[hw_speech_count++] = 0xffu;
+}
 
 int main(void)
 {
@@ -114,6 +147,7 @@ int main(void)
     /* 1. Verify im_tile_solid bounds across row 25 (Y = 250..255) & edge X. */
     im_input.raster = 0x37u;
     im_boot();
+    assert(hw_speech_count == 1u && hw_speech_log[0] == 0xffu);
     for (y = 248u; ; ++y) {
         for (i = 0u; i <= 360u; i = (uint16_t)(i + 8u)) {
             uint8_t tile = 0xeeu;
@@ -139,13 +173,23 @@ int main(void)
     hw_voice_count = 0u;
     hw_gate_log_len = 0u;
 
+    for (i = 0u; i < HW_CELLS; ++i) {
+        hw_tiles[i] = 0xadu;
+        hw_colors[i] = 0xbcu;
+    }
     im_hw_frame(); /* odd frame: full initial sync */
     assert(hw_samples == 1u && hw_overlap_reads == 1u);
     assert(hw_tile_writes == IM_SCREEN_BYTES);
     assert(hw_color_writes == IM_SCREEN_BYTES);
-    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
-        assert(hw_tiles[i] == im_screen[i]);
-        assert(hw_colors[i] == im_color[i]);
+    for (i = 0u; i < HW_CELLS; ++i) {
+        uint16_t column = i % HW_PITCH;
+        if (column < IM_SCREEN_COLS) {
+            uint16_t packed = (uint16_t)((i / HW_PITCH) * IM_SCREEN_COLS + column);
+            assert(hw_tiles[i] == im_screen[packed]);
+            assert(hw_colors[i] == im_color[packed]);
+        } else {
+            assert(hw_tiles[i] == 0xadu && hw_colors[i] == 0xbcu);
+        }
     }
 
     hw_tile_writes = 0u;
@@ -158,7 +202,8 @@ int main(void)
     im_color[84] ^= 0x01u;
     im_hw_stage_screen();
     assert(hw_tile_writes == 1u && hw_color_writes == 1u);
-    assert(hw_tiles[42] == im_screen[42] && hw_colors[84] == im_color[84]);
+    assert(hw_tiles[HW_PITCH + 2u] == im_screen[42]);
+    assert(hw_colors[2u * HW_PITCH + 4u] == im_color[84]);
 
     /* 3. Press DOWN to start elevator motor: verify voice & gate-on transitions. */
     hw_actions = EB_ACTION_DOWN;
@@ -171,6 +216,8 @@ int main(void)
     assert(hw_gate_log_len == 2u);
     assert(hw_gate_log_ch[0] == 0u && hw_gate_log_on[0] == 1u);
     assert(hw_gate_log_ch[1] == 1u && hw_gate_log_on[1] == 1u);
+    assert(hw_commit_count == 4u && hw_committed_voices == 12u);
+    assert(hw_committed_gates == 2u);
 
     /* 4. Exercise full 9-bit sprite X (255 and 256), clean palette, independent
      * double-X / double-Y / flip-X / multicolor flags, and hidden slots. */
@@ -232,13 +279,35 @@ int main(void)
     im_hw_stage_sprites();
     assert(hw_spr_cleared == 1u);
 
-    /* 7. Warm restart resets dirty-screen shadow so initial frame re-flushes. */
+    /* 7. Enter an ordinary room after an hour, fall twice and win.
+     * The ESS cue is zero-based. The polled request byte reserves 0 for idle. */
+    im_state.in_room = 0u;
+    im_state.elev_dir = 0u;
+    im_state.hours_elapsed = 1u;
+    im_room_grid[im_room_grid_index() + 1u] = 0u;
+    im_spr_set_x(1u, 356u);
+    assert(im_check_doorways(im_input.raster) == 1u);
+    assert(hw_speech_count == 2u && hw_speech_log[1] == 1u && im_state.speech_req == 2u);
+    im_state.timeout = IM_DEATH_FALL;
+    im_agent_respawn();
+    im_state.timeout = IM_DEATH_FALL;
+    im_agent_respawn();
+    assert(hw_speech_count == 4u && hw_speech_log[2] == 7u && hw_speech_log[3] == 7u);
+    assert(im_state.speech_req == 8u);
+    for (i = 0u; i < 9u; ++i) im_pocket_screen[0x014au + i] = 0u;
+    assert(im_check_control_room() == 1u);
+    assert(hw_speech_count == 5u && hw_speech_log[4] == 4u && im_state.speech_req == 5u);
+    im_hw_stage_audio();
+    assert(hw_speech_count == 5u); /* Staging the bank must not replay the last request. */
+
+    /* 8. Warm restart stops speech and resets the dirty-screen shadow. */
     im_boot();
+    assert(hw_speech_count == 6u && hw_speech_log[5] == 0xffu && im_state.speech_req == 0u);
     hw_tile_writes = 0u;
     hw_color_writes = 0u;
     im_hw_stage_screen();
     assert(hw_tile_writes == IM_SCREEN_BYTES && hw_color_writes == IM_SCREEN_BYTES);
 
-    puts("Impossible Mission <cc8b_hw.h> review checks passed (bounds, dirty staging, X=255/256, flags, overlap, gates)");
+    puts("Impossible Mission <cc8b_hw.h> review checks passed (bounds, dirty staging, X=255/256, flags, overlap, gates, speech)");
     return 0;
 }

@@ -27,6 +27,15 @@ and ESS speech live outside the core via `<cc8b_hw.h>` compile-time bindings
 [x16/](x16/), [c64/](c64/), and [host.c](host.c) sharing `ports/c64/shared/`
 with the Ghostbusters port.
 
+The two screen planes and dirty shadows each retain the original 1,000
+packed cells. `im_hw_stage_screen` selects a constant output stride with
+`EB_HW_TILE_STRIDE(40u)`. The C64 uses 40 cells per row. With
+`-DCC8B_VIDEO_X16` the tile and color writers receive 64-cell rows and
+leave all 24 padding cells untouched. The separate assembly adapter also
+uses the packed source planes and advances its VERA destination by 128 bytes.
+Speech requests publish zero-based phrase IDs through `EB_HW_AUDIO_PLAY`
+while the legacy request byte retains its one-based encoding.
+
 ## Build and verify
 
 Run from the `cc8b` repository root. The ROM-free self-test needs Python 3 and

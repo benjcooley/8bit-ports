@@ -12,13 +12,19 @@
  */
 #include <stdint.h>
 #include <cc8b.h>
-#include <cc8b_hw.h>
+#include <cc8b_hw_audio.h>
 #include <eightbit_contracts.h>
+
+/* The original C64 planes and all offsets saved by gameplay are packed.
+ * Only physical display operations use the target's tile map pitch. */
+#define TILE_STRIDE EB_HW_TILE_STRIDE(40u)
 
 enum {
     IM_SCREEN_COLS = 40u,
+    IM_SCREEN_STRIDE = IM_SCREEN_COLS,
     IM_SCREEN_ROWS = 25u,
-    IM_SCREEN_BYTES = 1000u,
+    IM_SCREEN_BYTES = IM_SCREEN_ROWS * IM_SCREEN_STRIDE,
+    IM_SPEECH_LANE = 0u,
     IM_SPRITE_COUNT = 8u,
     IM_SPR_ENABLED = 0x01u,
     IM_SPR_MULTICOLOR = 0x02u,
@@ -163,7 +169,7 @@ typedef struct {
     uint8_t terminal_req;   /* Nonzero when room computer terminal triggered */
     uint8_t simon_req;      /* Nonzero when Simon-Says terminal triggered */
     uint8_t control_req;    /* Nonzero when Elvin control-room door triggered */
-    uint8_t speech_req;     /* Pending ESS speech phrase (0=none, 1..8 -> phrase+1) */
+    uint8_t speech_req;     /* Pending ESS request, 0 = none, otherwise phrase + 1 */
     uint8_t footstep_sfx;   /* Logical footstep/jump SFX gate */
     uint8_t robot_tick;     /* $44: robot AI frame divider */
     uint8_t robot_turn_sfx; /* $4A: nonzero when any robot is turning */
@@ -386,19 +392,19 @@ static const uint8_t im_side_full[2] = { 0x27u, 0x10u };   /* $0DD4 */
 static const uint8_t im_side_mask[2] = { 0x07u, 0xe0u };   /* $0DD6 */
 
 /* $0DD8..$0E4F: Corridor door, ceiling, and floor row templates (40 cols). */
-static const uint8_t im_corridor_door_tiles[40] = {
+static const uint8_t im_corridor_door_tiles[IM_SCREEN_COLS] = {
     0x28u, 0x28u, 0x4eu, 0x28u, 0x28u, 0x28u, 0x4eu, 0x28u, 0x28u, 0x28u, 0x4eu, 0x28u,
     0x28u, 0x28u, 0x4eu, 0x28u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x28u, 0x49u, 0x28u, 0x28u, 0x28u, 0x49u, 0x28u, 0x28u, 0x28u, 0x49u, 0x28u, 0x28u,
     0x28u, 0x49u, 0x28u, 0x28u,
 };
-static const uint8_t im_corridor_ceil_tiles[40] = {
+static const uint8_t im_corridor_ceil_tiles[IM_SCREEN_COLS] = {
     0x45u, 0x46u, 0x46u, 0x46u, 0x47u, 0x45u, 0x46u, 0x46u, 0x46u, 0x47u, 0x45u, 0x46u,
     0x46u, 0x46u, 0x47u, 0x45u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x47u, 0x45u, 0x46u, 0x46u, 0x46u, 0x47u, 0x45u, 0x46u, 0x46u, 0x46u, 0x47u, 0x45u,
     0x46u, 0x46u, 0x46u, 0x47u,
 };
-static const uint8_t im_corridor_floor_tiles[40] = {
+static const uint8_t im_corridor_floor_tiles[IM_SCREEN_COLS] = {
     0x48u, 0x48u, 0x52u, 0x48u, 0x48u, 0x48u, 0x51u, 0x48u, 0x48u, 0x48u, 0x50u, 0x48u,
     0x48u, 0x48u, 0x4fu, 0x48u, 0x48u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x48u,
     0x48u, 0x4au, 0x48u, 0x48u, 0x48u, 0x4bu, 0x48u, 0x48u, 0x48u, 0x4cu, 0x48u, 0x48u,
@@ -1282,7 +1288,7 @@ void im_clear_pocket_window(void)
         for (col = 0u; col < 22u; ++col) {
             im_screen[row_off + col] = IM_BLANK_TILE;
         }
-        row_off = (uint16_t)(row_off + 40u);
+        row_off = (uint16_t)(row_off + IM_SCREEN_STRIDE);
     }
     im_state.memory_slot = 0xffu;
 }
@@ -1449,13 +1455,13 @@ void im_scroll_shaft_up(void)
     }
     for (row = 0u; row < 14u; ++row) {
         for (col = 0u; col < 17u; ++col) {
-            ds[col] = ds[40u + col];
-            dc[col] = dc[40u + col];
-            ds[23u + col] = ds[63u + col];
-            dc[23u + col] = dc[63u + col];
+            ds[col] = ds[IM_SCREEN_STRIDE + col];
+            dc[col] = dc[IM_SCREEN_STRIDE + col];
+            ds[23u + col] = ds[IM_SCREEN_STRIDE + 23u + col];
+            dc[23u + col] = dc[IM_SCREEN_STRIDE + 23u + col];
         }
-        ds += 40u;
-        dc += 40u;
+        ds += IM_SCREEN_STRIDE;
+        dc += IM_SCREEN_STRIDE;
     }
 }
 
@@ -1464,7 +1470,7 @@ void im_scroll_shaft_down_screen(void)
 {
     uint8_t row;
     uint8_t col;
-    uint8_t *src = im_screen + 520u; /* row 13 */
+    uint8_t *src = im_screen + 13u * IM_SCREEN_STRIDE;
     if (im_state.bot_cap != 0u) {
         for (col = 0u; col < 6u; ++col) {
             im_screen[0x0241u + col] = 0x28u;
@@ -1473,17 +1479,17 @@ void im_scroll_shaft_down_screen(void)
     }
     for (row = 0u; row < 14u; ++row) {
         for (col = 0u; col < 17u; ++col) {
-            src[40u + col] = src[col];
-            src[63u + col] = src[23u + col];
+            src[IM_SCREEN_STRIDE + col] = src[col];
+            src[IM_SCREEN_STRIDE + 23u + col] = src[23u + col];
         }
-        src -= 40u;
+        if (row != 13u) src -= IM_SCREEN_STRIDE;
     }
 }
 
 /* $7612: Paint 17 Color RAM cells on row (1..14) for side (0=right, 1=left). */
 static void im_paint_shaft_row17(uint8_t side, uint8_t row_idx, uint8_t color)
 {
-    uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(row_idx + 1u), IM_SCREEN_COLS);
+    uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(row_idx + 1u), IM_SCREEN_STRIDE);
     uint8_t col = im_side_full[side];
     uint8_t i;
     for (i = 0u; i < 17u; ++i) {
@@ -1520,7 +1526,7 @@ void im_scroll_shaft_down_color(void)
             }
         }
         if (rock_row != 0xffu) {
-            uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(rock_row + 1u), IM_SCREEN_COLS);
+            uint16_t base = EB_HW_TILE_OFFSET(0u, (uint8_t)(rock_row + 1u), IM_SCREEN_STRIDE);
             uint8_t col = im_side_inner[side];
             uint8_t i;
             for (i = 0u; i < 16u; ++i) {
@@ -1586,7 +1592,7 @@ static void im_draw_shaft_side(uint8_t *scr, uint8_t *col_ram, uint8_t side,
                 --col;
             }
         } else {
-            const uint8_t *ref = is_top ? (scr + 40u) : (scr - 40u);
+            const uint8_t *ref = is_top ? (scr + IM_SCREEN_STRIDE) : (scr - IM_SCREEN_STRIDE);
             uint8_t delta = is_top ? 0xffu : 0x01u;
             for (i = 0u; i < 16u; ++i) {
                 scr[col] = (uint8_t)(ref[col] + delta);
@@ -1689,7 +1695,7 @@ void im_draw_elevator_screen(uint8_t raster)
             im_color[off + (uint8_t)(col - 1u)] = im_shaft_colors[src];
             src = (uint8_t)(src - 1u);
         }
-        off = (uint16_t)(off - 40u);
+        off = (uint16_t)(off - IM_SCREEN_STRIDE);
     }
     im_state.bot_cap = 0u;
     for (step = 0u; step < 17u; ++step) {
@@ -1730,8 +1736,8 @@ void im_draw_intro_backdrop(uint8_t raster)
 
     sp = im_screen + 0x0258u;
     for (band = 0u; band < 5u; ++band) {
-        for (col = 0u; col < 40u; ++col) {
-            sp[40u + col] = (uint8_t)(sp[col] + 1u);
+        for (col = 0u; col < IM_SCREEN_COLS; ++col) {
+            sp[IM_SCREEN_STRIDE + col] = (uint8_t)(sp[col] + 1u);
         }
         sp += 80u;
     }
@@ -1748,8 +1754,8 @@ void im_draw_intro_backdrop(uint8_t raster)
             }
             sp[0] = btile;
             sp[7] = btile;
-            sp += 40u;
-            cp += 40u;
+            sp += IM_SCREEN_STRIDE;
+            cp += IM_SCREEN_STRIDE;
         }
     }
 }
@@ -1769,7 +1775,7 @@ void im_paint_piece_slot(uint8_t slot, uint8_t color)
         for (col = 0u; col < 6u; ++col) {
             im_color[off + col] = color;
         }
-        off = (uint16_t)(off + 40u);
+        off = (uint16_t)(off + IM_SCREEN_STRIDE);
     }
 }
 
@@ -2133,7 +2139,7 @@ static void im_apply_card_border(uint8_t *dst)
         uint8_t j;
         for (j = 0u; j < 8u; ++j) {
             row_ptr[j] |= 0xc0u;
-            row_ptr[40u + j] |= 0x03u;
+            row_ptr[40u + j] |= 0x03u; /* Sixth 8-byte glyph in the card bitmap. */
         }
         if (row < 2u) {
             row_ptr += 48u;
@@ -2358,7 +2364,7 @@ void im_init_mission(uint8_t raster)
 /* $AC1B..$AC4D helper: compute 40-column offset row * 40 + col. */
 static uint16_t im_rowcol_off(uint8_t row, uint8_t col)
 {
-    return EB_HW_TILE_OFFSET(col, row, IM_SCREEN_COLS);
+    return EB_HW_TILE_OFFSET(col, row, IM_SCREEN_STRIDE);
 }
 
 /* $A6FF: Shared zero-page descriptor cursor over im_room_heap. */
@@ -2541,8 +2547,8 @@ static uint16_t im_stamp_furniture(uint8_t *dst_scr, uint8_t frow, uint8_t fcol,
         if (y > 0u) {
             --y;
         } else {
-            sp += 40u;
-            cp += 40u;
+            sp += IM_SCREEN_STRIDE;
+            cp += IM_SCREEN_STRIDE;
             cart += (uint8_t)(w + 1u);
             sart += (uint8_t)(w + 1u);
             y = w;
@@ -2616,8 +2622,8 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
         cp[0] = plat_col;
         sp[39] = 0x48u;
         cp[39] = plat_col;
-        sp += 40u;
-        cp += 40u;
+        sp += IM_SCREEN_STRIDE;
+        cp += IM_SCREEN_STRIDE;
     }
 
     /* Door openings: (lo, hi in $C100..$C4FF, sill_tile) terminated by $FF */
@@ -2634,7 +2640,7 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
         sp = im_room_screen + off;
         for (k = 0u; k < 5u; ++k) {
             *sp = IM_BLANK_TILE;
-            sp += 40u;
+            sp += IM_SCREEN_STRIDE;
         }
         *sp = sill;
     }
@@ -2717,15 +2723,15 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
         cp[0] = 0x0eu;
         cp[0x21] = 0x0eu;
         for (r = 0u; r < 13u; ++r) {
-            sp += 40u;
-            cp += 40u;
+            sp += IM_SCREEN_STRIDE;
+            cp += IM_SCREEN_STRIDE;
             sp[0] = 0x03u;
             cp[0] = 0x0eu;
             sp[0x21] = 0x04u;
             cp[0x21] = 0x0eu;
         }
-        cp[40] = 0x0eu;
-        cp[73] = 0x0eu;
+        cp[IM_SCREEN_STRIDE] = 0x0eu;
+        cp[IM_SCREEN_STRIDE + 0x21u] = 0x0eu;
         for (r = 0u; r < 144u; ++r) {
             im_simon_buf[r] = im_simon_tiles[r];
         }
@@ -2767,8 +2773,8 @@ void im_draw_minimap(void)
     }
     sp[0] = 0xf0u;
     sp[20] = 0xf1u;
-    sp += 40u;
-    cp += 40u;
+    sp += IM_SCREEN_STRIDE;
+    cp += IM_SCREEN_STRIDE;
     for (row = 0u; row < 6u; ++row) {
         sp[0] = 0xf5u;
         cp[0] = 0x07u;
@@ -2782,8 +2788,8 @@ void im_draw_minimap(void)
         cp[19] = 0x05u;
         sp[20] = 0xf5u;
         cp[20] = 0x07u;
-        sp += 40u;
-        cp += 40u;
+        sp += IM_SCREEN_STRIDE;
+        cp += IM_SCREEN_STRIDE;
     }
     for (col = 0u; col <= 20u; ++col) {
         sp[col] = 0xf4u;
@@ -3219,7 +3225,7 @@ uint8_t im_tile_solid(uint16_t x9, uint8_t y, uint8_t *out_tile, uint16_t *out_o
     if (col >= IM_SCREEN_COLS) {
         return 0u;
     }
-    off = EB_HW_TILE_OFFSET(col, row, IM_SCREEN_COLS);
+    off = EB_HW_TILE_OFFSET(col, row, IM_SCREEN_STRIDE);
     tile = im_screen[off];
     if (out_tile) *out_tile = tile;
     if (out_off) *out_off = off;
@@ -3537,6 +3543,14 @@ static void im_agent_apply_motion(void)
     }
 }
 
+/* Existing adapters reserve request zero for silence. Cue events carry
+ * the original zero-based ESS phrase number, including on retrigger. */
+static inline void im_request_speech(uint8_t phrase)
+{
+    im_state.speech_req = (uint8_t)(phrase + 1u);
+    EB_HW_AUDIO_PLAY(IM_SPEECH_LANE, phrase, EB_AUDIO_ONCE);
+}
+
 /* $8B6C..$8C45: Check doorway thresholds for entering/exiting rooms. */
 static uint8_t im_check_doorways(uint8_t raster)
 {
@@ -3554,7 +3568,7 @@ static uint8_t im_check_doorways(uint8_t raster)
             if (rid != 0x11u && rid != 0x1bu && rid != 0x14u && rid != 0x07u &&
                 im_state.hours_elapsed != 0u) {
                 im_state.hours_elapsed = 0u;
-                im_state.speech_req = 2u; /* Phrase 1: "Stay awhile, stay forever!" */
+                im_request_speech(1u); /* "Stay awhile, stay forever!" */
             }
             return 1u;
         }
@@ -3622,7 +3636,7 @@ void im_agent_respawn(void)
         return;
     }
     if (im_state.timeout == 0x02u) {
-        im_state.speech_req = 8u; /* Phrase 7: falling scream */
+        im_request_speech(7u); /* Falling scream */
     }
 
     /* Re-locate entry coords, robots, and orb in the current room descriptor */
@@ -3850,10 +3864,10 @@ uint8_t im_lift_step(uint8_t joy_mask)
             for (s = 0u; s < delta; ++s) {
                 im_draw_lift_stack(im_screen, off, lcnt, 1u);
                 if (up) {
-                    off = (uint16_t)(off - 40u);
+                    off = (uint16_t)(off - IM_SCREEN_STRIDE);
                     im_agent_sub_y(8u);
                 } else {
-                    off = (uint16_t)(off + 40u);
+                    off = (uint16_t)(off + IM_SCREEN_STRIDE);
                     im_agent_add_y(8u);
                 }
                 im_draw_lift_stack(im_screen, off, lcnt, 0u);
@@ -4584,7 +4598,7 @@ uint8_t im_check_control_room(void)
     }
     im_state.mission_won = 1u;
     im_state.agent_dying = 1u;
-    im_state.speech_req = 5u;
+    im_request_speech(4u);
     return 1u;
 }
 
@@ -4773,19 +4787,28 @@ static inline uint8_t im_hw_read_actions(void)
 
 void im_hw_stage_screen(void)
 {
-    uint16_t cell;
+    uint8_t row;
+    uint16_t cell = 0u;
+    uint16_t target = 0u;
     uint8_t full = (uint8_t)(im_hw_screen_synced == 0u);
-    for (cell = 0u; cell < IM_SCREEN_BYTES; ++cell) {
-        uint8_t tile = im_screen[cell];
-        uint8_t col = im_color[cell];
-        if (full != 0u || tile != im_hw_tile_shadow[cell]) {
-            im_hw_tile_shadow[cell] = tile;
-            EB_HW_TILE_WRITE(cell, tile);
+    for (row = 0u; row < IM_SCREEN_ROWS; ++row) {
+        uint8_t column;
+        for (column = 0u; column < IM_SCREEN_COLS; ++column) {
+            uint8_t tile = im_screen[cell];
+            uint8_t color = im_color[cell];
+            if (full != 0u || tile != im_hw_tile_shadow[cell]) {
+                im_hw_tile_shadow[cell] = tile;
+                EB_HW_TILE_WRITE(target, tile);
+            }
+            if (full != 0u || color != im_hw_color_shadow[cell]) {
+                im_hw_color_shadow[cell] = color;
+                EB_HW_COLOR_WRITE(target, color);
+            }
+            ++cell;
+            ++target;
         }
-        if (full != 0u || col != im_hw_color_shadow[cell]) {
-            im_hw_color_shadow[cell] = col;
-            EB_HW_COLOR_WRITE(cell, col);
-        }
+        /* Skip hardware padding once per row. Both planes share target. */
+        target += TILE_STRIDE - IM_SCREEN_COLS;
     }
     im_hw_screen_synced = 1u;
 }
@@ -4860,6 +4883,7 @@ void im_hw_stage_audio(void)
     im_hw_emit_gate(0u, g0);
     im_hw_emit_gate(1u, g1);
     im_hw_emit_gate(2u, g2);
+    EB_HW_AUDIO_COMMIT();
 }
 
 void im_hw_frame(void)
@@ -4895,6 +4919,7 @@ void im_reset(uint8_t raster)
     im_hw_gate_state[0] = 0u;
     im_hw_gate_state[1] = 0u;
     im_hw_gate_state[2] = 0u;
+    EB_HW_AUDIO_STOP(IM_SPEECH_LANE);
     im_state.corr_row[0] = 0xffu;
     im_state.corr_row[1] = 0xffu;
     im_state.lfsr_a = 0x01u;
