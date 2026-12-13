@@ -86,20 +86,165 @@ static const host_attract_pal_t host_attract_pals[4] = {
     { 0x07u, 0x0fu, 0x02u, 0x0cu, 0x06u, 0x0eu }, /* Warm yellow/red lab, purple deck, blue robot */
 };
 
+enum {
+    HOST_ATTRACT_CREDITS_SCENE = 5u,
+    AT_END = 0u,
+    AT_RUN_TO = 1u,    /* Run right or left to target X (arg * 2) */
+    AT_PAUSE = 2u,     /* Stand upright facing current dir for arg frames */
+    AT_FACE = 3u,      /* Turn to dir (0=right, 1=left) & pause briefly */
+    AT_SEARCH = 4u,    /* Back-turned pose ($0F) for arg frames; param = CRT col flag */
+    AT_JUMP_ROB = 5u,  /* Sprint right & somersault cleanly over Robot param (0 or 1) */
+    AT_JUMP_FWD = 6u,  /* Perform one standalone somersault jump right */
+    AT_ZAP = 7u,       /* Sprint right to arg*2, then Robot 1 zaps & disintegrates Agent */
+    AT_EXIT_RIGHT = 8u /* Sprint off right doorway to generate next hallway */
+};
+
+typedef struct {
+    uint8_t op;
+    uint8_t arg;
+    uint8_t param;
+} host_attract_cmd_t;
+
+/* Human-paced 5-hallway attract choreography (~72s) before the full 1984 Epyx
+ * credits screen (~7s): real pauses after every jump, micro-adjustments,
+ * computer use, double-robot vaults, and plasma electrocution. */
+static const host_attract_cmd_t host_attract_script_0[] = {
+    { AT_RUN_TO,     44u, 0u },  /* Enter doorway, stop to survey lab */
+    { AT_PAUSE,      40u, 0u },
+    { AT_RUN_TO,     52u, 0u },  /* Step to filing cabinet */
+    { AT_PAUSE,      18u, 0u },
+    { AT_SEARCH,     56u, 0u },  /* Search filing cabinet */
+    { AT_PAUSE,      24u, 0u },
+    { AT_RUN_TO,     96u, 0u },  /* Overshoot Security Computer Terminal slightly */
+    { AT_PAUSE,      24u, 0u },
+    { AT_RUN_TO,     82u, 0u },  /* Turn left & carefully align with terminal */
+    { AT_PAUSE,      18u, 0u },
+    { AT_SEARCH,    130u, 1u },  /* Use Security Computer Terminal (CRT flickers, no popup) */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      30u, 0u },
+    { AT_RUN_TO,     98u, 0u },  /* Move forward a few steps */
+    { AT_PAUSE,      20u, 0u },
+    { AT_JUMP_FWD,    0u, 0u },  /* Practice somersault jump across right half */
+    { AT_PAUSE,      36u, 0u },  /* Pause after landing */
+    { AT_EXIT_RIGHT,  0u, 0u },  /* Exit right doorway -> generate Hallway 2 */
+    { AT_END,         0u, 0u }
+};
+
+static const host_attract_cmd_t host_attract_script_1[] = {
+    { AT_RUN_TO,     36u, 0u },  /* Enter cyan robot patrol corridor */
+    { AT_PAUSE,      44u, 0u },  /* Watch oncoming robot patrol */
+    { AT_RUN_TO,     58u, 0u },  /* Edge closer to robot */
+    { AT_PAUSE,      24u, 0u },
+    { AT_RUN_TO,     44u, 0u },  /* Back up left to line up runway */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      32u, 0u },  /* Wait for the right opening */
+    { AT_JUMP_ROB,    0u, 0u },  /* Somersault cleanly over Robot 0 */
+    { AT_PAUSE,      36u, 0u },  /* Pause after jump! */
+    { AT_FACE,        1u, 0u },  /* Glance back at the robot turning after him */
+    { AT_PAUSE,      26u, 0u },
+    { AT_RUN_TO,    117u, 0u },  /* Move right to desktop CRT */
+    { AT_PAUSE,      18u, 0u },
+    { AT_RUN_TO,    110u, 0u },  /* Micro-adjust left onto CRT */
+    { AT_PAUSE,      14u, 0u },
+    { AT_SEARCH,     68u, 0u },  /* Check desktop CRT */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      24u, 0u },
+    { AT_RUN_TO,    124u, 0u },  /* Move a few steps, pause, then jump again */
+    { AT_PAUSE,      20u, 0u },
+    { AT_JUMP_FWD,    0u, 0u },
+    { AT_PAUSE,      32u, 0u },  /* Pause after second jump */
+    { AT_EXIT_RIGHT,  0u, 0u },  /* Exit right doorway -> generate Hallway 3 */
+    { AT_END,         0u, 0u }
+};
+
+static const host_attract_cmd_t host_attract_script_2[] = {
+    { AT_RUN_TO,     32u, 0u },  /* Enter double-robot corridor */
+    { AT_PAUSE,      42u, 0u },  /* Survey both patrolling robots */
+    { AT_RUN_TO,     48u, 0u },  /* Move forward cautiously */
+    { AT_PAUSE,      22u, 0u },
+    { AT_RUN_TO,     38u, 0u },  /* Step back to time first robot */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      28u, 0u },
+    { AT_JUMP_ROB,    0u, 0u },  /* Jump over Robot 0 */
+    { AT_PAUSE,      40u, 0u },  /* Pause after landing between robots */
+    { AT_RUN_TO,    102u, 0u },  /* Move closer to Robot 1 */
+    { AT_PAUSE,      26u, 0u },
+    { AT_RUN_TO,     94u, 0u },  /* Micro-adjust back slightly */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      28u, 0u },  /* Line up second jump */
+    { AT_JUMP_ROB,    0u, 1u },  /* Jump cleanly over Robot 1! */
+    { AT_PAUSE,      38u, 0u },  /* Pause after landing */
+    { AT_EXIT_RIGHT,  0u, 0u },  /* Exit right doorway -> generate Hallway 4 */
+    { AT_END,         0u, 0u }
+};
+
+static const host_attract_cmd_t host_attract_script_3[] = {
+    { AT_RUN_TO,     40u, 0u },  /* Enter mainframe lounge */
+    { AT_PAUSE,      36u, 0u },
+    { AT_RUN_TO,     58u, 0u },  /* Approach patrol zone */
+    { AT_PAUSE,      32u, 0u },  /* Watch robot turn & patrol */
+    { AT_RUN_TO,     46u, 0u },  /* Adjust position back */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      26u, 0u },
+    { AT_JUMP_ROB,    0u, 0u },  /* Somersault over Robot 0 */
+    { AT_PAUSE,      38u, 0u },  /* Pause after jump */
+    { AT_RUN_TO,    144u, 0u },  /* Overshoot mainframe cabinet slightly */
+    { AT_PAUSE,      18u, 0u },
+    { AT_RUN_TO,    137u, 0u },  /* Back up to align with mainframe */
+    { AT_PAUSE,      14u, 0u },
+    { AT_SEARCH,     78u, 0u },  /* Search mainframe tape cabinet */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      26u, 0u },
+    { AT_EXIT_RIGHT,  0u, 0u },  /* Exit right doorway -> generate Hallway 5 */
+    { AT_END,         0u, 0u }
+};
+
+static const host_attract_cmd_t host_attract_script_4[] = {
+    { AT_RUN_TO,     32u, 0u },  /* Enter dead-end vault */
+    { AT_PAUSE,      44u, 0u },  /* Size up both security robots */
+    { AT_RUN_TO,     46u, 0u },  /* Edge forward cautiously */
+    { AT_PAUSE,      24u, 0u },
+    { AT_RUN_TO,     35u, 0u },  /* Step back slightly for jump spacing */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      28u, 0u },
+    { AT_JUMP_ROB,    0u, 0u },  /* Somersault cleanly over Robot 0 */
+    { AT_PAUSE,      42u, 0u },  /* Pause after landing, facing Robot 1 */
+    { AT_RUN_TO,     98u, 0u },  /* Creep a few steps forward */
+    { AT_PAUSE,      26u, 0u },  /* Hesitate */
+    { AT_RUN_TO,     92u, 0u },  /* Step back slightly */
+    { AT_FACE,        0u, 0u },
+    { AT_PAUSE,      24u, 0u },  /* Commit to sprint... */
+    { AT_ZAP,       105u, 0u },  /* Robot 1 blasts plasma lightning & electrocutes Agent! */
+    { AT_END,         0u, 0u }
+};
+
+static const host_attract_cmd_t *const host_attract_scripts[5] = {
+    host_attract_script_0,
+    host_attract_script_1,
+    host_attract_script_2,
+    host_attract_script_3,
+    host_attract_script_4
+};
+
 static uint16_t host_title_tick;
-static uint8_t host_title_scene;       /* 0=computer, 1=robot jump, 2=ambush/death, 3=full Epyx credits */
+static uint8_t host_title_scene;       /* 0..4 = generated hallways, 5 = full Epyx credits */
 static uint8_t host_title_loop;        /* Increments each full cycle to rotate palettes/bg props */
 static uint16_t host_title_scene_tick;
 static uint16_t host_title_ax[3];      /* Sprites 1..3 X (supports authentic somersault tuck deltas) */
 static uint8_t host_title_ay[3];       /* Sprites 1..3 Y (supports authentic somersault arc deltas) */
+static uint8_t host_title_dir;         /* 0 = facing right, 1 = facing left */
 static uint8_t host_title_pose;
-static uint8_t host_title_phase;       /* Per-scene sub-phase */
-static uint8_t host_title_wait;        /* Sub-phase frame countdown */
+static uint8_t host_title_cmd;         /* Current index into host_attract_scripts[scene] */
+static uint8_t host_title_phase;       /* Sub-phase within current command */
+static uint8_t host_title_wait;        /* Frame countdown for pauses/searches/death beat */
 static uint8_t host_title_death_timer; /* Nonzero during attract electrocution dissolve */
 static uint8_t host_title_room_bg0;
 static uint8_t host_title_room_bg1;
 static uint8_t host_title_room_bg2;
 static uint16_t host_title_rob_x[2];
+static uint16_t host_title_rob_min_x[2];
+static uint16_t host_title_rob_max_x[2];
+static uint8_t host_title_rob_dir[2];  /* 0 = moving left, 1 = moving right */
 static uint8_t host_title_rob_img[2];
 static uint8_t host_title_rob_en;      /* Bit 0 = sprite 4, bit 1 = sprite 5 */
 static uint8_t host_title_rob_col_a;
@@ -156,7 +301,7 @@ static void host_title_sync_sprites(void)
     uint8_t img;
     uint8_t i;
 
-    if (host_title_scene == 3u) {
+    if (host_title_scene >= HOST_ATTRACT_CREDITS_SCENE) {
         im_sprites.enabled = 0u;
         return;
     }
@@ -166,12 +311,13 @@ static void host_title_sync_sprites(void)
     im_sprites.expand_x = 0x00u;
     im_sprites.expand_y = 0x00u;
     im_sprites.x_msb = 0x00u;
-    im_sprites.flip_x = 0x0eu; /* Agent runs left->right (ROM sprites face left) */
+    /* ROM agent sprites face left unflipped; flip_x mirrors when facing right (dir == 0). */
+    im_sprites.flip_x = (host_title_dir == 0u) ? 0x0eu : 0x00u;
     im_state.spr_shared_col = 0x01u; /* White/silver robot chassis */
     im_state.spr_mc2_color = 0x00u;  /* Black robot visor & hover base */
 
     /* Agent 4128 (sprites 1..3), hidden once electrocution dissolution completes */
-    if (!(host_title_scene == 2u && host_title_phase == 3u)) {
+    if (!(host_title_scene == 4u && host_title_phase == 3u)) {
         img = im_pose_spr_img[host_title_pose];
         im_sprites.enabled |= 0x0eu;
         if (host_title_death_timer > 6u) {
@@ -241,12 +387,15 @@ static void host_title_generate_scene(uint8_t scene)
 
     host_title_scene = scene;
     host_title_scene_tick = 0u;
+    host_title_cmd = 0u;
     host_title_phase = 0u;
     host_title_wait = 0u;
     host_title_death_timer = 0u;
     host_death_stage_timer = 0u;
     host_title_rob_en = 0u;
     host_title_plasma_on = 0u;
+    host_title_rob_dir[0] = 0u;
+    host_title_rob_dir[1] = 0u;
 
     /* Always start from the verbatim 1984 US Epyx title screen. */
     memcpy(im_screen, title_base_screen, sizeof(im_screen));
@@ -257,7 +406,7 @@ static void host_title_generate_scene(uint8_t scene)
     im_state.bg1_color = 0x0cu;
     im_state.bg2_color = 0x0fu;
 
-    if (scene == 3u) {
+    if (scene >= HOST_ATTRACT_CREDITS_SCENE) {
         /* Full authentic 3-box 1984 US Epyx credits screen. */
         im_sprites.enabled = 0u;
         return;
@@ -274,12 +423,11 @@ static void host_title_generate_scene(uint8_t scene)
         uint16_t o = (uint16_t)r * 40u;
         memset(im_screen + o, IM_BLANK_TILE, 40u);
         memset(im_color + o, pal->plat_col, 40u);
-        /* Upper side wall trim (row 17) above open doorway on left; solid right wall on scene 2. */
         if (r == 17u) {
             im_screen[o] = 0x47u;
             im_screen[o + 39u] = 0x48u;
-        } else if (scene == 2u) {
-            im_screen[o + 39u] = 0x48u;
+        } else if (scene == 4u) {
+            im_screen[o + 39u] = 0x48u; /* Dead-end right wall in finale */
         }
     }
     for (c = 0u; c < 40u; ++c) {
@@ -295,39 +443,74 @@ static void host_title_generate_scene(uint8_t scene)
     host_title_footer_puts(1u, "DENNIS CASWELL  1984 EPYX", 0x03u);
     host_title_footer_puts(29u, "PRESS FIRE", 0x07u);
 
-    /* Stamp authentic C64 room furniture & set up each generated hallway's choreography. */
+    /* Stamp authentic C64 room furniture & initialize each generated hallway. */
     host_title_set_agent_standing(0x18u);
+    host_title_dir = 0u;
     host_title_pose = 0x0du;
+    host_title_term_col = 18u;
     if (scene == 0u) {
-        /* Hallway 1: Security Terminal Lab — run in, stop & use computer, exit right. */
-        host_title_term_col = ((host_title_loop & 1u) == 0u) ? 18u : 16u;
+        /* Hallway 1: Security Terminal Lab */
         host_title_stamp_prop(4u, ((host_title_loop & 1u) == 0u) ? 0u : 20u);
-        host_title_stamp_prop(10u, 5u);
-        host_title_stamp_prop(host_title_term_col, 1u); /* Security Computer Terminal */
+        host_title_stamp_prop(10u, 5u);  /* Filing cabinet */
+        host_title_stamp_prop(18u, 1u);  /* Security Computer Terminal */
         host_title_stamp_prop(26u, ((host_title_loop & 1u) == 0u) ? 8u : 17u);
         host_title_stamp_prop(35u, 16u);
     } else if (scene == 1u) {
-        /* Hallway 2: Robot Patrol Corridor — run in, somersault over oncoming robot, exit right. */
+        /* Hallway 2: Robot Patrol Corridor */
         host_title_stamp_prop(3u, ((host_title_loop & 1u) == 0u) ? 20u : 0u);
-        host_title_stamp_prop(9u, 7u);  /* CANDY vending machine */
-        host_title_stamp_prop(22u, 2u); /* Desktop CRT computer */
-        host_title_stamp_prop(29u, 17u);
+        host_title_stamp_prop(9u, 7u);   /* CANDY vending machine */
+        host_title_stamp_prop(22u, 2u);  /* Desktop CRT computer */
+        host_title_stamp_prop(29u, 17u); /* Blue sofa */
         host_title_stamp_prop(36u, 9u);
         host_title_rob_en = 0x01u;
-        host_title_rob_x[0] = 248u;
-        host_title_rob_img[0] = 0xc6u; /* Facing left, patrolling toward Agent */
-    } else {
-        /* Hallway 3: Dead-End Robot Ambush — leap first robot, zapped by second robot's plasma! */
-        host_title_stamp_prop(3u, 11u);  /* Armchair & standing lamp */
-        host_title_stamp_prop(10u, ((host_title_loop & 1u) == 0u) ? 10u : 8u); /* Fireplace or desk */
-        host_title_stamp_prop(21u, 6u);  /* Lab drafting station */
-        host_title_stamp_prop(28u, 22u); /* Kitchen counter */
-        host_title_stamp_prop(35u, 23u); /* Refrigerator */
+        host_title_rob_x[0] = 224u;
+        host_title_rob_min_x[0] = 152u;
+        host_title_rob_max_x[0] = 244u;
+        host_title_rob_img[0] = 0xc6u;
+    } else if (scene == 2u) {
+        /* Hallway 3: Double-Robot Vault Corridor */
+        host_title_stamp_prop(3u, 6u);   /* Lab station */
+        host_title_stamp_prop(10u, 10u); /* Brick fireplace */
+        host_title_stamp_prop(22u, 7u);  /* CANDY machine */
+        host_title_stamp_prop(30u, 20u); /* Bookshelf */
+        host_title_stamp_prop(35u, 16u); /* Reading lamp */
         host_title_rob_en = 0x03u;
-        host_title_rob_x[0] = 152u;
+        host_title_rob_x[0] = 154u;
+        host_title_rob_min_x[0] = 132u;
+        host_title_rob_max_x[0] = 172u;
+        host_title_rob_img[0] = 0xc6u;
+        host_title_rob_x[1] = 256u;
+        host_title_rob_min_x[1] = 238u;
+        host_title_rob_max_x[1] = 276u;
+        host_title_rob_img[1] = 0xc6u;
+    } else if (scene == 3u) {
+        /* Hallway 4: Mainframe Lounge */
+        host_title_stamp_prop(3u, 11u);  /* Armchair & lamp */
+        host_title_stamp_prop(9u, 17u);  /* Blue sofa */
+        host_title_stamp_prop(19u, 5u);  /* Filing cabinet */
+        host_title_stamp_prop(26u, 8u);  /* Executive desk */
+        host_title_stamp_prop(34u, 0u);  /* Mainframe tape cabinet */
+        host_title_rob_en = 0x01u;
+        host_title_rob_x[0] = 228u;
+        host_title_rob_min_x[0] = 160u;
+        host_title_rob_max_x[0] = 244u;
+        host_title_rob_img[0] = 0xc6u;
+    } else {
+        /* Hallway 5: Dead-End Robot Ambush & Electrocution Finale */
+        host_title_stamp_prop(3u, 11u);
+        host_title_stamp_prop(10u, ((host_title_loop & 1u) == 0u) ? 10u : 8u);
+        host_title_stamp_prop(21u, 6u);
+        host_title_stamp_prop(28u, 22u);
+        host_title_stamp_prop(35u, 23u);
+        host_title_rob_en = 0x03u;
+        host_title_rob_x[0] = 156u;
+        host_title_rob_min_x[0] = 132u;
+        host_title_rob_max_x[0] = 176u;
         host_title_rob_img[0] = 0xc6u;
         host_title_rob_x[1] = 264u;
-        host_title_rob_img[1] = 0xc6u; /* Guarding right end, facing left */
+        host_title_rob_min_x[1] = 264u;
+        host_title_rob_max_x[1] = 264u;
+        host_title_rob_img[1] = 0xc6u;
     }
 
     host_title_sync_sprites();
@@ -359,14 +542,72 @@ static void host_title_advance_jump(void)
     }
 }
 
+static void host_title_step_robots(uint8_t jump_active, uint8_t jump_rob_idx)
+{
+    uint8_t ri;
+    if ((host_title_tick & 1u) != 0u) return;
+
+    for (ri = 0u; ri < 2u; ++ri) {
+        if ((host_title_rob_en & (uint8_t)(1u << ri)) == 0u) continue;
+        if (host_title_rob_min_x[ri] == host_title_rob_max_x[ri]) continue; /* Stationary sentinel */
+
+        if (jump_active != 0u && ri == jump_rob_idx) {
+            /* While Agent charges in to vault this robot, glide gently left (or look after him). */
+            if (host_title_ax[0] < host_title_rob_x[ri] + 20u) {
+                if (host_title_rob_img[ri] < 0xc6u) {
+                    if ((host_title_tick & 3u) == 0u) ++host_title_rob_img[ri];
+                } else if (host_title_rob_x[ri] > 88u) {
+                    host_title_rob_x[ri] -= 1u;
+                }
+            } else if ((host_title_tick & 7u) == 0u && host_title_rob_img[ri] > 0xc0u) {
+                --host_title_rob_img[ri];
+            }
+            continue;
+        }
+
+        /* Normal guard patrol within [min_x, max_x] with smooth 3D turns ($C6 <-> $C0). */
+        if (host_title_ax[0] > host_title_rob_x[ri] + 30u) {
+            if ((host_title_tick & 7u) == 0u && host_title_rob_img[ri] > 0xc0u) {
+                --host_title_rob_img[ri];
+            }
+        } else if (host_title_rob_dir[ri] == 0u) {
+            if (host_title_rob_img[ri] < 0xc6u) {
+                if ((host_title_tick & 7u) == 0u) ++host_title_rob_img[ri];
+            } else if (host_title_rob_x[ri] > host_title_rob_min_x[ri]) {
+                host_title_rob_x[ri] -= 1u;
+            } else {
+                host_title_rob_dir[ri] = 1u;
+            }
+        } else {
+            if (host_title_rob_img[ri] > 0xc0u) {
+                if ((host_title_tick & 7u) == 0u) --host_title_rob_img[ri];
+            } else if (host_title_rob_x[ri] < host_title_rob_max_x[ri]) {
+                host_title_rob_x[ri] += 1u;
+            } else {
+                host_title_rob_dir[ri] = 0u;
+            }
+        }
+    }
+}
+
+static void host_title_next_cmd(void)
+{
+    ++host_title_cmd;
+    host_title_phase = 0u;
+    host_title_wait = 0u;
+}
+
 static void host_title_step(void)
 {
     uint8_t c;
+    const host_attract_cmd_t *cmd;
+
     ++host_title_tick;
     ++host_title_scene_tick;
 
-    if (host_title_scene == 3u) {
-        if (host_title_scene_tick >= 150u) {
+    if (host_title_scene >= HOST_ATTRACT_CREDITS_SCENE) {
+        /* Long 7-second display of the complete 1984 US Epyx title & credits screen. */
+        if (host_title_scene_tick >= 420u) {
             ++host_title_loop;
             host_title_generate_scene(0u);
         }
@@ -381,112 +622,144 @@ static void host_title_step(void)
         }
     }
 
-    if (host_title_scene == 0u) {
-        /* Scene 0: Run to Security Computer Terminal -> stop & use it -> run out right door. */
-        uint16_t term_stop_x = (uint16_t)(24u + (uint16_t)host_title_term_col * 8u - 4u);
-        if (host_title_phase == 0u) {
-            if ((host_title_tick & 1u) == 0u) {
-                host_title_pose = (host_title_pose == 0u) ? 0x0du : (uint8_t)(host_title_pose - 1u);
-                host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
-                if (host_title_ax[0] >= term_stop_x) {
-                    host_title_set_agent_standing(term_stop_x);
-                    host_title_pose = 0x0fu; /* Back-turned: operating the computer terminal */
-                    host_title_phase = 1u;
-                    host_title_wait = 76u;
+    cmd = &host_attract_scripts[host_title_scene][host_title_cmd];
+    host_title_step_robots((uint8_t)(cmd->op == AT_JUMP_ROB), cmd->param);
+
+    switch (cmd->op) {
+    case AT_RUN_TO: {
+        uint16_t target = (uint16_t)cmd->arg * 2u;
+        if (host_title_ax[0] == target) {
+            host_title_pose = 0x0eu;
+            host_title_next_cmd();
+        } else if ((host_title_tick & 1u) == 0u) {
+            uint8_t want_dir = (target < host_title_ax[0]) ? 1u : 0u;
+            if (host_title_dir != want_dir) {
+                host_title_dir = want_dir;
+                host_title_pose = 0x0du;
+            } else {
+                host_title_pose = (host_title_pose == 0u || host_title_pose >= 0x0eu)
+                    ? 0x0du : (uint8_t)(host_title_pose - 1u);
+            }
+            if (want_dir == 0u) {
+                uint16_t nx = (uint16_t)(host_title_ax[0] + 5u);
+                if (nx >= target) {
+                    host_title_set_agent_standing(target);
+                    host_title_pose = 0x0eu;
+                    host_title_next_cmd();
+                } else {
+                    host_title_set_agent_standing(nx);
+                }
+            } else {
+                if (host_title_ax[0] <= target + 5u) {
+                    host_title_set_agent_standing(target);
+                    host_title_pose = 0x0eu;
+                    host_title_next_cmd();
+                } else {
+                    host_title_set_agent_standing((uint16_t)(host_title_ax[0] - 5u));
                 }
             }
-        } else if (host_title_phase == 1u) {
-            /* Subtly flicker the computer terminal CRT while Agent operates it (no screen popup). */
+        }
+        break;
+    }
+    case AT_PAUSE:
+        host_title_pose = 0x0eu;
+        if (host_title_phase == 0u) {
+            host_title_phase = 1u;
+            host_title_wait = cmd->arg;
+        } else if (host_title_wait > 0u) {
+            --host_title_wait;
+        } else {
+            host_title_next_cmd();
+        }
+        break;
+    case AT_FACE:
+        host_title_dir = cmd->arg;
+        host_title_pose = 0x0eu;
+        if (host_title_phase == 0u) {
+            host_title_phase = 1u;
+            host_title_wait = 12u;
+        } else if (host_title_wait > 0u) {
+            --host_title_wait;
+        } else {
+            host_title_next_cmd();
+        }
+        break;
+    case AT_SEARCH:
+        host_title_pose = 0x0fu; /* Authentic back-turned computer/search pose */
+        if (cmd->param != 0u) {
+            /* Subtly flicker Security Computer Terminal CRT (no screen popup). */
             uint8_t crt_col = ((host_title_tick & 8u) != 0u) ? 0x0du :
                               ((host_title_tick & 4u) != 0u) ? 0x0bu : 0x09u;
             im_color[20u * 40u + host_title_term_col] = crt_col;
             im_color[20u * 40u + host_title_term_col + 1u] = crt_col;
-            if (host_title_wait > 0u) {
-                --host_title_wait;
-            } else {
-                host_title_pose = 0x0eu; /* Turn back forward */
-                host_title_phase = 2u;
-                host_title_wait = 10u;
-            }
-        } else if (host_title_phase == 2u) {
-            if (host_title_wait > 0u) {
-                --host_title_wait;
-            } else {
-                host_title_pose = 0x0du;
-                host_title_phase = 3u;
-            }
-        } else {
-            if ((host_title_tick & 1u) == 0u) {
-                host_title_pose = (host_title_pose == 0u) ? 0x0du : (uint8_t)(host_title_pose - 1u);
-                host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
-                if (host_title_ax[0] >= 332u) {
-                    host_title_generate_scene(1u);
-                    return;
-                }
-            }
         }
-    } else if (host_title_scene == 1u) {
-        /* Scene 1: Run in, somersault cleanly over oncoming patrolling robot, exit right door. */
+        if (host_title_phase == 0u) {
+            host_title_phase = 1u;
+            host_title_wait = cmd->arg;
+        } else if (host_title_wait > 0u) {
+            --host_title_wait;
+        } else {
+            host_title_pose = 0x0eu;
+            host_title_next_cmd();
+        }
+        break;
+    case AT_JUMP_ROB: {
+        uint8_t ri = (cmd->param < 2u) ? cmd->param : 0u;
+        host_title_dir = 0u;
         if ((host_title_tick & 1u) == 0u) {
-            /* Robot patrols left until Agent vaults past it, then rotates to look right. */
-            if (host_title_rob_x[0] > 76u && host_title_phase < 2u) {
-                host_title_rob_x[0] -= 1u;
-            } else if (host_title_phase >= 2u && (host_title_tick & 7u) == 0u && host_title_rob_img[0] > 0xc0u) {
-                --host_title_rob_img[0];
-            }
-
             if (host_title_pose >= 0x10u) {
                 host_title_advance_jump();
                 if (host_title_pose < 0x10u) {
-                    host_title_phase = 2u;
+                    host_title_pose = 0x0eu;
+                    host_title_next_cmd();
                 }
             } else {
-                host_title_pose = (host_title_pose == 0u) ? 0x0du : (uint8_t)(host_title_pose - 1u);
+                host_title_pose = (host_title_pose == 0u || host_title_pose >= 0x0eu)
+                    ? 0x0du : (uint8_t)(host_title_pose - 1u);
                 host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
-                if (host_title_phase == 0u &&
-                    host_title_rob_x[0] > host_title_ax[0] &&
-                    (host_title_rob_x[0] - host_title_ax[0]) <= 50u) {
+                if (host_title_rob_x[ri] > host_title_ax[0] &&
+                    (host_title_rob_x[ri] - host_title_ax[0]) <= 50u) {
                     host_title_pose = 0x1bu; /* Launch authentic 1984 somersault over robot! */
                     host_title_phase = 1u;
+                } else if (host_title_ax[0] >= 310u) {
+                    host_title_pose = 0x0eu;
+                    host_title_next_cmd();
                 }
-            }
-            if (host_title_ax[0] >= 332u) {
-                host_title_generate_scene(2u);
-                return;
             }
         }
-    } else {
-        /* Scene 2: Vault Robot 1, then get caught by Robot 2's plasma lightning & electrocuted! */
-        if (host_title_phase < 2u) {
+        break;
+    }
+    case AT_JUMP_FWD:
+        host_title_dir = 0u;
+        if ((host_title_tick & 1u) == 0u) {
+            if (host_title_phase == 0u) {
+                host_title_pose = 0x1bu;
+                host_title_phase = 1u;
+            } else if (host_title_pose >= 0x10u) {
+                host_title_advance_jump();
+                if (host_title_pose < 0x10u) {
+                    host_title_pose = 0x0eu;
+                    host_title_next_cmd();
+                }
+            }
+        }
+        break;
+    case AT_ZAP: {
+        uint16_t zap_x = (uint16_t)cmd->arg * 2u;
+        if (host_title_phase == 0u) {
+            host_title_dir = 0u;
             if ((host_title_tick & 1u) == 0u) {
-                if (host_title_rob_x[0] > 56u && host_title_ax[0] < host_title_rob_x[0] + 24u) {
-                    host_title_rob_x[0] -= 1u;
-                } else if ((host_title_tick & 7u) == 0u && host_title_rob_img[0] > 0xc0u) {
-                    --host_title_rob_img[0];
-                }
-
-                if (host_title_pose >= 0x10u) {
-                    host_title_advance_jump();
-                } else {
-                    host_title_pose = (host_title_pose == 0u) ? 0x0du : (uint8_t)(host_title_pose - 1u);
-                    host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
-                    if (host_title_phase == 0u &&
-                        host_title_rob_x[0] > host_title_ax[0] &&
-                        (host_title_rob_x[0] - host_title_ax[0]) <= 50u) {
-                        host_title_pose = 0x1bu;
-                        host_title_phase = 1u;
-                    }
-                }
-                if (host_title_ax[0] >= 210u && host_title_pose < 0x10u) {
-                    /* Robot 2 fires plasma beam directly into Agent -> electrocution death! */
-                    host_title_set_agent_standing(210u);
+                host_title_pose = (host_title_pose == 0u || host_title_pose >= 0x0eu)
+                    ? 0x0du : (uint8_t)(host_title_pose - 1u);
+                host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
+                if (host_title_ax[0] >= zap_x) {
+                    host_title_set_agent_standing(zap_x);
                     host_title_phase = 2u;
                     host_title_plasma_on = 1u;
                     host_title_death_timer = 78u;
                 }
             }
         } else if (host_title_phase == 2u) {
-            /* Pixel-by-pixel C64 electrocution disintegration while plasma arcs. */
             if (host_title_death_timer > 6u) {
                 --host_title_death_timer;
                 host_title_plasma_on = (host_title_death_timer > 24u) ? 1u : 0u;
@@ -494,21 +767,37 @@ static void host_title_step(void)
                 host_title_death_timer = 0u;
                 host_title_plasma_on = 0u;
                 host_title_phase = 3u;
-                host_title_wait = 52u;
+                host_title_wait = 110u;
             }
         } else {
-            /* Beat after agent vaporizes while robots patrol, then reveal full 1984 Epyx credits. */
-            if ((host_title_tick & 3u) == 0u && host_title_rob_x[1] < 290u) {
+            if ((host_title_tick & 3u) == 0u && host_title_rob_x[1] < 292u) {
                 if (host_title_rob_img[1] > 0xc0u) --host_title_rob_img[1];
                 else host_title_rob_x[1] += 1u;
             }
             if (host_title_wait > 0u) {
                 --host_title_wait;
             } else {
-                host_title_generate_scene(3u);
+                host_title_generate_scene(HOST_ATTRACT_CREDITS_SCENE);
                 return;
             }
         }
+        break;
+    }
+    case AT_EXIT_RIGHT:
+        host_title_dir = 0u;
+        if ((host_title_tick & 1u) == 0u) {
+            host_title_pose = (host_title_pose == 0u || host_title_pose >= 0x0eu)
+                ? 0x0du : (uint8_t)(host_title_pose - 1u);
+            host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
+            if (host_title_ax[0] >= 332u) {
+                host_title_generate_scene((uint8_t)(host_title_scene + 1u));
+                return;
+            }
+        }
+        break;
+    default:
+        host_title_generate_scene((uint8_t)(host_title_scene + 1u));
+        return;
     }
 
     host_title_sync_sprites();
@@ -740,7 +1029,7 @@ static void im_host_sync_vic(c64_vic_view_t *view)
     }
 
     /* Blended 1984 Epyx title + live hallway raster splits (rows 17..23 room, row 24 footer). */
-    if (host_title_active != 0u && host_title_scene < 3u) {
+    if (host_title_active != 0u && host_title_scene < HOST_ATTRACT_CREDITS_SCENE) {
         for (i = 17u; i < 24u; ++i) {
             host_splits[i].enabled = 1u;
             host_splits[i].bg_color = host_title_room_bg0;
