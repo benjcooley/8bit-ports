@@ -8,6 +8,7 @@ python3 -B ports/arcade/dkong/preview/run.py
 python3 -B ports/arcade/dkong/preview/run.py --fast
 python3 -B ports/arcade/dkong/preview/run.py --invincible
 python3 -B ports/arcade/dkong/preview/run.py --elevators --invincible
+python3 -B ports/arcade/dkong/preview/run.py --conveyors --invincible
 python3 -B ports/arcade/dkong/preview/run.py --attract
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
@@ -37,11 +38,14 @@ all eight rivets on the second board. The holes remain open, so plan your
 route or jump back across. Level two starts with another girder board.
 The second 50 m card leads to the elevators. Ride the left lift up, cross
 the middle platforms, then watch the springs before the final ladder.
-The next board is the 75 m rivets. The preview holds after the final life
-or shows a notice at the unfinished conveyor board on level three.
+The next board is the 75 m rivets. At 50 m on level three the conveyors
+appear. Move against the belt to reach an outer ladder, then hold **Up**
+while the ladder extends. The upper belt carries Kong back to the ladder
+on the way to the 75 m elevators. The preview holds after the final life.
 
-Use `--elevators` to start a fresh game at the second 50 m card with
-three lives and zero points. **R** preserves the starting option. In
+Use `--elevators` or `--conveyors` to start a fresh game on the 50 m card
+of level two or three with three lives and zero points. **R** preserves
+the starting option. In
 practice mode, falling into the pit or riding into a shaft cap returns
 you to the left ledge with the board and score intact.
 
@@ -101,7 +105,7 @@ Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 39 BMPs and
+`--check` exercises normal play and practice mode. It writes 42 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
@@ -128,6 +132,11 @@ root of the tools checkout. Ticks below count from the first spawn.
   shafts. It checks the 75 m spawn and a protected fall into the pit.
   The renderer checks the cap, face and boots of each starting life icon
   against the player's palette.
+* A separate route starts on level three's 50 m card. It checks all 160
+  ticks before board setup, the 64-tick spawn delay, moving belts, pies
+  and fireballs. A practice run takes the left ladder and reaches the
+  elevators with an extra life. The sequence test starts each of the
+  20 entries and checks the wrap to the repeating six boards.
 * The attract replay checks the rankings, demo, title, return to the
   rankings and transition from a coin and Start to actual play.
 
@@ -145,7 +154,7 @@ A separate check measures the second and fourth accents after filtering
 during girder play. Four more traces check 24,324 DAC writes across the
 three sample selectors and a repeated laugh burst. A walk from spawn
 checks the one-frame delay, pulse counts, attack levels and release
-of four footsteps with the music silenced. All three boards run through
+of four footsteps with the music silenced. All four boards run through
 the low-bonus warning and past zero to check practice mode, switching
 protection during the grace period and restoring music after a hammer.
 `--check --mute` runs the graphics and gameplay checks alone.

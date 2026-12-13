@@ -6,8 +6,8 @@
 1981 Nintendo US set 1 main program. It handles power-on, the rankings,
 scripted demo, title cycle, coin insertion, start prompt, one- and two-player
 setup, scoring and the opening climb. Play the girders and rivets, then
-ride the elevators and dodge the springs on level two. Walk, jump, climb,
-pick up a hammer and hit barrels or fireballs. Losing a life plays the death
+ride the elevators and dodge the springs on level two. Level three adds
+conveyors, pies and retracting ladders. Losing a life plays the death
 animation and returns a solo player to the height screen for another turn.
 
 ## Play the desktop preview
@@ -24,9 +24,9 @@ quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio)
 Press **I** to toggle invincibility or launch with `--invincible`.
 Use **A** or `--attract` for the attract loop, then **5** and **1** to play.
 Omit `--fast` to see the credit prompt blink twice and hear the opening.
-To practice the elevators directly, use `--elevators --invincible`.
-The preview stops after your last life or at the unfinished conveyors
-on level three.
+To practice a 50 m board, use `--elevators --invincible` for level two
+or `--conveyors --invincible` for level three. The preview stops after
+your last life.
 The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.
 
@@ -35,8 +35,9 @@ graphics, palettes, music tables and samples from the supplied archive.
 Use the [direct adapter test](tests/test_hw.c) as an example. Override
 `EB_HW_TILE_READ` and `EB_HW_TILE_WRITE` together to preserve background reads.
 Bind `EB_HW_SPRITE_WRITE` and `EB_HW_SPRITES_CLEAR` together to replace the
-384-byte sprite plane with 48 bytes of live pose state and one byte for
-flame visibility. Together the two bindings release 1,359 bytes of
+384-byte sprite plane with 48 bytes of live pose state and two bytes for
+flame visibility and the displayed player image. Together the two
+bindings release 1,358 bytes of
 presentation storage. Supply `EB_HW_ACTIONS` and
 `EB_HW_SYSTEM` for `dk_hw_frame(dip)`. The raw `dk_frame` entry remains
 available for original-board input traces. `EB_HW_AUDIO_COMMAND` delivers
@@ -122,6 +123,7 @@ original hardware's instruction timing.
 | `$2954`, `$2ED4`, `$281D`, `$1E8C` | Hammer pickup, swing, contact and hit animation |
 | `$2853`, `$3E88`, `$1DBD` | Jump awards, score queue and popup lifetime |
 | `$19DA`, `$1A33`, `$2DDB`, `$2FCB` | Prize collection, rivet removal, fireball requests and bonus clock |
+| `$101F`, `$2207`, `$24EA`, `$25F2`, `$2AD3` | Conveyor setup, retracting ladders, pie launches, belt reversal and rider movement |
 | `$1087`, `$26FA`, `$29AF`, `$2E04` | Elevator setup, lift movement, platform contacts and spring trajectories |
 | `$1615..196A` | Heart, departure, collapse, reunion and level progression |
 | `$1E57`, `$1A07`, `$127C`, `$12F2` | Finish detection, timeout, death animation and solo retries |
@@ -146,9 +148,12 @@ remaining bonus is awarded. The second height card leads to the rivets.
 Remove all eight to trigger the collapse, reunion and next level. On level
 two, the 25 m girders lead to the 50 m elevators and the 75 m rivets.
 The lift exit uses the same sequence as the girders with an eight-tick
-difference in the climb.
-The last life stops at phase 14, before the game-over decision. Player handoff,
-conveyors, name entry, service mode, hardware DMA and X16 audio remain open.
+difference in the climb. Level three introduces the conveyors at 50 m.
+Kong rides the top belt back to the ladder before climbing away. The
+75 m card now leads to the elevators.
+
+The last life stops at phase 14, before the game-over decision. Player
+handoff, name entry, service mode, hardware DMA and X16 audio remain open.
 
 ## Reference and test boundaries
 
@@ -162,7 +167,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,365,184 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,374,484 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -184,19 +189,26 @@ priority. A one-player route uses ordinary inputs with all hazards enabled.
 It clears the girders in 1,376 ticks and the rivets in 1,509. The second
 level starts with 9,600 points and four lives. After another 1,315 ticks
 on the girders and 877 on the elevators, the player reaches the 75 m
-rivets with 20,100 points and four lives. These measurements use one
-foreground idle pass per tick. Separate probes exercise all 65,536 rider
-positions, 50,880 airborne contacts and both jump widths over springs.
+rivets with 20,100 points and four lives. From there the same replay
+clears the rivets in 1,845 ticks, level three's girders in 1,350 and the
+conveyors in 848. It reaches the level-three elevators with 39,900 points
+and four lives. These measurements use one foreground idle pass per tick.
+
+Separate probes exercise all 65,536 rider positions, 50,880 airborne
+contacts, both jump widths over springs and every conveyor row. The jump
+tests include overlapping fireballs and the two contact boxes at Kong's
+feet. Only girders award multiple hits on a single jump.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
 replays eight original runs. Four cover the first 600 active ticks with
 both start modes at DIP values 0 and 255. One upright solo run follows
 a stationary player through the first hit, death and respawn. Two runs
-cover play through the 75 m spawn and two consecutive attract cycles. The last
-inserts a coin after the demo lights the oil drum, checks that the flame
+cover play through the level-three elevator spawn and two consecutive
+attract cycles. The last inserts a coin after the demo lights the oil
+drum, checks that the flame
 stays hidden and follows the blinking label through a second coin.
-Each linked target executes 23,953 frames, compares 21,788 complete tile and
-sprite snapshots, and checks 9,870 player and motion records. The archive-free
+Each linked target executes 30,049 frames, compares 27,884 complete tile and
+sprite snapshots, and checks 15,166 player and motion records. The archive-free
 self-test also checks takeoff, landing, the first throw and level 22.
 
 ## Size and frame cost
@@ -207,10 +219,10 @@ were zero.
 
 | CPU | Code bytes | Constant bytes | Total bytes |
 | --- | ---: | ---: | ---: |
-| Z80 | 18,229 | 1,581 | 19,810 |
-| 6502 | 20,196 | 1,683 | 21,879 |
+| Z80 | 20,806 | 1,752 | 22,558 |
+| 6502 | 22,854 | 1,854 | 24,708 |
 
-The linked replay counts instructions and clocks for the 7,675 ticks that
+The linked replay counts instructions and clocks for the 11,718 ticks that
 **begin** in active play. This includes the test entry, interrupt logic,
 queue drain and one idle pass. The opening, death animation, video transfer
 and audio synthesis are outside the measurement. These figures describe
@@ -218,5 +230,5 @@ the tested routes and this compiler build.
 
 | CPU | Mean instructions | Clock unit | Mean | 95th percentile | Maximum |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Z80 | 2,465 | T-states | 22,065 | 33,386 | 46,234 |
-| 6502 | 3,520 | cycles | 10,475 | 15,166 | 21,287 |
+| Z80 | 2,533 | T-states | 22,672 | 33,871 | 48,322 |
+| 6502 | 3,484 | cycles | 10,384 | 15,257 | 21,989 |

@@ -360,7 +360,8 @@ static void check_fireballs(void)
         check_region(base + 19u, &f->bob, 4u);
         check(base + 24u, f->launch);
         check(base + 25u, f->pursuit);
-        assert(z80_word(&cpu, base + 26u) == (f->path_index ? 0x3a8cu + f->path_index : 0u));
+        unsigned arc = dk_game.screen == 2u ? 0x3aacu : 0x3a8cu;
+        assert(z80_word(&cpu, base + 26u) == (f->path_index ? arc + f->path_index : 0u));
         check(base + 28u, f->pause);
         check(base + 29u, f->reached_top);
         check(base + 31u, f->ladder_end);
@@ -681,6 +682,40 @@ static void start_elevators(void)
     assert(dk_game.palette == 2u && dk_game.music == 10u);
 }
 
+/* Pies move on the previous belt deltas. Check the six records and
+ * their displayed positions separately, including inactive slots. */
+static void check_conveyor_actors(void)
+{
+    unsigned i;
+    check(0x639au, dk_stage.pie_request);
+    check(0x639bu, dk_stage.pie_delay);
+    check_region(0x63a3u, &dk_stage.belt_top, 4u);
+    for (i = 0u; i < 6u; ++i)
+        check_region(0x65a0u + i * 16u, &dk_stage.pie[i], 16u);
+    check_region(0x69b8u, dk_sprites + 46u * 4u, 24u);
+}
+
+/* Level three is the first time that 50 m selects the conveyors. */
+static void start_conveyors(void)
+{
+    unsigned i;
+    start_board();
+    dk_game.screen = cpu.memory[0x6227] = 2u;
+    dk_game.active.level = cpu.memory[0x6229] = 3u;
+    dk_game.active.stage_index = 6u;
+    z80_store_word(&cpu, 0x622au, 0x3a6bu);
+    dk_game.phase = cpu.memory[0x600a] = 10u;
+    dk_game.wait_high = cpu.memory[0x6009] = 1u;
+    for (i = 0u; i < 65u; ++i) {
+        frame(0u, 0u, 0u);
+        check_display();
+        check_conveyor_actors();
+    }
+    assert(dk_game.phase == 12u && dk_stage.player.active);
+    assert(dk_stage.player.x == 0x3fu && dk_stage.player.y == 0xf0u);
+    assert(dk_game.palette == 1u && dk_game.music == 9u);
+}
+
 /* $00E0 precedes movement. The sound board sees a three-frame pulse
  * starting one tick after $1D91 writes the countdown. */
 static void test_step_pulses(void)
@@ -806,6 +841,57 @@ static void test_lifts(void)
         }
     }
     assert(landings && glances && crushed);
+}
+
+/* $2207. Try both retractable ladders at every height and in all four
+ * phases. The same coordinates during a jump must leave the rider alone.
+ * Compare both the stored player pose and the separately drawn sprite. */
+static void test_conveyor_motion(void)
+{
+    static const uint8_t rows[] = {0x50u, 0x78u, 0xc8u, 0x80u};
+    uint8_t spawn[16];
+    unsigned side, state, height, y, sample, row;
+    start_conveyors();
+    memcpy(spawn, cpu.memory + 0x6200u, sizeof spawn);
+    for (side = 0u; side < 2u; ++side) {
+        uint8_t *ladder = dk_stage.fixtures + side * 8u;
+        dk_game.frame = cpu.memory[0x601au] = (uint8_t)(1u - side);
+        for (state = 0u; state < 4u; ++state) {
+            for (height = 0x68u; height <= 0x78u; ++height) {
+                for (y = 0x50u; y <= 0x7au; ++y) {
+                    for (sample = 0u; sample < 4u; ++sample) {
+                        place_player(spawn, ladder[DK_LADDER_X], (uint8_t)y);
+                        dk_stage.motion.airborne = cpu.memory[0x6216u] = sample >> 1;
+                        dk_game.random = cpu.memory[0x6018u] = (uint8_t)(sample << 2);
+                        ladder[DK_LADDER_PHASE] = (uint8_t)state;
+                        ladder[DK_LADDER_Y] = (uint8_t)height;
+                        ladder[DK_LADDER_WAIT] = ladder[DK_LADDER_STEP] = 1u + (sample & 1u);
+                        memcpy(cpu.memory + 0x6280u + side * 8u, ladder, 8u);
+                        call(0x2207u);
+                        dk_moving_ladders();
+                        check_region(0x6280u, dk_stage.fixtures, 16u);
+                        check_region(0x6944u, dk_sprites + 17u * 4u, 12u);
+                        check_motion();
+                    }
+                }
+            }
+        }
+    }
+    /* $25F2. Sweep X and clock phase together on each belt and in the
+     * gap. Verify both halves of the split belt, wall clamps and pulleys. */
+    for (row = 0u; row < sizeof rows; ++row) {
+        for (sample = 0u; sample < 65536u; ++sample) {
+            place_player(spawn, (uint8_t)(sample >> 8), rows[row]);
+            dk_game.frame = cpu.memory[0x601au] = (uint8_t)sample;
+            call(0x25f2u);
+            dk_conveyors();
+            check_region(0x62a0u, dk_stage.fixtures + DK_TOP_WAIT, 7u);
+            check_region(0x63a3u, &dk_stage.belt_top, 4u);
+            check_region(0x69e4u, dk_sprites + 57u * 4u, 24u);
+            check_region(0x694cu, dk_sprites + 19u * 4u, 4u);
+            check(0x6203u, dk_stage.player.x);
+        }
+    }
 }
 
 static void test_movement(void)
@@ -1588,18 +1674,20 @@ static void test_launch(void)
     }
 }
 
-/* $281D chooses the first live barrel, then the first live fireball.
- * The original saves a base address and an index for the next frame. */
+/* $281D saves a base address, stride and index for the next frame. */
 static void probe_fire_strike(void)
 {
+    static const uint16_t base[] = {0x6700u, 0x6400u, 0x65a0u, 0x66a0u};
+    static const uint8_t stride[] = {32u, 32u, 16u, 0u};
     cpu.memory[0x6350] = dk_stage.smashing = 0u;
     call(0x281du);
     dk_hammer_contact();
     check(0x6350u, dk_stage.smashing);
     check(0x6354u, dk_stage.smash_slot);
     if (dk_stage.smashing) {
-        assert(z80_word(&cpu, 0x6351u) == (dk_stage.smash_fireball ? 0x6400u : 0x6700u));
-        check(0x6353u, 32u);
+        assert(dk_stage.smash_target < 4u);
+        assert(z80_word(&cpu, 0x6351u) == base[dk_stage.smash_target]);
+        check(0x6353u, stride[dk_stage.smash_target]);
     }
 }
 
@@ -1680,7 +1768,8 @@ static void test_firehits(void)
             call(0x34f3u);
             dk_buffer_sprite((uint8_t)(52u + i), fire->x, fire->y, fire->tile, fire->color);
             probe_fire_strike();
-            assert(dk_stage.smashing && dk_stage.smash_fireball && dk_stage.smash_slot == i);
+            assert(dk_stage.smashing && dk_stage.smash_target == DK_SMASH_FIRE &&
+                   dk_stage.smash_slot == i);
             for (tick = 0u; tick < 73u; ++tick) {
                 frame(DK_RIGHT, 0u, 0u);
                 check_display();
@@ -1912,6 +2001,29 @@ static void start_rivets(void)
     assert(dk_stage.player.x == 0x3fu && dk_stage.player.y == 0xf0u);
 }
 
+/* The rivet board counts one hit even when two fireballs overlap.
+ * Also test the fixed pair of collision boxes under Kong. */
+static void test_rivet_jump(void)
+{
+    unsigned i, xy;
+    start_rivets();
+    for (i = 0u; i < 2u; ++i) {
+        unsigned base = 0x6400u + i * 32u;
+        dk_fireball_t *f = &dk_stage.fireball[i];
+        cpu.memory[base] = f->active = 1u;
+        cpu.memory[base + 3u] = f->x = 80u;
+        cpu.memory[base + 5u] = f->y = 120u;
+    }
+    for (xy = 0u; xy < 65536u; ++xy) {
+        cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)(xy >> 8);
+        cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)xy;
+        cpu.memory[0x6010] = dk_game.input = 0u;
+        probe_apex();
+        cpu.memory[0x6010] = dk_game.input = DK_LEFT;
+        probe_apex();
+    }
+}
+
 static void rivet_tick(void)
 {
     call(0x1a33u);
@@ -2079,6 +2191,100 @@ static void test_rivet_pulses(void)
             if (last && tick == remove + 1u)
                 assert(dk_game.tune == 14u && dk_game.tune_ticks == 3u);
         }
+    }
+}
+
+/* $24EA, $2DDB, $30ED. Exercise both launch directions, the idle
+ * counter left by the random draw, all five fireball limits and
+ * the previous tick's belt movement. */
+static void test_conveyor_enemies(void)
+{
+    unsigned i, tick, difficulty, xy;
+    start_conveyors();
+    for (difficulty = 1u; difficulty <= 5u; ++difficulty) {
+        cpu.memory[0x6380] = dk_stage.difficulty = (uint8_t)difficulty;
+        for (tick = 0u; tick < 1024u; ++tick) {
+            uint8_t dx = !(tick & 1u) ? 0u : (tick & 256u ? 1u : 0xffu);
+            cpu.memory[0x601a] = dk_game.frame = (uint8_t)(255u - tick);
+            cpu.memory[0x6018] = dk_game.random = (uint8_t)(tick * 17u);
+            cpu.memory[0x6019] = dk_game.idle_counter = (uint8_t)(tick * 5u);
+            cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)(tick >> 1);
+            cpu.memory[0x62a3] = dk_stage.fixtures[DK_MIDDLE_DIRECTION] = tick & 512u ? 1u : 0xffu;
+            cpu.memory[0x62a6] = dk_stage.fixtures[DK_BOTTOM_DIRECTION] = tick & 256u ? 1u : 0xffu;
+            cpu.memory[0x63a4] = dk_stage.belt_left = dx;
+            cpu.memory[0x63a5] = dk_stage.belt_right = (uint8_t)(0u - dx);
+            cpu.memory[0x63a6] = dk_stage.belt_bottom = dx;
+            call(0x30edu);
+            dk_fireballs();
+            check_fireballs();
+            check(0x63a1u, dk_stage.fire_count);
+            check_region(0x69d0u, dk_sprites + 52u * 4u, 20u);
+            call(0x24eau);
+            dk_pies();
+            check(0x6018u, dk_game.random);
+            check(0x6019u, dk_game.idle_counter);
+            call(0x2ddbu);
+            dk_request_fireball();
+            check(0x63a0u, dk_stage.fire_request);
+            check_conveyor_actors();
+        }
+        assert(dk_stage.fire_count == difficulty);
+    }
+
+    /* $28B0. Each pie can be jumped, struck or lethal. Keep one
+     * fireball directly on a pie to check the order of the two lists. */
+    for (i = 0u; i < 6u; ++i) {
+        dk_object_t *pie = &dk_stage.pie[i];
+        pie->active = 1u;
+        pie->x = (uint8_t)(34u + 38u * i);
+        pie->y = i & 1u ? 124u : 204u;
+        pie->width = 8u;
+        pie->height = 3u;
+        memcpy(cpu.memory + 0x65a0u + 16u * i, pie, 16u);
+    }
+    cpu.memory[0x63a4] = dk_stage.belt_left = 0u;
+    cpu.memory[0x63a5] = dk_stage.belt_right = 0u;
+    cpu.memory[0x63a6] = dk_stage.belt_bottom = 0u;
+    call(0x24eau);
+    dk_pies();
+    cpu.memory[0x6403] = dk_stage.fireball[0].x = dk_stage.pie[0].x;
+    cpu.memory[0x6405] = dk_stage.fireball[0].y = dk_stage.pie[0].y;
+    cpu.memory[0x6681] = dk_stage.hammer[0].held = 1u;
+    cpu.memory[0x6689] = dk_stage.hammer[0].width = 5u;
+    cpu.memory[0x668a] = dk_stage.hammer[0].height = 6u;
+    for (xy = 0u; xy < 65536u; ++xy) {
+        cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)(xy >> 8);
+        cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)xy;
+        cpu.memory[0x6200] = dk_stage.player.active = 1u;
+        call(0x2808u);
+        dk_player_contact();
+        check(0x6200u, dk_stage.player.active);
+        cpu.memory[0x6010] = dk_game.input = 0u;
+        probe_apex();
+        cpu.memory[0x6010] = dk_game.input = DK_RIGHT;
+        probe_apex();
+        cpu.memory[0x6683] = dk_stage.hammer[0].x = dk_stage.player.x;
+        cpu.memory[0x6685] = dk_stage.hammer[0].y = dk_stage.player.y;
+        probe_fire_strike();
+    }
+    for (i = 0u; i < 5u; ++i)
+        cpu.memory[0x6400u + i * 32u] = dk_stage.fireball[i].active = 0u;
+    for (i = 0u; i < 7u; ++i) {
+        dk_object_t *target = i == 6u ? &dk_stage.oil : &dk_stage.pie[i];
+        cpu.memory[0x6683] = dk_stage.hammer[0].x = target->x;
+        cpu.memory[0x6685] = dk_stage.hammer[0].y = target->y;
+        probe_fire_strike();
+        assert(dk_stage.smashing);
+        for (tick = 0u; tick < 73u; ++tick) {
+            call(0x1e96u);
+            dk_smash_tick();
+            check(0x6350u, dk_stage.smashing);
+            check(0x6342u, dk_stage.popup_kind);
+            check_region(0x66a0u, &dk_stage.oil, 16u);
+            check_region(0x6a2cu, dk_sprites + 75u * 4u, 4u);
+            check_conveyor_actors();
+        }
+        assert(!target->active);
     }
 }
 
@@ -2428,6 +2634,87 @@ static void test_second_level(void)
     }
 }
 
+/* Finish the second set of rivets, then climb from level three's
+ * girders to the conveyors. The right ladder must extend before the
+ * last climb. The 75 m card then selects the elevators. */
+static void test_conveyor_route(void)
+{
+    static const uint8_t rivets[][2] = {
+        {DK_LEFT, 54u}, {DK_UP, 97u}, {0u, 36u}, {DK_RIGHT, 49u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 62u}, {DK_RIGHT | DK_JUMP, 1u},
+        {DK_RIGHT, 132u}, {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 51u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 50u}, {DK_UP, 29u}, {0u, 64u}, {DK_UP, 67u},
+        {DK_LEFT, 10u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 47u}, {DK_LEFT | DK_JUMP, 1u},
+        {DK_LEFT, 42u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 4u}, {DK_LEFT | DK_JUMP, 1u},
+        {DK_LEFT, 147u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 69u}, {DK_UP, 96u},
+        {DK_RIGHT, 10u}, {DK_UP, 96u}, {DK_RIGHT, 46u}, {DK_DOWN, 29u}, {0u, 76u},
+        {DK_DOWN, 48u}, {DK_LEFT, 29u}, {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 116u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 63u}, {DK_RIGHT | DK_JUMP, 1u},
+        {DK_RIGHT, 74u}, {DK_UP, 96u}, {DK_LEFT, 14u}, {DK_LEFT | DK_JUMP, 1u},
+        {DK_LEFT, 29u},
+    };
+
+    static const uint8_t girders[][2] = {
+        {DK_RIGHT, 18u}, {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 121u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 56u}, {DK_RIGHT | DK_JUMP, 1u},
+        {DK_RIGHT, 59u}, {DK_UP, 55u}, {0u, 10u}, {DK_UP, 1u}, {DK_LEFT, 32u},
+        {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 63u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 62u},
+        {0u, 9u}, {DK_UP, 8u}, {0u, 13u}, {DK_UP, 68u}, {0u, 2u}, {DK_RIGHT, 22u},
+        {DK_UP, 27u}, {0u, 6u}, {DK_UP, 49u}, {DK_LEFT, 3u}, {DK_LEFT | DK_JUMP, 1u},
+        {DK_LEFT, 69u}, {DK_UP, 67u}, {DK_RIGHT, 2u}, {DK_RIGHT | DK_JUMP, 1u},
+        {DK_RIGHT, 67u}, {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 73u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 69u}, {0u, 34u}, {DK_UP, 55u}, {0u, 16u},
+        {DK_UP, 1u}, {DK_LEFT, 12u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 54u},
+        {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 41u}, {DK_RIGHT, 5u}, {DK_UP, 55u}, {0u, 24u},
+        {DK_UP, 11u},
+    };
+
+    static const uint8_t conveyors[][2] = {
+        {DK_RIGHT, 138u}, {DK_UP, 100u}, {DK_RIGHT, 80u}, {DK_UP, 100u},
+        {DK_LEFT, 12u}, {0u, 1u}, {DK_UP, 98u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 46u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 46u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 126u}, {DK_UP, 98u}
+    };
+    static const struct {
+        const uint8_t (*input)[2];
+        unsigned runs, exit_ticks;
+        uint8_t screen;
+        uint32_t score;
+    } stages[] = {
+        {rivets, sizeof rivets / sizeof *rivets, 993u, 1u, 0x026600u},
+        {girders, sizeof girders / sizeof *girders, 505u, 2u, 0x033100u},
+        {conveyors, sizeof conveyors / sizeof *conveyors, 555u, 3u, 0x039900u}
+    };
+    unsigned board, i, tick;
+    test_second_level();
+    for (board = 0u; board < sizeof stages / sizeof *stages; ++board) {
+        const uint8_t (*input)[2] = stages[board].input;
+        for (i = 0u; i < stages[board].runs; ++i) {
+            for (tick = 0u; tick < input[i][1]; ++tick) {
+                assert(dk_game.phase == 12u);
+                frame(input[i][0], 0u, 0u);
+                check_display();
+                if (board == 2u) check_conveyor_actors();
+            }
+        }
+        assert(dk_game.phase == 22u);
+        if (board == 2u) assert(dk_stage.player.x == 218u && dk_stage.player.y == 80u);
+        for (tick = 1u; tick <= stages[board].exit_ticks; ++tick) {
+            frame(0u, 0u, 0u);
+            check_display();
+            check(0x6388u, dk_stage.clear_phase);
+            if (tick + 224u == stages[board].exit_ticks) {
+                assert(dk_game.phase == 10u && dk_game.active.height == board + 1u);
+                assert(dk_game.wait_high == 160u && dk_game.tune == 2u);
+            }
+        }
+        assert(dk_game.screen == stages[board].screen && dk_game.phase == 12u);
+        assert(dk_game.active.level == 3u && dk_game.active.lives == 4u);
+        assert(dk_game.score[0] == stages[board].score);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2437,6 +2724,7 @@ int main(int argc, char **argv)
     assert(fread(cpu.memory, 1u, 0x4000u, stdin) == 0x4000u);
     memset(cpu.executable, 1, 0x4000u);
     test_lifts();
+    test_conveyor_motion();
     test_cells();
     test_cabinet();
     test_board_timer();
@@ -2451,10 +2739,12 @@ int main(int argc, char **argv)
     test_score_labels();
     test_hammer_gap();
     record = trace != NULL;
-    test_second_level();
+    test_conveyor_route();
     record = 0;
     test_rivets();
     test_rivet_pulses();
+    test_rivet_jump();
+    test_conveyor_enemies();
     test_springs();
     test_rivet_fireballs();
     test_rivet_clear();

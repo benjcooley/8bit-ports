@@ -1,6 +1,6 @@
 # Donkey Kong
 
-**The desktop preview plays girders, rivets and elevators.**
+**The desktop preview plays all four boards.**
 
 Run from the enclosing tools checkout with SDL2 and `~/Downloads/dkong.zip`.
 
@@ -11,10 +11,11 @@ python3 -B ports/arcade/dkong/preview/run.py --fast
 The [preview](preview/README.md) handles input, graphics and audio.
 [The portable core](dkong_arcade.c) handles cabinet startup, scores, the
 opening, movement, barrels, oil ignition, fireballs, hammers, smash and
-jump awards, lifts, springs, collisions, death and single-player retries.
-The board exits include the bonus award, animation and next height card.
-The preview stops at the level-three conveyors or the last death. **R** restarts. Press **I** for
-practice mode or **A** to return to attract mode.
+jump awards, lifts, springs, conveyor belts, pies, retracting ladders,
+collisions, death and single-player retries. The board exits include the
+bonus award, animation and next height card. The preview stops after the
+last death. **R** restarts. Press **I** for practice mode or **A** to
+return to attract mode.
 
 ## Audio timing
 
@@ -27,7 +28,7 @@ order, including those issued while draining the foreground task queue.
 | `DK_AUDIO_COIN` | On a new coin press outside play or a spring rebound | Initial counter 3 |
 | `DK_AUDIO_IMPACT` | Opening impacts, HELP poses, oil contact and player hits | Initial counter 3 |
 | `DK_AUDIO_TUNE` | Opening, height display, smash, rivets and board exits | Tune 1, 2, 5, 6, 7, 12, 13, 14 or 15 |
-| `DK_AUDIO_MUSIC` | On board setup, low bonus, hammer swing and expiry | Music 8, 10, 11, 3, 4 or the saved selection |
+| `DK_AUDIO_MUSIC` | On board setup, low bonus, hammer swing and expiry | Music 8 through 11, 3, 4 or the saved selection |
 | `DK_AUDIO_STEP`, `DK_AUDIO_JUMP`, `DK_AUDIO_FALL` | Footstep, takeoff, fatal fall or spring drop | Initial counter 3 |
 | `DK_AUDIO_REWARD` | Hammer pickup or award display | Initial counter 64 or 3 |
 | `DK_AUDIO_DEATH` | Start of death spin | Initial counter 3 |
@@ -47,9 +48,8 @@ need verification.
 
 ## Next checkpoint
 
-Continue with the conveyor board (screen 2).
-The last-life branch at `$130A`, the second player's turn, high-score
-entry, X16 sound and a bootable X16 build also remain unfinished.
+Continue with the last-life branch at `$130A`, player handoff and
+high-score entry. X16 sound and a bootable X16 build remain unfinished.
 
 ## Verification
 
@@ -62,7 +62,7 @@ python3 -B ports/arcade/dkong/tests/run.py ~/Downloads/dkong.zip --native
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
-The host comparison covers 1,365,184 frames and 1,600 score cases. Each
-linked processor replays 23,953 frames. The [size and timing table](README.md#size-and-frame-cost)
+The host comparison covers 1,374,484 frames and 1,600 score cases. Each
+linked processor replays 30,049 frames. The [size and timing table](README.md#size-and-frame-cost)
 separates clock costs from instruction counts. The desktop renderer has
 separate checks for the sprite layout, facing, hazards and both respawns.

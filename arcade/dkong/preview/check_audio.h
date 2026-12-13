@@ -170,10 +170,9 @@ static int check_bonus_warning(void)
     int16_t pcm[AUDIO_FRAME];
     invincible = 1;
     for (int board = 1; board <= 4; ++board) {
-        if (board == 2) continue;
-        int song = board == 4 ? 11 : board == 3 ? 10 : 8;
-        if (board == 3) {
-            if (!start_elevators() || !fast_forward()) return 0;
+        int song = 7 + board;
+        if (board == 2 || board == 3) {
+            if (!start_second_board(board == 2 ? 3 : 2) || !fast_forward()) return 0;
         } else if (!restart(1)) return 0;
         if (board == 4) {
             dk_advance_board(0);

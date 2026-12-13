@@ -99,8 +99,8 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
         }
     }
     let count = costs.len();
-    // Girder and rivet boards on level one, then girders and lifts.
-    let level_play = 1_376 + 1_509 + 1_315 + 877;
+    // Girders and rivets, then level two, then level three through conveyors.
+    let level_play = (1_376 + 1_509) + (1_315 + 877 + 1_845) + (1_350 + 848);
     assert_eq!(count, 4 * 600 + 198 + level_play);
     costs.sort_unstable();
     let unit = match cpu {
@@ -117,10 +117,12 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
     // The attract test records two consecutive cycles after the two boot frames.
     let attract = 6_041 - 2;
     let credit_prompt = 1 + 2 * 32;
-    let level_images = 1 + level_play + 505 + 993 + 505 + 513;
+    let level_images = 1 + level_play + (505 + 993) + (505 + 513 + 993) + (505 + 555);
     let opening_images = 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226;
     assert_eq!(images, opening_images + attract + credit_prompt + level_images);
-    let level_states = 1 + level_play + 232 + 65 + 544 + 65 + 232 + 65 + 240 + 65;
+    // The exit stays in phase 22 until the height wait. Setup and
+    // spawn add 65 actor records per board.
+    let level_states = 1 + level_play + (232 + 544) + (232 + 240 + 544) + (232 + 282) + 7 * 65;
     assert_eq!(player_states, 6 * 65 + 4 * 600 + 198 + 296 + level_states);
     println!("{frames} native frames, {images} matching tile and sprite images, {player_states} matching player records");
 }
