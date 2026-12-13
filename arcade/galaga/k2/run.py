@@ -28,14 +28,16 @@ def build(data):
                     "--stats", "--entry", "k2_game", source, "-o", binary], check=True)
     packer = runpy.run_path(str(ROOT / "tools/k2/pack.py"))
     layout = json.loads(binary.with_suffix(".json").read_text())
-    if layout["rom_origin"] + layout["rom_bytes"] + 6 > 0x8000:
-        raise ValueError("Linked program overlaps the data at $8000")
+    if layout["rom_origin"] + layout["rom_bytes"] + 6 > 0xa000:
+        raise ValueError("Linked program overlaps the data at $a000")
     # Insert all display segments before the zero-length entry record.
     displays = bytearray()
-    limit = 0x8000
-    for address, block in sorted([*segments(data), (0xa200, data[14251:])]):
-        if address < 0xc000 and address + len(block) > 0xc000:
+    limit = 0xa000
+    for address, block in sorted([*segments(data), (0xe000, data[14251:])]):
+        if address < 0xe000 and address + len(block) > 0xc000:
             raise ValueError("Bank-zero assets overlap the I/O window")
+        if address < 0x10000 and address + len(block) > 0xffe0:
+            raise ValueError("Bank-zero assets overlap CPU vectors")
         if address < limit or not block:
             raise ValueError(f"Invalid display segment at ${address:06x}")
         displays.extend(packer["segment"](address, block))

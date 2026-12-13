@@ -21,7 +21,7 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
     ];
     let address = |name: &str| if name == "video" { video } else { addr(name) };
     let length = 2 + regions.iter().map(|r| r.1).sum::<usize>();
-    let counts = [1801, 1801, 4, 5570];
+    let counts = [1801, 1801, 4, 4289, 5570];
     assert_eq!(data.len(), counts.iter().sum::<usize>() * length);
     for (name, bytes) in regions {
         let start = address(name);
@@ -81,6 +81,10 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
             continue;
         }
         if pass == 3 {
+            println!("Capture, rescue and dual loss match on all 4,288 frames");
+            continue;
+        }
+        if pass == 4 {
             println!("Full attract cycle matches on all 5,569 frames");
             continue;
         }

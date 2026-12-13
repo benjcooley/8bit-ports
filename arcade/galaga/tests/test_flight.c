@@ -66,6 +66,7 @@ static void step(void)
     case 0xdd:
         indexed = &cpu.memory[cpu.ix + cpu.memory[cpu.pc + 2u]];
         switch (second) {
+        case 0x7d: cpu.a = (uint8_t)cpu.ix; cpu.pc += 2u; return;
         case 0x35: z80_increment(&cpu, indexed, 1u); break;
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x77:
             *indexed = *z80_reg(&cpu, second);
@@ -315,7 +316,7 @@ static void run_dive(uint8_t slot, uint16_t path, uint8_t fighter, uint8_t parit
     cpu.memory[0x9110] = slot;
     cpu.memory[0x9113] = (slot & 2u) ? 0x81u : 1u;
     scan_flights(parity, 0u);
-    if (path == 0xf1u) {
+    if (path == 0xf1u || path == 0x444u) {
         assert(galaga_prompt.enabled[slot] == 0x80u);
         assert(!galaga_prompt.position[slot] && !galaga_flights[0].flags);
     } else assert(galaga_prompt.enabled[slot] == 2u);
@@ -368,6 +369,21 @@ int main(void)
         }
     }
     fprintf(stderr, "Dive motion agreement: %u ticks\n", frames);
+    frames = 0;
+    /* Run the capture approach and missed-beam exit without the main
+     * CPU's beam timer override. Also check a freed captive's flyaway
+     * and the return path used to carry a fighter back to the grid. */
+    for (flipped = 0u; flipped < 2u; ++flipped) {
+        for (uint8_t parity = 0u; parity < 2u; ++parity) {
+            for (uint8_t slot = 48u; slot < 56u; slot += 2u) {
+                run_dive(slot & 7u, 0x444u, 122u, parity);
+                run_dive(slot, 0x46bu, 122u, parity);
+                for (unsigned x = 16u; x < 226u; x += 8u)
+                    run_dive(slot, 0x454u, (uint8_t)x, parity);
+            }
+        }
+    }
+    fprintf(stderr, "Capture approach and flyaway agreement: %u ticks\n", frames);
     frames = 0;
     galaga_swarm.alive = 5u;
     /* Stage 12 selects the fast second pass at the $99c9 fork.

@@ -2,7 +2,7 @@
  * per game tick. The loader converts the verified note tables once. */
 #include <stdint.h>
 
-enum { AUDIO_BYTES = 4352, WAVEFORMS = 256, PHASE_STEPS = 512, PSG_DIVIDERS = 1024 };
+enum { AUDIO_BYTES = 4608, WAVEFORMS = 256, PHASE_STEPS = 512, PSG_DIVIDERS = 1024 };
 
 #ifndef SOUND_TABLE
 static uint8_t sound_data[AUDIO_BYTES];
@@ -29,10 +29,12 @@ static uint8_t audio_instrument[3], audio_pitch[3], audio_volume[3], audio_playi
 /* The main CPU sends fighter loss to a separate noise circuit at $0072.
  * Both adapters approximate it with a falling burst of white noise. */
 static uint8_t audio_blast;
+static uint8_t beam_age, beam_gain, lift_age, lift_wave;
 
 static void sound_reset(void)
 {
     uint8_t i;
+    beam_age = beam_gain = lift_age = lift_wave = 0u;
     audio_blast = audio_end = audio_repeat = audio_pulse_on = audio_credits = 0u;
     for (i = 0u; i < SOUND_PARTS; ++i) {
         audio_cursor[i] = 0u;
@@ -73,7 +75,15 @@ static void sound_request(uint8_t cue, uint8_t value)
         if (!value && !audio_cue[0]) audio_cursor[0] = 0u;
         return;
     }
-    if (cue == 17u) audio_repeat = value;
+    /* These requests stay high while the main CPU owns the effect. */
+    if (cue == 5u || cue == 6u || cue == 9u || cue == 17u) {
+        if (value) audio_repeat = cue;
+        else if (audio_repeat == cue) {
+            audio_repeat = 0u;
+            for (i = 0u; i < 3u; ++i)
+                if (audio_cue[i] == cue) audio_cursor[i] = 0u;
+        }
+    }
     if (!value || cue > 24u) return;
     /* $00d6 and $054d. Newly inserted coins queue behind the current
      * credit sound instead of restarting it. */
@@ -101,7 +111,8 @@ static void sound_voice(uint8_t i, uint8_t voice)
     if (!audio_duration[i]) {
         audio_duration[i] = SOUND_TABLE[at];
         if (!audio_duration[i]) {
-            if (audio_cue[i] == 13u || audio_cue[i] == 14u ||
+            if (audio_cue[i] == 5u || audio_cue[i] == 6u || audio_cue[i] == 9u ||
+                audio_cue[i] == 13u || audio_cue[i] == 14u ||
                 audio_cue[i] == 17u || audio_cue[i] == 20u)
                 audio_end = audio_cue[i];
             /* A terminator writes silence for this tick. Lower priority
@@ -142,7 +153,7 @@ static void sound_tick(void)
             if (audio_cue[i] == audio_end) audio_cursor[i] = 0u;
         }
         if (audio_end == 20u) sound_part(19u, 0u);
-        if (audio_end == 17u && audio_repeat) sound_request(17u, 1u);
+        if (audio_end == audio_repeat) sound_request(audio_repeat, 1u);
         audio_end = 0u;
     }
     if (audio_pulse_on && (!audio_cursor[0] ||
@@ -163,6 +174,23 @@ static void sound_tick(void)
             sound_voice(MUSIC_PARTS + i, i);
         }
         if (audio_credits) sound_voice(CREDIT_PARTS + i, i);
+    }
+    /* $0216 and $024b. The opening beam sweeps the third gain
+     * register, then the pull cycles the first waveform selector.
+     * The board masks the instrument number to three bits. */
+    if (audio_repeat == 5u) {
+        if (++beam_age == 6u) {
+            beam_age = 0u;
+            beam_gain = beam_gain < 4u ? 12u : beam_gain - 1u;
+        }
+        if (!audio_credits) audio_volume[2] = beam_gain;
+    }
+    if (audio_repeat == 6u) {
+        if (++lift_age == 28u) {
+            lift_age = 0u;
+            lift_wave = (lift_wave + 1u) & 7u;
+        }
+        if (audio_playing[0] == 6u) audio_instrument[0] = lift_wave;
     }
     if (audio_credits && !audio_cursor[CREDIT_PARTS]) --audio_credits;
 }

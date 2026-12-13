@@ -156,7 +156,7 @@ static void challenge_award(const uint8_t *messages, uint8_t hits)
 
 int main(void)
 {
-    static const uint8_t requests[] = {1, 2, 3, 4, 7, 24, 10, 11, 13, 14, 15, 17, 19, 20, 21, 22, 0};
+    static const uint8_t requests[] = {1, 2, 3, 4, 5, 6, 7, 9, 24, 10, 11, 13, 14, 15, 17, 19, 20, 21, 22, 0};
     (void)z80_call;
     assert(fread(chip.memory, 4096, 1, stdin) == 1);
     assert(fread(sound_data, sizeof sound_data, 1, stdin) == 1);

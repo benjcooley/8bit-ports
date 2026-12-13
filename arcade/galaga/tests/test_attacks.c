@@ -1,4 +1,4 @@
-/* Normal dives only. Exercise main CPU tasks 5 and 16 with the supplied
+/* Exercise main CPU tasks 5 and 16 with the supplied
  * program. Isolate the scheduler from the motion and bomb processors. */
 #include <assert.h>
 #include "../galaga_arcade.c"
@@ -17,6 +17,10 @@ static void step(void)
     uint8_t length = 1;
     assert(cpu.executable[cpu.pc]);
     switch (op) {
+    case 0xa9: cpu.a ^= cpu.c; z80_flags(&cpu, cpu.a, 0u); break;
+    case 0xf2: /* JP P */
+        cpu.pc = flags & Z80_S ? cpu.pc + 3u : z80_word(&cpu, cpu.pc + 1u);
+        return;
     case 0x08: /* EX AF,AF' */
         cpu.a = alt_a; alt_a = a;
         cpu.f = alt_f; alt_f = flags;
@@ -119,6 +123,8 @@ static void setup(unsigned stage, unsigned alive, unsigned delay)
     cpu.memory[0x92a7] = galaga_swarm.alive = alive;
     cpu.memory[0x92ae] = galaga_start.stage_delay = delay;
     cpu.memory[0x982d] = galaga_start.player_one[GALAGA_TRIO_LEADER] = 1;
+    cpu.memory[0x982b] = galaga_start.player_one[GALAGA_CAPTURE_ACTIVE] = 0;
+    cpu.memory[0x9828] = galaga_start.player_one[GALAGA_CAPTIVE] = 1;
     cpu.memory[0x982c] = galaga_start.player_one[GALAGA_ATTACK_PARITY] = 0;
     cpu.memory[0x920b] = galaga_prompt.display_phase = 3;
     cpu.memory[0x9015] = cpu.memory[0x9aa0] = galaga_front.requests[0] = 1;
@@ -152,7 +158,75 @@ static void compare(unsigned frame, unsigned flying)
     assert(!memcmp(cpu.memory + 0x9830, galaga_start.player_one + GALAGA_BOSS_AWARD, 8));
     assert(cpu.memory[0x9ab3] == galaga_front.requests[GALAGA_SOUND_DIVE]);
     assert(cpu.memory[0x9aa0] == galaga_front.requests[0]);
+    assert(cpu.memory[0x982c] == galaga_start.player_one[GALAGA_ATTACK_PARITY]);
+    assert(cpu.memory[0x982b] == galaga_start.player_one[GALAGA_CAPTURE_ACTIVE]);
+    assert(cpu.memory[0x9828] == galaga_start.player_one[GALAGA_CAPTIVE]);
     ++ticks;
+}
+
+/* $2188 is shared by the spinning pilot and the recovering captive.
+ * Compare every valid angle, both with the lock active and released. */
+static void check_spin(void)
+{
+    for (uint8_t pose = 0; pose <= 6; ++pose)
+        for (uint8_t flip = 0; flip < 4; ++flip)
+            for (uint8_t hold = 0; hold < 2; ++hold) {
+                cpu.memory[0x8b62] = galaga_prompt.code_color[GALAGA_FIGHTER] = pose;
+                cpu.memory[0x9b62] = galaga_prompt.attributes[GALAGA_FIGHTER] = flip;
+                cpu.memory[0x928d] = hold;
+                z80_set_hl(&cpu, 0x9b62);
+                task(0x2188);
+                assert(galaga_spin(GALAGA_FIGHTER, hold) == cpu.b);
+                assert(galaga_prompt.attributes[GALAGA_FIGHTER] == cpu.memory[0x9b62]);
+                assert(galaga_prompt.code_color[GALAGA_FIGHTER] == cpu.memory[0x8b62]);
+            }
+}
+
+/* Exercise the main processor beam task in isolation. Compare all of
+ * tile and color RAM, even outside the cone, to catch wrapping writes. */
+static void check_beam(void)
+{
+    unsigned ticks = 0;
+    for (unsigned column = 41; column <= 201; column += 8) {
+        memset(cpu.memory + 0x8000, 0, 0x2000);
+        memset(galaga_video, 0, sizeof galaga_video);
+        cpu.memory[0x928a] = galaga_beam.column = column;
+        cpu.memory[0x9828] = galaga_beam.boss = 48u;
+        cpu.memory[0x8830] = galaga_prompt.enabled[48] = 9u;
+        cpu.memory[0x982a] = galaga_beam.interval = 12u;
+        cpu.memory[0x928c] = galaga_beam.ticks = 1u;
+        galaga_beam.phase = BEAM_OPEN;
+        galaga_beam.rows = galaga_beam.flight = galaga_beam.engaged = 0u;
+        galaga_prompt.position[GALAGA_FIGHTER] = 0u;
+        cpu.memory[0x9018] = 1u;
+        for (unsigned frame = 0; cpu.memory[0x9018]; ++frame) {
+            assert(frame < 350);
+            cpu.memory[0x92a0] = galaga_clock.frame = frame;
+            task(0x2222);
+            galaga_beam_tick(cpu.memory + GALAGA_MESSAGE_TABLE);
+            for (unsigned j = 0; j < sizeof galaga_video; ++j) if (cpu.memory[0x8000+j] != galaga_video[j]) {
+                fprintf(stderr, "Beam column %u frame %u cell %04x got %u expected %u\n",column,frame,j,galaga_video[j],cpu.memory[0x8000+j]);
+                abort();
+            }
+            assert(!!cpu.memory[0x9018] == !!galaga_beam.phase);
+            ++ticks;
+        }
+        /* All ship positions on a fully extended beam. */
+        for (unsigned x = 0; x < 256; ++x) {
+            cpu.memory[0x9828] = galaga_beam.boss;
+            cpu.memory[0x9213] = cpu.memory[0x901c] = 0u;
+            cpu.memory[0x9014] = 1u;
+            cpu.memory[0x928b] = 0x40u;
+            cpu.memory[0x928c] = galaga_beam.ticks = 2u;
+            cpu.memory[0x9362] = galaga_prompt.position[GALAGA_FIGHTER] = x;
+            galaga_beam.engaged = 0u;
+            galaga_beam.phase = BEAM_WAIT;
+            task(0x2222);
+            galaga_beam_tick(cpu.memory + GALAGA_MESSAGE_TABLE);
+            assert(cpu.memory[0x901c] == galaga_beam.engaged);
+        }
+    }
+    fprintf(stderr, "56 spin cases, %u beam ticks and 5376 capture positions matched\n", ticks);
 }
 
 int main(void)
@@ -226,5 +300,27 @@ int main(void)
         for (unsigned i = 1; i <= 3; ++i) compare(i, 1);
     }
     fprintf(stderr, "Ordinary attack scheduler matches on %u ticks\n", ticks);
+    ticks = 0;
+    /* The second free boss timer selects the first available boss for
+     * capture. Repeat all masks with a captive, which suppresses that
+     * selection and follows its leader after the last escort. */
+    for (unsigned mask = 0; mask < 1024; ++mask) {
+        for (unsigned captive = 0; captive < 5; ++captive) {
+            if (captive && !(mask & 15u)) continue;
+            setup(1, 20, 90);
+            for (unsigned i = 0; i < 10; ++i)
+                if (mask & (1u << i)) galaga_prompt.enabled[slots[i]] = 1;
+            cpu.memory[0x982c] = galaga_start.player_one[GALAGA_ATTACK_PARITY] = 1;
+            if (captive) {
+                cpu.memory[0x982b] = galaga_start.player_one[GALAGA_CAPTURE_ACTIVE] = 1;
+                galaga_prompt.enabled[(captive - 1u) * 2u] = 1;
+            }
+            cpu.memory[0x92c0] = galaga_dive_delay[0] = 1;
+            for (unsigned i = 0; i <= 4; ++i) compare(i, 0);
+        }
+    }
+    fprintf(stderr, "Capture and escort queues match on %u ticks\n", ticks);
+    check_spin();
+    check_beam();
     return 0;
 }

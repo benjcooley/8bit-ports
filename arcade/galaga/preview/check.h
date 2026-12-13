@@ -177,7 +177,7 @@ static uint8_t sweep(unsigned tick_number)
     if (!(tick_number & 1) && (!galaga_prompt.position[GALAGA_FIRST_SHOT] ||
                                !galaga_prompt.position[GALAGA_SECOND_SHOT]))
         return EB_ACTION_PRIMARY;
-    int target = (tick_number + 251) % 269 < 134 ? 34 : 199;
+    int target = (tick_number + 104) % 274 < 137 ? 34 : 199;
     int x = galaga_prompt.position[GALAGA_FIGHTER];
     return x < target ? EB_ACTION_RIGHT : x > target ? EB_ACTION_LEFT : 0;
 }
@@ -193,7 +193,7 @@ static unsigned displayed_score(void)
 }
 
 /* Begin at tick 1350, just before the first attack. Check both transitions,
- * a loss with five attackers left and all five challenge groups. */
+ * a capture and a rescue and all five challenge groups. */
 static int check_progression(void (*advance)(uint8_t), int save)
 {
     unsigned frame = 1350;
@@ -202,21 +202,43 @@ static int check_progression(void (*advance)(uint8_t), int save)
         while (frame < 9000 && galaga_session.phase != GALAGA_STAGE_CLEAR) {
             advance(sweep(++frame));
             CHECK(galaga_session.phase != GALAGA_GAME_OVER);
-            if (frame == 2597) {
-                CHECK(galaga_pilot.loss && galaga_swarm.alive == 5);
-                if (save) CHECK(capture("fighter-blast.bmp"));
+            if (frame == 2520) {
+                CHECK(galaga_beam.phase == BEAM_WAIT && galaga_front.requests[5]);
+                if (save) CHECK(capture("beam.bmp"));
             }
-            if (frame == 2784) CHECK(!galaga_pilot.loss && galaga_swarm.alive == 5);
-            if (frame == 4000) {
+            if (frame == 2580) {
+                CHECK(galaga_beam.engaged && galaga_front.requests[6]);
+                if (save) CHECK(capture("spin.bmp"));
+            }
+            if (frame == 2720) {
+                CHECK(galaga_beam.phase == BEAM_TOW && !galaga_start.credit_flag);
+                if (save) CHECK(capture("captured.bmp"));
+            }
+            if (frame == 2963) {
+                CHECK(galaga_pilot.loss == 2 && galaga_prompt.enabled[2] == 1);
+                CHECK(galaga_prompt.code_color[3] == 7);
+                if (save) CHECK(capture("captive.bmp"));
+            }
+            if (frame == 4219) {
+                CHECK(galaga_hits.rescuing && galaga_start.player_one[GALAGA_CAPTIVE] == 2);
+                CHECK(galaga_prompt.code_color[3] == 9);
+                if (save) CHECK(capture("rescue.bmp"));
+            }
+            if (frame == 4437) {
+                CHECK(galaga_start.player_one[GALAGA_DUAL] && !galaga_hits.rescuing);
+                CHECK(galaga_prompt.position[GALAGA_WINGMAN] == galaga_prompt.position[GALAGA_FIGHTER] + 15);
+                if (save) CHECK(capture("dual.bmp"));
+            }
+            if (frame == 5000) {
                 CHECK(galaga_swarm.entry && galaga_flying);
                 if (save) CHECK(capture("stage-two-entry.bmp"));
             }
         }
-        CHECK(frame == (stage == 1 ? 3226 : 5374));
-        for (int i = 0; i < 60; ++i) { advance(0); ++frame; }
+        CHECK(frame == (stage == 1 ? 4514 : 5890));
+        for (int i = 0; i < 96; ++i) { advance(0); ++frame; }
         CHECK(wave_cleared());
         CHECK(galaga_start.player_one_tail[GALAGA_SHOTS_HIT] == 44 * stage);
-        CHECK(displayed_score() == (stage == 1 ? 5630 : 10130));
+        CHECK(displayed_score() == (stage == 1 ? 5200 : 10000));
         CHECK(galaga_front.reserves[0] == 1);
         if (save && stage == 1) CHECK(capture("cleared.bmp"));
         uint8_t fighter = galaga_prompt.position[GALAGA_FIGHTER];
@@ -245,21 +267,21 @@ static int check_progression(void (*advance)(uint8_t), int save)
         for (int i = GALAGA_FIRST_BOMB; i < GALAGA_BOMB_END; i += 2)
             CHECK(!galaga_prompt.position[i]);
     }
-    CHECK(galaga_session.phase == GALAGA_RESULTS && frame == 7616);
+    CHECK(galaga_session.phase == GALAGA_RESULTS && frame == 8160);
     CHECK(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
-    CHECK(galaga_hits.airborne == 11 && displayed_score() == 12330);
+    CHECK(galaga_hits.airborne == 21 && displayed_score() == 14200);
     if (save) CHECK(capture("challenge-results.bmp"));
     for (int i = 0; i < 192; ++i) {
         CHECK(galaga_session.phase == GALAGA_RESULTS);
         advance(0);
     }
-    CHECK(galaga_session.phase == GALAGA_NEXT_STAGE && displayed_score() == 12330);
+    CHECK(galaga_session.phase == GALAGA_NEXT_STAGE && displayed_score() == 14200);
     CHECK(galaga_start.player_one[GALAGA_STAGE_NUMBER] == 4);
     if (save) CHECK(capture("stage-four.bmp"));
     for (int i = 0; i < 96; ++i) advance(0);
     CHECK(galaga_session.phase == GALAGA_FLYING && galaga_swarm.entry);
     for (int i = 0; i < 86; ++i) advance(0);
-    CHECK(galaga_flying && galaga_swarm.alive && displayed_score() == 12330);
+    CHECK(galaga_flying && galaga_swarm.alive && displayed_score() == 14200);
     if (save) CHECK(capture("stage-four-entry.bmp"));
     return 1;
 }
@@ -480,6 +502,6 @@ static int check(void)
     CHECK(credits == 99 && galaga_front.last_credits == 0x99);
     CHECK(check_waves(0));
     CHECK(check_waves(1));
-    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, attract loop, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, enemy attacks, respawn, challenge results and stage four entry at 12,330 points.");
+    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, attract loop, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, enemy attacks, capture, rescue, dual controls, challenge results and stage four entry at 14,200 points.");
     return 1;
 }

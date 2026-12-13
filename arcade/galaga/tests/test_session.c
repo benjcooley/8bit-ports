@@ -288,6 +288,49 @@ static void idle_game(const uint8_t *table)
     fprintf(stderr, "Idle fighter lost three lives, then restarted with a new credit\n");
 }
 
+/* An input-only route leaves the first beam alive. After the captured
+ * fighter reaches the back row, a shorter sweep hits its boss in flight.
+ * Preserve all snapshots for linked CPU comparison, including the final
+ * hit to one side of the pair and a separate hit on the remaining ship. */
+static void rescue_game(const uint8_t *table)
+{
+    uint8_t *position = galaga_prompt.position;
+    uint8_t *player = galaga_start.player_one;
+    unsigned wide = 0;
+    galaga_reset();
+    snapshot(0u, 0u);
+    for (unsigned tick = 1; tick <= 4288; ++tick) {
+        uint8_t controls = 0u;
+        if (tick > 1350 && galaga_session.phase == GALAGA_FLYING) {
+            int left = tick <= 2944 ? (tick + 251) % 269 < 134 : (tick + 44) % 110 < 55;
+            int target = left ? 34 : 199;
+            int x = position[GALAGA_FIGHTER];
+            if (!(tick & 1) && (!position[GALAGA_FIRST_SHOT] || !position[GALAGA_SECOND_SHOT]))
+                controls = EB_ACTION_PRIMARY;
+            else controls = x < target ? EB_ACTION_RIGHT : x > target ? EB_ACTION_LEFT : 0u;
+        }
+        galaga_frame(table, tick == 1, controls);
+        snapshot(tick == 1, controls);
+        if (tick == 2400) assert(galaga_beam.phase == BEAM_WAIT);
+        if (tick == 2580) assert(galaga_beam.phase == BEAM_TOW);
+        if (tick == 2837) assert(galaga_pilot.loss == 2 && galaga_prompt.enabled[2] == 1);
+        if (tick == 3680) assert(galaga_hits.rescuing && player[GALAGA_CAPTIVE] == 2);
+        if (tick >= 3849 && tick < 4107) {
+            assert(player[GALAGA_DUAL] && !galaga_hits.rescuing);
+            assert(position[GALAGA_WINGMAN] == position[GALAGA_FIGHTER] + 15);
+            wide += (galaga_prompt.attributes[GALAGA_FIRST_SHOT] & 8) != 0;
+        }
+        if (tick == 4107) {
+            assert(wide && !player[GALAGA_DUAL] && !galaga_pilot.loss);
+            assert(galaga_prompt.enabled[GALAGA_WINGMAN] == 8);
+            assert(position[GALAGA_FIGHTER] && !galaga_front.reserves[0]);
+        }
+        if (tick == 4186) assert(galaga_pilot.loss == 1);
+    }
+    assert(galaga_session.phase == GALAGA_GAME_OVER);
+    fprintf(stderr, "Capture, rescue, dual fire, split and final loss on 4288 ticks\n");
+}
+
 int main(void)
 {
     static uint8_t image[16384];
@@ -295,6 +338,7 @@ int main(void)
     session(image + GALAGA_MESSAGE_TABLE, 1u);
     session(image + GALAGA_MESSAGE_TABLE, 2u);
     shot_reuse(image + GALAGA_MESSAGE_TABLE);
+    rescue_game(image + GALAGA_MESSAGE_TABLE);
     attract_loop(image + GALAGA_MESSAGE_TABLE);
     challenge_scores(image + GALAGA_MESSAGE_TABLE);
     stage_entries(image + GALAGA_MESSAGE_TABLE);

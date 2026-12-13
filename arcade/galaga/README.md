@@ -11,7 +11,13 @@ Another challenge follows every fourth stage.
 Once the formation assembles, enemies peel off and fire at the fighter.
 Bosses can bring two escorts. The last few attackers can dive repeatedly.
 On a hit, surviving enemies return to the grid before the next fighter
-spawns. Boss capture and alternating turns remain open.
+spawns. Alternating turns remain open.
+
+To fly a pair, let a boss take your ship in its tractor beam while you
+still have a spare. On your next life, wait until the boss dives with the
+red fighter behind it. Destroy the boss in flight and avoid hitting the
+red ship. The freed fighter spins, docks on your right and fires with you.
+Losing either half leaves the other under your control.
 
 ## Play on a desktop
 
@@ -55,6 +61,9 @@ for the default destination or a board tile address. Continuation strings
 | Sub `$08D3`, `$06F5`, `$0749` | Flight paths, shot movement and contact scan |
 | Main `$1DEC`, `$2A90`, `$1DB9`, `$23DD` | Formation motion, hit acceptance, animation and counts |
 | Main `$0857`, `$1B6B`, `$1079` | Attack timers, boss escorts and flight allocation |
+| Main `$1C07`, sub `$0444–$0472` | Boss selection, capture flight, flyaway and return |
+| Main `$21CB`, `$2222`, `$20F2`, `$19B2` | Beam alignment, tiles and pulses, spinning abduction and tow |
+| Main `$2000`, `$2188`, sub `$05EE` | Rescue, docking and independent fighter collisions |
 | Sub `$034F`, `$03A9`, `$0411` | Bee, butterfly and boss dives, including repeated approaches |
 | Sub `$0D63`, main `$1EAA` | Release, aim and move eight enemy shots |
 | Sub `$05EE`, main `$081B`, `$04E2` | Fighter collision, explosion, loss and respawn |
@@ -141,11 +150,14 @@ the screen while firing, recording 30 hits, 2,960 points and 12 enemies
 left. A three-frame regression starts with two occupied shot slots and
 checks a simultaneous hit and fire press. A 5,569-frame run covers the
 score card, both demos, the factory rankings and the first line of the
-next cycle. Host tests buy a credit in each of the 15 attract steps and
+next cycle. A separate 4,288-frame session buys one credit and uses
+steering and fire alone to exercise abduction, rescue, paired fire, a
+one-sided loss and the destruction of the survivor. Host tests buy a credit in each of the 15 attract steps and
 check for a clean paid start.
 
 The [desktop replay](preview/check.h) clears two formations with player
-inputs alone, scores 11 challenge hits and enters stage 4 with 12,330
+inputs alone, rescues a captured fighter, scores 21 challenge hits and
+enters stage 4 with 14,200
 points. Separate host tests seed each hit count from 0 through 40 and
 check that the award is paid once. The stage sweep starts each byte value
 at READY with the fighter hidden to avoid collisions. It checks 192 full
@@ -157,13 +169,20 @@ test supplies the same draws to the original routine at `$25A2` for
 Host checks against the original processors also cover 159,904 attack
 scheduler ticks, 1,232 score-card dive ticks, 194,564 ordinary dive ticks,
 32,225 repeated dive ticks, 69,632 bomb releases, 8,192 eight-slot
-projectile updates and 131,072 fighter contact positions. The flight tests seed motion records and the
+projectile updates and 262,144 single and paired fighter contact positions.
+[Attack checks](tests/test_attacks.c) cover 24,320 capture and escort
+queue ticks, 56 spin cases, 6,405 updates across all 21 horizontal beam
+positions and 5,376 tests of the open aperture. [Motion checks](tests/test_flight.c)
+compare another 195,708 updates for the abduction path, miss, return and
+orphaned captive. They feed the motion CPU individual handoffs with the
+main CPU timer overrides disabled. The flight tests seed motion records
+and the
 fighter contact tests vary one threat at a time. A separate hands-off
 session loses all three fighters and starts another game with a credit.
 
 The [sound check](tests/test_sound.c) runs the original sound interrupt
-for 900 updates per isolated cue. It compares three voices over 17 cues
-(45,900 comparisons), checking volume, pitch while gated and waveform
+for 900 updates per isolated cue. It compares three voices over 20 cues
+(54,000 comparisons), checking volume, pitch while gated and waveform
 while audible. It also compares all three voices from the credit cue
 through the opening music and stage badge for 64 coin-to-start delays
 (173,760 comparisons). Another 54,090 comparisons cover extra coins,
@@ -192,9 +211,9 @@ done
 
 | CPU | Code bytes | Constant bytes | Image bytes | BSS bytes | Zero page bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 | 16,762 | 1,992 | 18,754 | 3,561 | — |
-| 6502 | 18,731 | 2,066 | 20,797 | 3,425 | 168 |
-| 65816 | 18,486 | 2,066 | 20,552 | 3,425 | 168 |
+| Z80 | 19,855 | 1,992 | 21,847 | 3,575 | — |
+| 6502 | 22,444 | 2,066 | 24,510 | 3,439 | 168 |
+| 65816 | 22,204 | 2,066 | 24,270 | 3,439 | 168 |
 
 These sizes include the RAM video planes in BSS. The image excludes the
 caller-supplied message table, graphics, color PROMs, audio and drivers.
@@ -206,10 +225,12 @@ each session, excluding input polling, display transfer and sound output.
 
 | CPU and input | Mean instructions | Mean clocks | Peak clocks |
 | --- | ---: | ---: | ---: |
-| Z80, idle | 6,185.5 | 53,459.1 | 93,416 |
-| Z80, moving and firing | 8,663.8 | 72,287.3 | 123,484 |
-| 6502, idle | 6,006.1 | 17,033.3 | 29,545 |
-| 6502, moving and firing | 7,425.0 | 20,869.7 | 35,453 |
+| Z80, idle | 6,238.5 | 53,973.6 | 94,025 |
+| Z80, moving and firing | 8,714.6 | 72,778.5 | 124,093 |
+| 6502, idle | 6,053.5 | 17,264.1 | 29,819 |
+| 6502, moving and firing | 7,470.1 | 21,103.9 | 35,741 |
 
 At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
-room to investigate an X16 adapter. Actual target timing, capture logic and the cost of drawing and audio still need measurement.
+room to investigate an X16 adapter. These two timing windows end before
+the capture. A full X16 measurement would also include the beam, drawing
+and audio.

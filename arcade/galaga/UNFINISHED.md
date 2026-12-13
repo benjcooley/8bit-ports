@@ -8,18 +8,21 @@ Fire opens after the heading clears. Bees, butterflies and escorted
 bosses attack the fighter. The last few enemies can make repeated runs.
 Enemy shots and collisions cost lives. Respawning preserves the surviving
 formation, and a new credit can start another game after GAME OVER.
+A tractor beam can carry the fighter to the back row. Destroying the
+diving boss frees the captive. The two fighters then steer and fire
+together until either one is hit.
 
 ## Next checkpoint
 
-Trace the boss capture decision at main `$1C15` and the beam, captive
-and rescue tasks. Check the change of sprite ownership and the transition
-to a dual fighter against the original processors. Keep the ordinary
-boss team and loss replays as regressions.
+Implement alternating pilots, including the independent formations,
+scores, reserves and any captive left with the first player's boss.
 
 ## Remaining work
 
-- Capture and rescue. Capture turns currently launch ordinary boss teams.
-  Only a single fighter is playable. Enemy fire targets the upright ship.
+- Compare the full capture and rescue sequence against the concurrent
+  processors, especially interrupts while the beam closes, simultaneous
+  hits, interrupted rescues and late-stage dive timing. The beam, spin,
+  flight and collision tests exercise individual processor routines.
 - Later stages use the difficulty-zero attack tables and deterministic
   draws for extra enemies. The arcade uses the CPU refresh register.
   The continuous input replay reaches stage 4. Subsequent stages have
@@ -38,16 +41,18 @@ boss team and loss replays as regressions.
 
 ## Verify
 
-The [K2 replay](k2/README.md#check-every-screen) matched 20,490 desktop
+The [K2 replay](k2/README.md#check-every-screen) matched 21,034 desktop
 frames. It covers the attract loop, a coin during a demo, warm restart,
-three unattended fighter losses, another game, two formation clears,
+three unattended fighter losses, another game, a capture, rescue and
+paired fire, two formation clears,
 the first challenge results and the opening of stage 4. The audio check
-covers five windows of mixed PCM.
+covers nine windows of mixed PCM.
 
 Follow [the reproduction commands](README.md#reproduce-the-checks).
-Clang and GCC 16 passed the reference and desktop checks. The Z80 and
-6502 targets passed optimized, mapped-video and unoptimized debug-contract
-replays. The desktop check can clear both attacking formations without
+The current Clang checks include a second 4,288-frame scenario through
+paired fire, loss of a single ship and the subsequent game over. The two
+optimized native replays use the same control inputs. The desktop check
+can clear both attacking formations without
 injecting state. The separate three-frame shot test seeds both shot slots
 to force the collision and fire press onto the same tick.
 

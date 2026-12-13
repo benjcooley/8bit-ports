@@ -38,8 +38,9 @@ once per shot. Two shots can be on screen at a time.
 After each challenge, wait about three seconds for the next stage.
 After GAME OVER, the score card, two demonstration runs and the rankings
 repeat. Press **5** at any point in that loop to insert another coin.
-Both starts play one pilot. Boss capture and alternating turns are
-[unfinished](../UNFINISHED.md).
+Both starts play one pilot. Alternating turns remain
+[unfinished](../UNFINISHED.md). To rescue a captured fighter, destroy
+its boss during a dive. The linked pair moves and fires together.
 
 ## Display and timing
 
@@ -101,9 +102,10 @@ the core state at each checkpoint, including updated sprite positions.
 
 Scripted inputs check both starts, credits from 0 to 99, steering, fire
 presses and shot reuse. One replay fires during entry and checks blasts
-and scoring. Another waits until just before the first dive, loses one
-fighter, then clears both formations with 88 hits for **10,130 points**.
-The challenge replay checks 11 hits and 12,330 points, waits through the
+and scoring. Another waits until just before the first dive, lets a boss capture
+a fighter, rescues it on a later dive and clears both formations with 88
+hits for **10,000 points**.
+The challenge replay checks 21 hits and 14,200 points, waits through the
 results and checks the score again as stage 4 enemies enter. A separate
 run buys a game during the second score-card demo after a complete loop.
 Controller tests exercise button mappings without a physical gamepad.

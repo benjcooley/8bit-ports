@@ -54,7 +54,7 @@ def soundtrack(data, waves):
         pack_into("<H", buffer, cue * 6 + channel * 2, tracks[key])
 
     store(0, 0, pulse(data))
-    for cue in (1, 2, 3, 4, 7, 8, 10, 11, 12, 13, 14, 15, 17, 19, 20, 21, 22):
+    for cue in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19, 20, 21, 22):
         start = 0x734 + cue * 3
         first, count, channel = data[start:start+3]
         for i in range(count):
@@ -72,6 +72,6 @@ def soundtrack(data, waves):
             divider = min(1023, max(1, round(3579500 / (32 * frequency))))
             pack_into("<H", buffer, 512 + index * 2, pitch)
             pack_into("<H", buffer, 1024 + index * 2, divider)
-    if len(buffer) > 4352:
+    if len(buffer) > 4608:
         raise ValueError("Sound data no longer fits in the reserved K2 block")
-    return bytes(buffer).ljust(4352, b"\0")
+    return bytes(buffer).ljust(4608, b"\0")

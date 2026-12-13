@@ -22,14 +22,14 @@ def tilemap():
             else:
                 cell = (y + 2) * 32 + x - 2
             offset = 2 * ((y + 1) * 40 + x + 2)
-            address[cell] = 0x9800 + offset
+            address[cell] = 0xb600 + offset
             screen[offset:offset+2] = bytes(2)
-    spare = 0x9800 + len(screen)
+    spare = 0xb600 + len(screen)
     for i, value in enumerate(address):
         if value is None:
             address[i] = spare
             spare += 2
-    if len(set(address)) != 1024 or spare != 0xa180:
+    if len(set(address)) != 1024 or spare != 0xbf80:
         raise ValueError("Rotated tile map lost a board cell")
     return pack("<1024H", *address), screen
 
@@ -122,11 +122,11 @@ def segments(data):
     cluts = [[None] * 64 for _ in range(4)]
     inks, atlas = tile_sets(chars, tiles, cluts)
     cells, screen = tilemap()
-    yield 0x8000, messages
-    yield 0x8300, inks
-    yield 0x9000, cells
-    yield 0x8800, bytes([0x24, inks[0]]) * 32
-    yield 0x9800, screen
+    yield 0xa000, messages
+    yield 0xa300, inks
+    yield 0xae00, cells
+    yield 0xa800, bytes([0x24, inks[0]]) * 32
+    yield 0xb600, screen
     yield 0x10000, atlas
     yield 0x20000, bytes([1]) * 64  # set 7, tile 128, opaque border
     # A quartet shares the same pens across CLUTs. All sprite shades used
@@ -147,7 +147,7 @@ def segments(data):
         # A full blast spans four tiles. The fighter uses $20..$2c,
         # enemies use $44/$48. Wide score labels occupy half that height.
         blasts = (0x20, 0x24, 0x28, 0x2c, 0x44, 0x48)
-        for code in (*blasts, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f):
+        for code in (*blasts, 0x30, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f):
             flags = 12 if code in blasts else 8
             yield 0x400000 + (group << 16) + (code - 0x20) * 1024, picture(
                 objects, code, flags, base)
@@ -160,4 +160,4 @@ def segments(data):
             value = 0 if entry is None else rgb[entry]
             palette.extend((blue[value >> 6], levels[(value >> 3) & 7], levels[value & 7], 0))
     yield from star_planes(data[13371:14251], palette)
-    yield 0x8400, palette
+    yield 0xa400, palette

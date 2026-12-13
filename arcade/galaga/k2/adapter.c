@@ -9,8 +9,8 @@ enum {
     IO_PAGE = 1, MASTER = 0xd000, LAYERS = 0xd002, COMPARE = 0xd018,
     TILE_MAP = 0xd200, TILE_SET = 0xd280, OBJECTS = 0xd900,
     PS2_INPUT = 0xd642, PS2_STATUS = 0xd644, PENDING = 0xd660, DMA = 0xdf00,
-    MESSAGES = 0x8000, COLORS = 0x8300, PALETTES = 0x8400,
-    CELLS = 0x9000, BLANK_ROW = 0x8800, SCREEN = 0x9800
+    MESSAGES = 0xa000, COLORS = 0xa300, PALETTES = 0xa400,
+    CELLS = 0xae00, BLANK_ROW = 0xa800, SCREEN = 0xb600
 };
 
 #define BYTE_AT(address) (*(volatile uint8_t *)(address))
@@ -42,7 +42,7 @@ static void clear_interior(void)
 }
 #define GALAGA_CLEAR_INTERIOR() clear_interior()
 
-#define SOUND_TABLE ((const uint8_t *)0xa200u)
+#define SOUND_TABLE ((const uint8_t *)0xe000u)
 #include "../sound.h"
 #include "../galaga_arcade.c"
 #include "../starfield.h"
