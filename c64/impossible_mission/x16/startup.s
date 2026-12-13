@@ -17,7 +17,8 @@
 
 .import im_boot, im_frame
 .import x16_video_init, x16_video_present
-.import x16_audio_init, x16_audio_update, x16_audio_silence
+.import x16_audio_init, x16_audio_update, x16_audio_irq, x16_audio_silence
+.import x16_ess_active
 .import __BSS_RUN__, __BSS_SIZE__
 .import __HIRAM_BSS_RUN__, __HIRAM_BSS_SIZE__
 .import __GOLDEN_BSS_RUN__, __GOLDEN_BSS_SIZE__
@@ -48,6 +49,8 @@ x16_status        = $0700   ; 1=loading, 2=booting, 3=running, $80+=load err
 x16_frame_count   = $0701   ; 32-bit completed frames
 x16_pending_ticks = $0705   ; queued 60Hz VSYNC ticks
 old_irq           = $0706   ; saved $0314/$0315
+intro_speech_st   = $0708   ; 1=wait phrase 2, 2=pause, 0=done
+intro_speech_wait = $0709   ; 32-frame pause between "Another visitor." & "Stay awhile..."
 
 .segment "LOADADDR"
     .word $0801
@@ -85,6 +88,7 @@ x16_entry:
     load_bank name_bank4,  11, 4
     load_bank name_bank5,  11, 5
     load_bank name_bank6,  11, 6
+    load_bank name_bank7,  11, 7
 
     sei
     lda #1
@@ -233,6 +237,12 @@ x16_entry:
 
     lda #3
     sta x16_status
+    ; Queue opening 1984 ESS greeting: Phrase 2 ("Another visitor.") -> Phrase 3 ("Stay awhile...")
+    lda #3
+    sta IM_SPEECH_REQ
+    lda #1
+    sta intro_speech_st
+    stz intro_speech_wait
     cli
 
 x16_loop:
@@ -250,8 +260,28 @@ x16_loop:
     eor #$37
     sta IM_INPUT_RASTER
     jsr im_frame
-
     jsr x16_audio_update
+
+    ; Chain Phrase 3 ("Stay awhile... stay forever!") 32 frames after Phrase 2 finishes
+    lda intro_speech_st
+    beq @no_intro_chain
+    cmp #1
+    bne @intro_pause
+    lda x16_ess_active
+    bne @no_intro_chain
+    lda #2
+    sta intro_speech_st
+    lda #32
+    sta intro_speech_wait
+    bra @no_intro_chain
+@intro_pause:
+    dec intro_speech_wait
+    bne @no_intro_chain
+    stz intro_speech_st
+    lda #4                  ; Phrase 3 (1-based) = "Stay awhile... stay forever!"
+    sta IM_SPEECH_REQ
+@no_intro_chain:
+
     jsr x16_video_present
 
     inc x16_frame_count
@@ -264,18 +294,77 @@ x16_loop:
     bra x16_loop
 
 ; -------------------------------------------------------------------------
-; 60 Hz VERA VSYNC IRQ
+; VERA AFLOW (ESS PCM speech refill) + 60 Hz VERA VSYNC IRQ
+; Protects RAM_BANK and both VERA address ports around ROM CINV handler.
 ; -------------------------------------------------------------------------
 x16_irq:
+    cld
     lda $9F27               ; VERA ISR
-    and #$01
-    beq @not_vsync
-    sta $9F27               ; Acknowledge VSYNC
+    and #$08                ; AFLOW (PCM FIFO < 1 KiB)
+    beq @chk_vsync
+    jsr x16_audio_irq
+@chk_vsync:
+    lda $9F27
+    and #$01                ; VSYNC
+    beq @irq_done
     inc x16_pending_ticks
-    bne @not_vsync
+    bne @kernal_irq
     dec x16_pending_ticks   ; Saturate at $FF instead of wrapping to empty
-@not_vsync:
+@kernal_irq:
+    lda RAM_BANK
+    pha
+    lda $9F25
+    pha
+    stz $9F25
+    lda $9F20
+    pha
+    lda $9F21
+    pha
+    lda $9F22
+    pha
+    lda #1
+    sta $9F25
+    lda $9F20
+    pha
+    lda $9F21
+    pha
+    lda $9F22
+    pha
+    stz $9F25
+    lda #>@after_kernal
+    pha
+    lda #<@after_kernal
+    pha
+    php
+    pha
+    phx
+    phy
     jmp (old_irq)
+@after_kernal:
+    lda #1
+    sta $9F25
+    pla
+    sta $9F22
+    pla
+    sta $9F21
+    pla
+    sta $9F20
+    stz $9F25
+    pla
+    sta $9F22
+    pla
+    sta $9F21
+    pla
+    sta $9F20
+    pla
+    sta $9F25
+    pla
+    sta RAM_BANK
+@irq_done:
+    ply
+    plx
+    pla
+    rti
 
 ; -------------------------------------------------------------------------
 ; Load file with 2-byte PRG header into currently selected HiRAM bank ($A000)
@@ -442,3 +531,4 @@ name_bank3:  .byte "IMBANK3.BIN"
 name_bank4:  .byte "IMBANK4.BIN"
 name_bank5:  .byte "IMBANK5.BIN"
 name_bank6:  .byte "IMBANK6.BIN"
+name_bank7:  .byte "IMBANK7.BIN"

@@ -403,7 +403,6 @@ static void test_procedural_generators(FILE *trace)
 static void test_elevator_rendering(FILE *trace)
 {
     uint8_t step;
-    uint16_t i;
     reset_cpu();
     /* Stub out $7F6B wait-frame inside $731C. */
     cpu.mem[0x7f6bu] = 0x60u;
@@ -414,9 +413,7 @@ static void test_elevator_rendering(FILE *trace)
     im_state.corr_row[1] = 0xffu;
     im_state.bg1_color = 0x02u;
     im_state.bg2_color = 0x0au;
-    for (i = 0u; i < 400u; ++i) {
-        im_pocket_screen[i] = im_pocket_screen_init[i];
-    }
+    im_rle_decode(im_pocket_screen_rle, im_pocket_screen);
     cpu.mem[0x1fu] = 0xffu;
     cpu.mem[0x20u] = 0xffu;
     cpu.mem[0x21u] = 0x02u;

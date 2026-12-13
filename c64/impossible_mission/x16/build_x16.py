@@ -114,6 +114,9 @@ def build_asset_banks(mem: bytes, out_dir: Path) -> None:
     # Bank 4: VIC Bank 1 sprites $80..$FF ($6000..$7FFF)
     write_prg(out_dir / "IMBANK4.BIN", 0xA000, mem[0x6000:0x8000])
 
+    # Bank 7: Verbatim C64 ESS speech ROM ($E000..$FBFF, 7,168 bytes)
+    write_prg(out_dir / "IMBANK7.BIN", 0xA000, mem[0xE000:0xFC00])
+
 
 def generate_layout_inc(source_text: str, out_dir: Path) -> None:
     """Ask cc8b itself for the exact packed struct offsets of im_state/im_sprites/im_input."""
@@ -147,6 +150,13 @@ def generate_layout_inc(source_text: str, out_dir: Path) -> None:
         ("IM_TIMEOUT", "timeout"),
         ("IM_DEATH_TIMER", "death_timer"),
         ("IM_DEATH_VOL", "death_vol"),
+        ("IM_ROOM_MODE", "room_mode"),
+        ("IM_SEARCH_POPUP", "search_popup"),
+        ("IM_SIMON_FREQ", "simon_freq"),
+        ("IM_SFX_FREQ", "sfx_freq"),
+        ("IM_SFX_TIMER", "sfx_timer"),
+        ("IM_POCKET_UI", "pocket_ui"),
+        ("IM_POCKET_DRAG", "pocket_drag"),
     ]
     spr_fields = [
         ("IM_SPR_X_LO", "x_lo"),
@@ -253,7 +263,9 @@ def main() -> None:
     print(stats.strip())
     # Place BSS, RODATA, & banked CODE overlays across Golden RAM, Bank 1, Bank 5, and Bank 6.
     s_txt = core_s.read_text()
-    for sym in ("im_term_color_bak", "im_bitrev"):
+    # Place im_term_color_bak (500 B) in GOLDEN_BSS ($0400..$05F3), keeping $0600+ free
+    # for shared x16_sid_psg.s work RAM ($0600..$0609). im_bitrev stays in MAIN BSS.
+    for sym in ("im_term_color_bak",):
         s_txt = re.sub(
             rf"^((?:__eb_obj_)?{sym}:\n\s+\.res\s+\d+)$",
             r'.segment "GOLDEN_BSS"\n\1\n.segment "BSS"',
@@ -261,7 +273,7 @@ def main() -> None:
             flags=re.M,
         )
     for sym in (
-        "im_furniture", "im_map_meta",
+        "im_furniture", "im_password",
         "im_room_furn", "im_room_grid", "im_room_order", "im_robots",
     ):
         s_txt = re.sub(
@@ -284,20 +296,30 @@ def main() -> None:
         s_txt,
         flags=re.M,
     )
-    # Move pure Bank-5 RODATA tables (im_cutout_* RLE + im_card_stamps 128B)
-    for sym in ("im_cutout_rows", "im_cutout_runs", "im_cutout_off", "im_card_stamps"):
+    # Move pure Bank-5 RODATA tables (im_cutout_* RLE + im_card_stamps 128B + intro border + pulse LUT)
+    for sym in ("im_cutout_rows", "im_cutout_runs", "im_cutout_off", "im_card_stamps", "im_intro_shaft_border"):
         s_txt = re.sub(
             rf"^(?P<hdr>__eb_obj_{sym}:\n(?:\s+\.(?:byte|word).*\n)+)",
             r'.segment "BANK5_RODATA"\n\g<hdr>.segment "RODATA"\n',
             s_txt,
             flags=re.M,
         )
-    # Move Bank-6 RODATA tables (pocket slot coords, ending strings, orb VM, terminal CRT)
+    s_txt = re.sub(
+        r"^(?P<hdr>__eb_obj___im_minimap_cursor_tick_[A-Za-z0-9_]+:\n(?:\s+\.(?:byte|word).*\n)+)",
+        r'.segment "BANK5_RODATA"\n\g<hdr>.segment "RODATA"\n',
+        s_txt,
+        flags=re.M,
+    )
+    # Move Bank-6 RODATA tables (pocket slot coords, ending strings, orb VM, terminal CRT, simon/shaft)
     for sym in (
-        "im_slot_x", "im_slot_y", "im_piece_slot_col_off", "im_orb_vm",
+        "im_slot_x", "im_slot_y", "im_piece_slot_col_off", "im_slot_color_off", "im_orb_vm",
         "im_term_screen_rle", "im_term_color_rle", "im_term_spr_xy",
         "im_term_spr_img", "im_term_row_idx", "im_term_text",
-        "im_term_cursor_rows", "im_term_msg_ok", "im_term_msg_req",
+        "im_term_cursor_rows", "im_term_cursor_off", "im_term_msgs",
+        "im_term_msg_ok", "im_term_msg_req",
+        "im_simon_note_col", "im_simon_scale",
+        "im_corridor_ceil_tiles", "im_corridor_door_tiles", "im_corridor_floor_tiles",
+        "im_shaft_border_tile", "im_side_border", "im_side_full", "im_side_inner",
     ):
         s_txt = re.sub(
             rf"^(?P<hdr>__eb_obj_{sym}:\n(?:\s+\.(?:byte|word).*\n)+)",
@@ -306,7 +328,7 @@ def main() -> None:
             flags=re.M,
         )
     s_txt = re.sub(
-        r"^(?P<hdr>__eb_str_\d+:\n(?:\s+\.(?:byte|word).*\n)+)",
+        r"^(?P<hdr>(?:__eb_str_\d+|__eb_obj___c_string_\d+):\n(?:\s+\.(?:byte|word).*\n)+)",
         r'.segment "BANK6_RODATA"\n\g<hdr>.segment "RODATA"\n',
         s_txt,
         flags=re.M,
@@ -318,7 +340,7 @@ def main() -> None:
         "im_simon_fill_board", "im_simon_light_cell", "im_search_box_io",
         "im_init_bitrev", "im_check_puzzle_solved", "im_pocket_combine_slots",
         "im_flip_piece_h", "im_flip_piece_v", "im_mul144", "im_minimap_cursor_tick",
-        "im_draw_minimap",
+        "im_draw_minimap", "im_draw_intro_backdrop",
     }
     bank5_all = bank5_tramp | {
         "im_apply_card_border", "im_apply_cutout_mask", "im_flip_buf_h", "im_flip_buf_v",
@@ -326,16 +348,19 @@ def main() -> None:
     }
     bank6_tramp = {
         "im_pocket_step", "im_paint_piece_slot", "im_ending_step",
-        "im_check_control_room", "im_compute_score",
-        "im_orb_ai_tick", "im_terminal_step",
+        "im_orb_ai_tick", "im_terminal_step", "im_terminal_close",
+        "im_simon_step",
+        "im_draw_shaft_side", "im_scroll_shaft_down_color",
     }
     bank6_all = bank6_tramp | {
         "im_pocket_open", "im_pocket_refresh_tray", "im_pocket_sync_frame",
-        "im_pocket_draw_clock", "im_pocket_save_undo", "im_pocket_beep", "im_ending_draw_score",
-        "im_end_puts", "im_score_add_bcd", "im_bcd_sub8",
-        "im_copy144", "im_zero144",
-        "im_terminal_open", "im_terminal_close", "im_term_rle_decode",
+        "im_pocket_draw_clock", "im_pocket_save_undo", "im_ending_draw_score",
+        "im_end_puts",
+        "im_terminal_open", "im_term_rle_decode",
         "im_term_draw_menu", "im_term_draw_cursor", "im_term_draw_banner",
+        "im_term_draw_row24",
+        "im_simon_open", "im_simon_close", "im_simon_start_note",
+        "im_paint_shaft_row17", "im_write_shaft_run",
     }
     bank1_tramp = {"im_pocket_close", "im_terminal_exec"}
     lines = s_txt.splitlines(keepends=True)
@@ -363,10 +388,10 @@ def main() -> None:
                 seg = "BANK5_CODE" if bno == 5 else "BANK6_CODE"
                 moved_rts = re.findall(r"^(__cc8b_finish_rts_\d+):$", body, flags=re.M)
                 for rts_lbl in moved_rts:
-                    body = body.replace(rts_lbl, f"__b{bno}_{rts_lbl}")
+                    body = re.sub(rf"(?<![A-Za-z0-9_]){rts_lbl}(?![A-Za-z0-9_])", f"__b{bno}_{rts_lbl}", body)
                 need_local_rts = False
-                for rts_lbl in set(re.findall(r"__cc8b_finish_rts_\d+", body)):
-                    body = body.replace(rts_lbl, f"__b{bno}_rts_{fn}")
+                for rts_lbl in set(re.findall(r"(?<![A-Za-z0-9_])__cc8b_finish_rts_\d+(?![A-Za-z0-9_])", body)):
+                    body = re.sub(rf"(?<![A-Za-z0-9_]){rts_lbl}(?![A-Za-z0-9_])", f"__b{bno}_rts_{fn}", body)
                     need_local_rts = True
                 if need_local_rts:
                     body = f"__b{bno}_rts_{fn}:\n    rts\n" + body
@@ -385,7 +410,49 @@ def main() -> None:
         else:
             out_lines.append(lines[i])
             i += 1
-    core_s.write_text("".join(out_lines))
+    final_s = "".join(out_lines)
+    # Verify zero unintended cross-bank HiRAM references across CODE/BANK5_CODE/BANK6_CODE.
+    seg_of: dict[str, str] = {}
+    cur_seg = "CODE"
+    for ln in final_s.splitlines():
+        st = ln.strip()
+        ms = re.match(r'^\.segment\s+"([^"]+)"', st)
+        if ms:
+            cur_seg = ms.group(1)
+            continue
+        ml = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):$", st)
+        if ml:
+            seg_of[ml.group(1)] = cur_seg
+    hiram_bank = {
+        "RODATA": 1, "HIRAM_BSS": 1,
+        "BANK5_RODATA": 5, "BANK5_CODE": 5, "BANK5_BSS": 5,
+        "BANK6_RODATA": 6, "BANK6_CODE": 6,
+    }
+    cur_seg = "CODE"
+    cur_fn = ""
+    xbank_errs: list[str] = []
+    for ln in final_s.splitlines():
+        st = ln.strip()
+        ms = re.match(r'^\.segment\s+"([^"]+)"', st)
+        if ms:
+            cur_seg = ms.group(1)
+            continue
+        ml = re.match(r"^(__[A-Za-z0-9_]+):$", st)
+        if ml:
+            cur_fn = ml.group(1)
+            continue
+        if cur_seg not in ("CODE", "BANK5_CODE", "BANK6_CODE"):
+            continue
+        if cur_fn.startswith(("__eb_outline_", "__eb_suffix_")):
+            continue
+        my_bank = hiram_bank.get(cur_seg, 1)
+        for ref in re.findall(r"\b(__eb_(?:obj|fn|str)_[A-Za-z0-9_]+)\b", st):
+            rseg = seg_of.get(ref)
+            if rseg in hiram_bank and hiram_bank[rseg] != my_bank:
+                xbank_errs.append(f"{cur_seg}(B{my_bank}) {cur_fn} -> {ref} in {rseg}(B{hiram_bank[rseg]})")
+    if xbank_errs:
+        raise RuntimeError("Cross-bank HiRAM reference error(s):\n  " + "\n  ".join(sorted(set(xbank_errs))))
+    core_s.write_text(final_s)
 
     print("4. Assembling with ca65...")
     objs = []
@@ -394,6 +461,7 @@ def main() -> None:
         ("startup.o", HERE / "startup.s"),
         ("video.o", HERE / "video.s"),
         ("audio.o", HERE / "audio.s"),
+        ("ess_speech.o", HERE / "ess_speech.s"),
     ]:
         obj = out_dir / name
         run(["ca65", "--cpu", "65c02", "-I", str(out_dir), "-I", str(HERE), str(src), "-o", str(obj)])

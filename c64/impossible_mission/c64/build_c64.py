@@ -83,7 +83,7 @@ def main() -> None:
         "im_password": "LOW_BSS",
         "im_term_pal_bak": "LOW_BSS",
         "im_term_color_bak": "CHAR_BSS",
-        "im_room_furn": "CHAR_BSS",
+        "im_room_furn": "BSS",
         "im_bitrev": "TAPE_BSS",
         "im_furniture": "TAPE_BSS",
         "im_map_meta": "TAPE_BSS",
@@ -128,17 +128,17 @@ def main() -> None:
     raw_bytes = raw_prg.read_bytes()
     load_addr = struct.unpack_from("<H", raw_bytes, 0)[0]
     code_end = load_addr + (len(raw_bytes) - 2)
-    if code_end > 0xBDE8:
-        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $BDE8!")
+    if code_end > 0xBDA8:
+        raise RuntimeError(f"C64 PRG code/rodata/data ended at ${code_end:04X} > $BDA8!")
 
-    # Pad from code_end to $BDE8 and append 11,776-byte VIC Bank 3 assets ($BDE8..$EBE7)
-    pad = bytes(0xBDE8 - code_end)
+    # Pad from code_end to $BDA8 and append 11,776-byte VIC Bank 3 assets ($BDA8..$EBA7)
+    pad = bytes(0xBDA8 - code_end)
     final_prg = out_dir / "IMPOSSIB_C64.PRG"
     final_prg.write_bytes(raw_bytes + pad + bytes(vic_assets))
 
     print(
         f"Built {final_prg} ({final_prg.stat().st_size} bytes: "
-        f"$0801..${code_end - 1:04X} core + $BDE8..$EBE7 VIC Bank 3 assets)"
+        f"$0801..${code_end - 1:04X} core + $BDA8..$EBA7 VIC Bank 3 assets)"
     )
     mtxt = map_path.read_text()
     seg = re.search(r"Segment list:.*?\n\n", mtxt, re.S)

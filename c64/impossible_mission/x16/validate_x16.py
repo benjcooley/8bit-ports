@@ -96,10 +96,13 @@ def main() -> None:
         shutil.rmtree(output)
     output.mkdir(parents=True, exist_ok=True)
 
-    # Copy PRG + asset banks into an isolated fsroot
+    # Copy PRG + all HiRAM asset banks into an isolated fsroot
     iso_fs = output / "iso_fs"
     iso_fs.mkdir(parents=True, exist_ok=True)
-    for fname in ["IMPOSSIB.PRG", "IMRODATA.BIN", "IMBANK2.BIN", "IMBANK3.BIN", "IMBANK4.BIN"]:
+    for fname in [
+        "IMPOSSIB.PRG", "IMRODATA.BIN", "IMBANK2.BIN", "IMBANK3.BIN",
+        "IMBANK4.BIN", "IMBANK5.BIN", "IMBANK6.BIN", "IMBANK7.BIN",
+    ]:
         shutil.copy2(build / fname, iso_fs / fname)
 
     runtime = output / "runtime"
@@ -157,11 +160,11 @@ def main() -> None:
             })
             print(f"[x16emu] Captured {name}.png (t={round(time.monotonic()-started, 2)}s)", flush=True)
 
-        # Wait for boot, HiRAM loads, mission init, and initial elevator render
+        # Wait for boot, HiRAM loads, mission init, ESS opening speech, and elevator render
         time.sleep(2.5)
         snap("01_elevator")
 
-        # Let frames advance and capture a second snapshot
+        # Let frames & ESS speech advance and capture a second snapshot
         time.sleep(1.5)
         snap("02_running")
 
@@ -181,6 +184,8 @@ def main() -> None:
         raw = output / "audio-raw.wav"
         if raw.exists():
             report["audio"] = recover_wav(raw, output)
+            if report["audio"] and report["audio"]["nonzero_samples"] == 0:
+                raise RuntimeError("VERA audio capture was silent (0 nonzero samples)!")
         (output / "smoke.json").write_text(json.dumps(report, indent=2) + "\n")
 
     print(json.dumps(report, indent=2), flush=True)

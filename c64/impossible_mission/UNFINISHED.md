@@ -5,9 +5,9 @@ This is a logic-accurate, portable `cc8b` C99 port of Commodore 64 *Impossible M
 ## Measured 6502 Code Size (`cc8b --target 6502 --whole-program --outline`)
 
 - **Complete game (`im_boot` + `im_frame`, including pocket computer UI, Simon-Says keyboard, security terminal CRT, furniture search popup, puzzle composer/combiner, control room win, timeout ending, BCD scoring)**:
-  - **Native Commodore 64 rebuild (`IMPOSSIB_C64.PRG`)**: `58,177 B` single self-contained PRG (`CODE $0B60..$908F`, `RODATA $9090..$AE60`, `DATA $AE61..$BD14`, VIC Bank 3 `$C400..$F1BF`, direct `$C000` screen / `$D800` color RAM, `$F1C0..$FFE5` high BSS) — verified on NMOS 6502 via `c64/test_c64_prg.c`.
-  - **Commander X16 build (`IMPOSSIB.PRG`)**: `32,595 B` (`CODE $0AED..$7895`, `DATA $7896..$8751`, `BSS $8800..$9ECC`) + HiRAM `IMRODATA.BIN` (`4,818 B`, Bank 1) + `IMBANK5.BIN` (`5,576 B`, Bank 5) + `IMBANK6.BIN` (`6,198 B`, Bank 6) — verified in `emulator/x16emu` (`x16/validate_x16.py`).
-  - **Desktop SDL2 (`host.c`)**: Pixel-exact VIC-II `$D01E` collision, 3-voice SID + ESS speech (`"Another visitor. Stay awhile... stay forever!"`, `"Destroy him, my robots!"`, `"Aaaaargh!"`, `"No! No! No!"`, `"Mission accomplished!"`, Elvin's 6:00 laugh), sprite pixel disintegration on electrocution.
+  - **Native Commodore 64 rebuild (`IMPOSSIB_C64.PRG`)**: `58,281 B` single self-contained PRG (`STARTUP $080D..$0CAE`, `CODE $0CAF..$94D0`, `RODATA $94D1..$AEDB`, `DATA $AEDC..$BD8F`, `BSS $BDA8..$BFFB`, VIC Bank 3 `$C400..$F1BF`, direct `$C000` screen / `$D800` color RAM, dynamic `$D000..$D08F` `im_simon_buf`, live `$DC50` minimap/piece sync, `$CF00..$CFBF` `IM_SPR_FLIPX` sprite mirroring, `$F1C0..$FFE5` high BSS) — verified on NMOS 6502 via `c64/test_c64_prg.c`.
+  - **Commander X16 build (`IMPOSSIB.PRG`)**: `32,403 B` (`STARTUP $080D..$0B9F`, `CODE $0BA0..$77D5`, `DATA $77D6..$8691`, `BSS $8694..$9EAB`) + HiRAM `IMRODATA.BIN` (`3,980 B`, Bank 1) + `IMBANK5.BIN` (`6,574 B`, Bank 5) + `IMBANK6.BIN` (`8,042 B`, Bank 6) + `IMBANK7.BIN` (`7,168 B` verbatim C64 ESS speech ROM, Bank 7) — verified in `emulator/x16emu` (`x16/validate_x16.py`) with real-time 65C02 VERA PCM ESS speech (`206,492` nonzero samples).
+  - **Desktop SDL2 (`host.c`)**: 1984 Epyx title screen, pixel-exact VIC-II `$D01E` collision, 3-voice SID + ESS speech (`"Another visitor. Stay awhile... stay forever!"`, `"Destroy him, my robots!"`, `"Aaaaargh!"`, `"No! No! No!"`, `"Mission accomplished!"`, Elvin's 6:00 laugh), sprite pixel disintegration on electrocution.
 
 ## Completed & Verified
 
@@ -25,9 +25,11 @@ This is a logic-accurate, portable `cc8b` C99 port of Commodore 64 *Impossible M
   - **A/B visual & audio comparator (`tests/ab_compare.c`)**: 0 pixel diffs across original 1984 6502 vs C port scenes + full end-to-end audio/UI checks.
 - **Compile-time `<cc8b_hw.h>` & `CC8B_HOT`/`CC8B_BSS` interface**: Verified by [tests/test_hw.c](tests/test_hw.c).
 
+- **Commander X16 adapter (`x16/`)**: Flicker-free VERA split-screen tilemap/sprites, dynamic `im_simon_buf` tiles, checksum-tracked live minimap & pocket piece refresh, 48×21 dragged piece sprites (`$36`/`$37`), shared SID→VERA PSG shim (motor, patrol hum, plasma, footsteps, electrocution, Simon-Says chimes, pocket beeps), real-time 65C02 VERA PCM ESS speech engine (`x16/ess_speech.s`) streaming verbatim `$E000..$FBFF` ROM via VERA AFLOW IRQ, automated cross-bank HiRAM verifier in `x16/build_x16.py`.
+- **Native Commodore 64 adapter (`c64/`)**: Single self-contained NMOS 6502 `IMPOSSIB_C64.PRG`, native VIC-II `$AA`/`$F8` raster split, dynamic `im_simon_buf` (`$D000..$D08F`), live `$DC50` minimap/piece sync, VIC Bank 3 `IM_SPR_FLIPX` sprite mirroring (`$CF00..$CFBF`), full SID voice synthesis.
+
 ## Remaining Polish Before Release
 
-- Commander X16 VERA PCM ESS speech playback (`$E000..$FBFF`), `im_simon_buf` dynamic tile upload in `x16/video.s` & `c64/c64_shell.s`, and native C64 sprite horizontal mirroring (`IM_SPR_FLIPX`).
 - Single-PRG LZ packaging for Commander X16 and visual verification of `IMPOSSIB_C64.PRG` in VICE `x64sc`.
 
 ## Reproducing Checks

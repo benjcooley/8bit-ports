@@ -306,7 +306,7 @@ uint8_t im_native_scroll_test(void)
     im_state.corr_row[1] = 0xffu;
     im_state.bg1_color = 0x02u;
     im_state.bg2_color = 0x0au;
-    for (i = 0u; i < 400u; ++i) im_pocket_screen[i] = im_pocket_screen_init[i];
+    im_rle_decode(im_pocket_screen_rle, im_pocket_screen);
     for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
         im_screen[i] = 0x28u;
         im_color[i] = 0x09u;

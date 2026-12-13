@@ -12,12 +12,12 @@
 ;   $1FA00..$1FBFF : Palette (sub-pals 0..7 tiles, sub-pals 8..15 sprites 0..7)
 ;   $1FC00..$1FC3F : Sprite Attributes 0..7
 ;
-; ZP scratch: $2C..$3F. Work RAM: $0600..$06BF.
+; ZP scratch: $2C..$3F. Work RAM lives in BSS (non-overlapping with GOLDEN_BSS).
 
 .setcpu "65C02"
 .include "x16_layout.inc"
 
-.import im_screen, im_color, im_map, im_piece_work, im_bitrev
+.import im_screen, im_color, im_map, im_piece_work, im_bitrev, im_term_color_bak
 .export x16_video_init, x16_video_present
 
 RAM_BANK    = $00
@@ -61,13 +61,17 @@ v_yhi       = $3D
 v_bg_nib    = $3E
 v_bank      = $3F
 
-; Work RAM ($0600..$06BF)
-spr_buf       = $0600   ; 64B: scratch copy of 1 C64 sprite (flipped if flip_x)
-spr_cache_img = $0640   ; 8B: cached image ptr ($FF = invalid)
-spr_cache_flg = $0648   ; 8B: cached flags (mc|ex|ey|flip)
-cur_charset   = $0650   ; 1B: currently uploaded top charset ($FF = none)
-cur_pkt_mode  = $0651   ; 1B: cached pocket_mode ($FF = none)
-c64_rgb_tbl   = $0660   ; 32B: 16 x 2B VERA Colodore RGB copied from Bank 2
+.segment "BSS"
+spr_buf:       .res 64  ; scratch copy of 1 C64 sprite (flipped or dragged piece)
+spr_cache_img: .res 8   ; cached image ptr ($FF = invalid)
+spr_cache_flg: .res 8   ; cached flags (mc|ex|ey|flip)
+cur_charset:   .res 1   ; currently uploaded top charset ($FF = none)
+cur_pkt_mode:  .res 1   ; cached pocket_mode ($FF = none)
+cur_simon_dyn: .res 1   ; nonzero when tiles $00..$11 hold im_simon_buf
+cur_pkt_sum:   .res 1   ; additive checksum of im_map / im_piece_work
+cur_pkt_xor:   .res 1   ; xor checksum of im_map / im_piece_work
+cur_drag_slot: .res 1   ; active dragged pocket slot (0..5, or $FF none)
+c64_rgb_tbl:   .res 32  ; 16 x 2B VERA Colodore RGB copied from Bank 2
 
 .segment "CODE"
 
@@ -121,6 +125,10 @@ x16_video_init:
     lda #$FF
     sta cur_charset
     sta cur_pkt_mode
+    sta cur_drag_slot
+    stz cur_simon_dyn
+    stz cur_pkt_sum
+    stz cur_pkt_xor
     ldx #7
 @inv_spr:
     sta spr_cache_img,x
@@ -204,15 +212,116 @@ x16_video_present:
     ldx #$20                ; VRAM $02000 (Multicolor top)
     ldy #0                  ; is_pocket = 0
     jsr upload_charset_pair
+    stz cur_simon_dyn
 @charset_ok:
 
-    ; 2. When in elevator mode, keep live minimap ($8A..$EF) synced to pocket tiles
+    ; 1b. Sync dynamic tiles $00..$11 (im_simon_buf = im_term_color_bak in GOLDEN_BSS)
+    ;     during room furniture search popups and Simon-Says keyboard rooms.
+    lda cur_charset
+    cmp #1
+    bne @simon_ok
+    lda IM_SEARCH_POPUP
+    bne @want_simon
+    lda IM_ROOM_MODE
+    cmp #$11
+    beq @want_simon
+    cmp #$1B
+    beq @want_simon
+    lda cur_simon_dyn
+    beq @simon_ok
+    stz cur_simon_dyn
+    lda #2
+    sta v_bank
+    stz v_src
+    lda #$A8                ; Restore original room tiles $00..$11 from Bank 2
+    sta v_src+1
+    bra @do_simon_up
+@want_simon:
+    lda #1
+    sta cur_simon_dyn
+    sta v_bank              ; GOLDEN_BSS ($0400..$05FF) is always visible
+    lda #<im_term_color_bak
+    sta v_src
+    lda #>im_term_color_bak
+    sta v_src+1
+@do_simon_up:
+    lda #18                 ; 18 tiles = 144 bytes ($00..$11)
+    sta v_cnt
+    lda #$00                ; VRAM $00000 (Hi-Res top)
+    ldx #$20                ; VRAM $02000 (Multicolor top)
+    ldy #0
+    jsr upload_charset_pair
+@simon_ok:
+
+    ; 2. When in elevator mode, keep live minimap / pocket pieces ($8A..$EF) synced
+    ;    whenever pocket_mode or the tile bitmap checksum changes.
     lda IM_IN_ROOM
-    bne @pkt_ok
+    beq :+
+    jmp @pkt_ok
+:   lda IM_POCKET_MODE
+    bne @chk_pieces
+    lda #<im_map
+    sta v_scr
+    lda #>im_map
+    sta v_scr+1
+    lda #48                 ; 816 = 3*256 + 48
+    bra @do_pkt_hash
+@chk_pieces:
+    lda #<im_piece_work
+    sta v_scr
+    lda #>im_piece_work
+    sta v_scr+1
+    lda #96                 ; 864 = 3*256 + 96
+@do_pkt_hash:
+    sta v_tmp2              ; tail count
+    stz v_tmp0              ; sum
+    stz v_tmp1              ; xor
+    ldx #3                  ; 3 full pages
+@hash_pg:
+    ldy #0
+@hash_b:
+    lda (v_scr),y
+    clc
+    adc v_tmp0
+    sta v_tmp0
+    lda (v_scr),y
+    eor v_tmp1
+    sta v_tmp1
+    iny
+    bne @hash_b
+    inc v_scr+1
+    dex
+    bne @hash_pg
+    ldy v_tmp2
+    beq @hash_cmp
+@hash_tl:
+    dey
+    lda (v_scr),y
+    clc
+    adc v_tmp0
+    sta v_tmp0
+    lda (v_scr),y
+    eor v_tmp1
+    sta v_tmp1
+    cpy #0
+    bne @hash_tl
+@hash_cmp:
     lda IM_POCKET_MODE
     cmp cur_pkt_mode
+    bne @pkt_dirty
+    lda v_tmp0
+    cmp cur_pkt_sum
+    bne @pkt_dirty
+    lda v_tmp1
+    cmp cur_pkt_xor
     beq @pkt_ok
+@pkt_dirty:
+    lda IM_POCKET_MODE
     sta cur_pkt_mode
+    lda v_tmp0
+    sta cur_pkt_sum
+    lda v_tmp1
+    sta cur_pkt_xor
     lda #1
     sta v_bank              ; MAIN RAM (Bank 1 active)
     lda cur_pkt_mode
@@ -646,6 +755,24 @@ mc_nibble_tbl:
 ; sync_sprites: upload dirty C64 sprites -> VERA 4bpp slots & update attrs
 ; =========================================================================
 sync_sprites:
+    ; Track dragged puzzle piece slot ($36/$37) and invalidate affected slots on change
+    lda #$FF
+    ldx IM_POCKET_UI
+    cpx #2
+    bne @chk_drag_chg
+    ldx IM_POCKET_DRAG
+    cpx #6
+    bcs @chk_drag_chg
+    txa
+@chk_drag_chg:
+    cmp cur_drag_slot
+    beq @drag_ok
+    sta cur_drag_slot
+    lda #$FF
+    sta spr_cache_img+4
+    sta spr_cache_img+5
+    sta spr_cache_img+6
+@drag_ok:
     stz v_spr
 @sp_loop:
     ldx v_spr
@@ -799,6 +926,75 @@ upload_sprite_slot:
     ldx v_spr
     lda IM_SPR_IMAGE,x
     sta v_tmp0
+
+    ; Dragged 48x21 puzzle piece ($36 left / $37 right) packed from im_piece_work
+    lda cur_drag_slot
+    cmp #6
+    bcs @normal_spr
+    lda v_tmp0
+    cmp #$36
+    beq @pack_drag
+    cmp #$37
+    bne @normal_spr
+@pack_drag:
+    ldx cur_drag_slot
+    lda #<im_piece_work
+    clc
+    adc drag_slot_lo,x
+    sta v_src
+    lda #>im_piece_work
+    adc drag_slot_hi,x
+    sta v_src+1
+    lda v_tmp0
+    cmp #$37
+    bne @drag_start
+    lda v_src
+    clc
+    adc #24
+    sta v_src
+    bcc @drag_start
+    inc v_src+1
+@drag_start:
+    ldx #0                  ; spr_buf index (0..62)
+@drag_tr:
+    ldy #0                  ; py = 0..7
+@drag_py:
+    lda (v_src),y
+    sta spr_buf,x
+    inx
+    tya
+    clc
+    adc #8
+    tay
+    lda (v_src),y
+    sta spr_buf,x
+    inx
+    tya
+    clc
+    adc #8
+    tay
+    lda (v_src),y
+    sta spr_buf,x
+    inx
+    cpx #63
+    bcs @drag_done
+    tya
+    sec
+    sbc #15
+    tay
+    cpy #8
+    bcc @drag_py
+    lda v_src
+    clc
+    adc #48
+    sta v_src
+    bcc @drag_tr
+    inc v_src+1
+    bra @drag_tr
+@drag_done:
+    jmp @render_spr
+
+@normal_spr:
     ; Bank 3 if ptr < 128, Bank 4 if ptr >= 128
     lda #3
     bit v_tmp0
@@ -1063,3 +1259,8 @@ spr_addr_lo:
 
 spr_addr_hi:
     .byte $04, $04, $05, $05, $05, $05, $06, $06
+
+drag_slot_lo:
+    .byte <0, <144, <288, <432, <576, <720
+drag_slot_hi:
+    .byte >0, >144, >288, >432, >576, >720

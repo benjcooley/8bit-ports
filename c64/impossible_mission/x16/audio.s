@@ -1,5 +1,6 @@
 ; Commander X16 audio adapter for Impossible Mission.
-; Reuses the shared C64 SID -> VERA PSG shim (ports/c64/shared/x16_sid_psg.s).
+; Combines the shared C64 SID -> VERA PSG shim (ports/c64/shared/x16_sid_psg.s)
+; with the 65C02 VERA PCM ESS digitized speech engine (ess_speech.s).
 
 .setcpu "65C02"
 .include "x16_layout.inc"
@@ -7,7 +8,8 @@
 C64_SID_REGS = im_x16_sid_regs
 .include "../../shared/x16_sid_psg.s"
 
-.export x16_audio_init, x16_audio_update, x16_audio_silence
+.import x16_ess_init, x16_ess_start, x16_ess_irq, x16_ess_active
+.export x16_audio_init, x16_audio_update, x16_audio_irq, x16_audio_silence
 
 .segment "BSS"
 im_x16_sid_regs: .res 25
@@ -22,14 +24,26 @@ x16_audio_init:
     bpl @clr
     lda #$0F
     sta im_x16_sid_regs+$18
-    jmp c64_sid_x16_init
+    jsr c64_sid_x16_init
+    jmp x16_ess_init
 
 x16_audio_silence:
-    jmp c64_sid_x16_silence
+    jsr c64_sid_x16_silence
+    jmp x16_ess_init
+
+x16_audio_irq:
+    jmp x16_ess_irq
 
 ; Synthesize Impossible Mission's logical sound events into C64 SID registers
-; and feed them to the shared VERA PSG shim.
+; and feed them to the shared VERA PSG shim + trigger VERA PCM ESS speech.
 x16_audio_update:
+    ; Dispatch any pending ESS speech phrase (1..8)
+    lda IM_SPEECH_REQ
+    beq @no_speech
+    stz IM_SPEECH_REQ
+    jsr x16_ess_start
+@no_speech:
+
     ; Electrocution / fall-scream death sequence ($95E8..$97D6)
     lda IM_DEATH_TIMER
     beq @alive
@@ -71,6 +85,54 @@ x16_audio_update:
 @alive:
     lda #$0A
     sta im_x16_sid_regs+$18
+
+    ; Simon-Says 3-octave shimmering pulse chime ($A929..$A9F7)
+    lda IM_SIMON_FREQ
+    ora IM_SIMON_FREQ+1
+    beq @no_simon
+    lda IM_FRAME
+    and #$0F
+    ora #$08
+    sta im_x16_sid_regs+$03
+    sta im_x16_sid_regs+$0A
+    sta im_x16_sid_regs+$11
+    stz im_x16_sid_regs+$02
+    stz im_x16_sid_regs+$09
+    stz im_x16_sid_regs+$10
+    ; Voice 3 = f
+    lda IM_SIMON_FREQ
+    sta im_x16_sid_regs+$0E
+    lda IM_SIMON_FREQ+1
+    sta im_x16_sid_regs+$0F
+    lda #$58
+    sta im_x16_sid_regs+$13
+    stz im_x16_sid_regs+$14
+    ; Voice 2 = f >> 1
+    lda IM_SIMON_FREQ+1
+    lsr a
+    sta im_x16_sid_regs+$08
+    lda IM_SIMON_FREQ
+    ror a
+    sta im_x16_sid_regs+$07
+    lda #$5A
+    sta im_x16_sid_regs+$0C
+    stz im_x16_sid_regs+$0D
+    ; Voice 1 = f >> 2
+    lda im_x16_sid_regs+$08
+    lsr a
+    sta im_x16_sid_regs+$01
+    lda im_x16_sid_regs+$07
+    ror a
+    sta im_x16_sid_regs+$00
+    lda #$5A
+    sta im_x16_sid_regs+$05
+    stz im_x16_sid_regs+$06
+    lda #$41                ; Pulse gate on all 3 voices
+    sta im_x16_sid_regs+$04
+    sta im_x16_sid_regs+$0B
+    sta im_x16_sid_regs+$12
+    jmp c64_sid_x16_update
+@no_simon:
 
     ; Voice 1 & 2: Elevator motor hum ($85B3) when elev_motor_on != 0
     lda IM_ELEV_MOTOR_ON
@@ -148,7 +210,23 @@ x16_audio_update:
     stz im_x16_sid_regs+$0B
 
 @voice3:
-    ; Voice 3: Robot plasma beam ($9265) or footsteps ($8E77)
+    ; Voice 3: Pocket computer short triangle beep ($3F87), plasma ($9265), or footsteps ($8E77)
+    lda IM_SFX_TIMER
+    beq @check_plasma
+    lda IM_SFX_FREQ
+    ora IM_SFX_FREQ+1
+    beq @check_plasma
+    lda IM_SFX_FREQ
+    sta im_x16_sid_regs+$0E
+    lda IM_SFX_FREQ+1
+    sta im_x16_sid_regs+$0F
+    stz im_x16_sid_regs+$13
+    lda #$F0
+    sta im_x16_sid_regs+$14
+    lda #$11                ; Triangle gate on
+    sta im_x16_sid_regs+$12
+    bra @push
+@check_plasma:
     lda IM_ROBOT_PLASMA
     beq @check_foot
     lda #$04

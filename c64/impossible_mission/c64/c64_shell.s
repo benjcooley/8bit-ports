@@ -19,7 +19,7 @@
 .include "c64_layout.inc"
 
 .import im_boot, im_frame
-.import im_screen, im_color, im_map, im_piece_work, im_bitrev
+.import im_screen, im_color, im_map, im_piece_work, im_bitrev, im_term_color_bak
 .import __BSS_RUN__, __BSS_SIZE__
 .export c64_entry, c64_loop, c64_step_once, c64_present, c64_pending_ticks
 ; Let the native test use the same packed offsets as the shell.
@@ -33,6 +33,7 @@ c_tmp       = $27
 c_irq_line  = $28   ; Scheduled compare line, independent of IRQ service latency
 c64_pending_ticks = $2A
 c_last_pkt  = $2B
+c_spr_x     = $2C
 
 ; VIC-II, SID, CIA registers
 CPU_PORT    = $01
@@ -91,12 +92,12 @@ c64_entry:
     lda CIA2_ICR
 
     ; Bank out BASIC, KERNAL, and I/O ($01 = $34) to copy 11,776 B ($2E00 bytes)
-    ; of VIC Bank 3 assets ($4400..$71FF -> $C400..$F1FF) top-down from $BDE8..$EBE7.
+    ; of VIC Bank 3 assets ($4400..$71FF -> $C400..$F1FF) top-down from $BDA8..$EBA7.
     ; ($71C0..$7FFF in the original C64 was 6502 code, NOT sprites -> $F1C0..$FFF9 is FREE RAM!)
     lda #$34
     sta CPU_PORT
 
-    lda #$E8
+    lda #$A8
     sta c_src
     lda #$EA
     sta c_src+1
@@ -302,26 +303,70 @@ c64_present:
     lda IM_SPR_MC2_COLOR
     sta VIC_SMC2
 
-    ; Sync live minimap (im_map -> $DC50 under I/O) once on mode change
+    ; Sync dynamic room tiles $00..$11 (im_simon_buf = im_term_color_bak -> $D000..$D08F)
+    ; during furniture search popups and Simon-Says keyboard rooms.
+    lda IM_CHARSET_SEL
+    beq @skip_simon
+    lda IM_SEARCH_POPUP
+    bne @do_simon
+    lda IM_ROOM_MODE
+    cmp #$11
+    beq @do_simon
+    cmp #$1B
+    bne @skip_simon
+@do_simon:
+    php
+    sei
+    lda #$34
+    sta CPU_PORT
+    ldx #143
+@sm_lp:
+    lda im_term_color_bak,x
+    sta $D000,x
+    dex
+    bpl @sm_lp
+    lda #$35
+    sta CPU_PORT
+    plp
+@skip_simon:
+
+    ; Sync live minimap (im_map) or pocket pieces (im_piece_work) -> $DC50 under I/O
+    ; whenever pocket_mode changes or every 8th frame in elevator mode.
     lda IM_IN_ROOM
     bne @skip_map
     lda IM_POCKET_MODE
     cmp c_last_pkt
-    beq @skip_map
+    bne @do_map
+    lda IM_FRAME
+    and #$07
+    bne @skip_map
+@do_map:
+    lda IM_POCKET_MODE
     sta c_last_pkt
-    php
-    sei
-    lda #$34                ; RAM under I/O visible ($DC50 = pocket tiles $8A..$EF)
-    sta CPU_PORT
+    bne @src_piece
     lda #<im_map
     sta c_src
     lda #>im_map
     sta c_src+1
+    lda #47                 ; 3*256 + 48 = 816 bytes
+    bne @cp_pkt_go
+@src_piece:
+    lda #<im_piece_work
+    sta c_src
+    lda #>im_piece_work
+    sta c_src+1
+    lda #95                 ; 3*256 + 96 = 864 bytes
+@cp_pkt_go:
+    sta c_cnt
+    php
+    sei
+    lda #$34                ; RAM under I/O visible ($DC50 = pocket tiles $8A..$EF)
+    sta CPU_PORT
     lda #$50
     sta c_dst
     lda #$DC
     sta c_dst+1
-    ldx #$03                ; 3 pages + 48B = 816 bytes
+    ldx #$03                ; 3 full pages
     ldy #$00
 @mp_pg:
     lda (c_src),y
@@ -332,7 +377,7 @@ c64_present:
     inc c_dst+1
     dex
     bne @mp_pg
-    ldy #47
+    ldy c_cnt
 @mp_tl:
     lda (c_src),y
     sta (c_dst),y
@@ -343,7 +388,7 @@ c64_present:
     plp
 @skip_map:
 
-    ; Sync all 8 VIC-II hardware sprites
+    ; Sync all 8 VIC-II hardware sprites (with horizontal bit-reversal for sprites 1..3)
     lda IM_SPR_X_MSB
     sta VIC_X_MSB
     lda IM_SPR_MC
@@ -367,11 +412,84 @@ c64_present:
     lda IM_SPR_COLOR,x
     sta VIC_SCOL0,x
     lda IM_SPR_IMAGE,x
+    cpx #$01
+    bcc @set_ptr
+    cpx #$04
+    bcs @set_ptr
+    tay                     ; save image ptr in Y
+    lda c64_bit_tbl,x
+    and IM_SPR_FLIPX
+    beq @no_flip
+    ; Mirror 63-byte sprite from $C000 + (Y << 6) -> scratch slot $3B+X ($CF00/$CF40/$CF80)
+    stx c_spr_x
+    lda #$00
+    sta c_src+1
+    tya
+    asl a
+    rol c_src+1
+    asl a
+    rol c_src+1
+    asl a
+    rol c_src+1
+    asl a
+    rol c_src+1
+    asl a
+    rol c_src+1
+    asl a
+    rol c_src+1
+    sta c_src
+    lda c_src+1
+    ora #$C0
+    sta c_src+1
+    lda c64_flip_lo-1,x
+    sta c_dst
+    lda #$CF
+    sta c_dst+1
+    ldy #$00
+@fl_row:
+    lda (c_src),y
+    tax
+    lda im_bitrev,x
+    iny
+    iny
+    sta (c_dst),y
+    dey
+    lda (c_src),y
+    tax
+    lda im_bitrev,x
+    sta (c_dst),y
+    iny
+    lda (c_src),y
+    tax
+    lda im_bitrev,x
+    dey
+    dey
+    sta (c_dst),y
+    iny
+    iny
+    iny
+    cpy #63
+    bcc @fl_row
+    ldx c_spr_x
+    txa
+    clc
+    adc #$3B                ; slot $3C, $3D, $3E ($CF00, $CF40, $CF80)
+    bne @set_ptr
+@no_flip:
+    tya
+@set_ptr:
     sta C64_SPRPTR,x
     inx
     cpx #$08
-    bcc @spr_loop
+    bcs @spr_done
+    jmp @spr_loop
+@spr_done:
     rts
+
+c64_bit_tbl:
+    .byte $01, $02, $04, $08
+c64_flip_lo:
+    .byte $00, $40, $80
 
 ; =========================================================================
 ; c64_update_sid: drive native C64 SID ($D400) from logical audio flags
@@ -418,6 +536,49 @@ c64_update_sid:
 @alive:
     lda #$05
     sta SID_BASE+$18
+    ; Simon-Says 3-octave shimmering pulse chime ($A929..$A9F7)
+    lda IM_SIMON_FREQ
+    ora IM_SIMON_FREQ+1
+    beq @no_simon
+    lda #$00
+    sta SID_BASE+$02
+    sta SID_BASE+$06
+    sta SID_BASE+$09
+    sta SID_BASE+$0D
+    sta SID_BASE+$10
+    sta SID_BASE+$14
+    lda IM_FRAME
+    and #$0F
+    ora #$08
+    sta SID_BASE+$03
+    sta SID_BASE+$0A
+    sta SID_BASE+$11
+    lda IM_SIMON_FREQ
+    sta SID_BASE+$0E
+    lda IM_SIMON_FREQ+1
+    sta SID_BASE+$0F
+    lsr a
+    sta SID_BASE+$08
+    lda IM_SIMON_FREQ
+    ror a
+    sta SID_BASE+$07
+    lda SID_BASE+$08
+    lsr a
+    sta SID_BASE+$01
+    lda SID_BASE+$07
+    ror a
+    sta SID_BASE+$00
+    lda #$5A
+    sta SID_BASE+$05
+    sta SID_BASE+$0C
+    lda #$58
+    sta SID_BASE+$13
+    lda #$41
+    sta SID_BASE+$04
+    sta SID_BASE+$0B
+    sta SID_BASE+$12
+    rts
+@no_simon:
     lda IM_ELEV_MOTOR_ON
     beq @m_off
     lda IM_LFSR_A
@@ -491,6 +652,23 @@ c64_update_sid:
     lda #$00
     sta SID_BASE+$0B
 @v3_check:
+    lda IM_SFX_TIMER
+    beq @plasma_check
+    lda IM_SFX_FREQ
+    ora IM_SFX_FREQ+1
+    beq @plasma_check
+    lda IM_SFX_FREQ
+    sta SID_BASE+$0E
+    lda IM_SFX_FREQ+1
+    sta SID_BASE+$0F
+    lda #$00
+    sta SID_BASE+$13
+    lda #$F0
+    sta SID_BASE+$14
+    lda #$11
+    sta SID_BASE+$12
+    rts
+@plasma_check:
     lda IM_ROBOT_PLASMA
     beq @foot_check
     lda #$04
