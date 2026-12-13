@@ -180,7 +180,7 @@ static void audio_command(uint8_t command, uint8_t value)
          * board loop at zero, including after a hammer restores the
          * saved warning. Leave the game's music latch untouched. */
         if (value == 3 && DK_INVINCIBLE && dk_game.timeout)
-            value = dk_game.screen == 4 ? 11 : 8;
+            value = dk_game.screen == 4 ? 11 : dk_game.screen == 3 ? 10 : 8;
         /* The hammer writes the same music latch every frame. */
         if (mixer.song != value) {
             mixer.song = value;

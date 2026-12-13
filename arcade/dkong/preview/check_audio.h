@@ -59,6 +59,7 @@ static int check_music_loops(void)
         {8, 0, 210, 40423, 0xa22a0cb4u}, {3, 0, 210, 40324, 0xb879df07u},
         {4, 0, 210, 40386, 0x246481b1u}, {9, 0, 210, 40345, 0xc7d0db50u},
         {11, 0, 210, 40322, 0x56b08311u},
+        {10, 0, 210, 40653, 0x01a809a0u}, {10, 12, 60, 11590, 0x2a6530e8u},
         {11, 12, 60, 11494, 0x2075988bu}, {3, 12, 60, 11489, 0x3c31b4a1u},
         {4, 12, 60, 11489, 0x65eac368u}, {11, 223, 270, 51829, 0x08442707u}
     };
@@ -168,9 +169,12 @@ static int check_bonus_warning(void)
 {
     int16_t pcm[AUDIO_FRAME];
     invincible = 1;
-    for (int board = 1; board <= 4; board += 3) {
-        int song = board == 4 ? 11 : 8;
-        if (!restart(1)) return 0;
+    for (int board = 1; board <= 4; ++board) {
+        if (board == 2) continue;
+        int song = board == 4 ? 11 : board == 3 ? 10 : 8;
+        if (board == 3) {
+            if (!start_elevators() || !fast_forward()) return 0;
+        } else if (!restart(1)) return 0;
         if (board == 4) {
             dk_advance_board(0);
             if (!fast_forward()) return 0;

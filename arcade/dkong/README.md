@@ -6,11 +6,11 @@
 1981 Nintendo US set 1 main program. It handles power-on, the rankings,
 scripted demo, title cycle, coin insertion, start prompt, one- and two-player
 setup, scoring and the opening climb. Play the girders and rivets, then
-start level two with the lives and score you earned. Walk, jump, climb,
+ride the elevators and dodge the springs on level two. Walk, jump, climb,
 pick up a hammer and hit barrels or fireballs. Losing a life plays the death
 animation and returns a solo player to the height screen for another turn.
 
-## Play the first level
+## Play the desktop preview
 
 From the enclosing cc8b checkout, with SDL2 and your local arcade archive
 at `~/Downloads/dkong.zip`, run the [desktop preview](preview/README.md).
@@ -24,8 +24,9 @@ quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio)
 Press **I** to toggle invincibility or launch with `--invincible`.
 Use **A** or `--attract` for the attract loop, then **5** and **1** to play.
 Omit `--fast` to see the credit prompt blink twice and hear the opening.
-The preview stops after your last life or at the height card before the
-elevators on level two.
+To practice the elevators directly, use `--elevators --invincible`.
+The preview stops after your last life or at the unfinished conveyors
+on level three.
 The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.
 
@@ -121,6 +122,7 @@ original hardware's instruction timing.
 | `$2954`, `$2ED4`, `$281D`, `$1E8C` | Hammer pickup, swing, contact and hit animation |
 | `$2853`, `$3E88`, `$1DBD` | Jump awards, score queue and popup lifetime |
 | `$19DA`, `$1A33`, `$2DDB`, `$2FCB` | Prize collection, rivet removal, fireball requests and bonus clock |
+| `$1087`, `$26FA`, `$29AF`, `$2E04` | Elevator setup, lift movement, platform contacts and spring trajectories |
 | `$1615..196A` | Heart, departure, collapse, reunion and level progression |
 | `$1E57`, `$1A07`, `$127C`, `$12F2` | Finish detection, timeout, death animation and solo retries |
 
@@ -141,8 +143,10 @@ the cabinet's original sprite records.
 
 At phase 22 the girder exit shows the heart, Kong climbs away and the
 remaining bonus is awarded. The second height card leads to the rivets.
-Remove all eight to trigger the collapse, reunion and next level. The US
-set next repeats the girder board before the unfinished elevator stage.
+Remove all eight to trigger the collapse, reunion and next level. On level
+two, the 25 m girders lead to the 50 m elevators and the 75 m rivets.
+The lift exit uses the same sequence as the girders with an eight-tick
+difference in the climb.
 The last life stops at phase 14, before the game-over decision. Player handoff,
 conveyors, name entry, service mode, hardware DMA and X16 audio remain open.
 
@@ -158,7 +162,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,359,838 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,365,184 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -178,18 +182,21 @@ include 172,032 horizontal positions and directions plus 54,000 ladder
 updates. The end-of-board test covers the height threshold and timeout
 priority. A one-player route uses ordinary inputs with all hazards enabled.
 It clears the girders in 1,376 ticks and the rivets in 1,509. The second
-level starts with 9,600 points and four lives. These measurements use one
-foreground idle pass per tick.
+level starts with 9,600 points and four lives. After another 1,315 ticks
+on the girders and 877 on the elevators, the player reaches the 75 m
+rivets with 20,100 points and four lives. These measurements use one
+foreground idle pass per tick. Separate probes exercise all 65,536 rider
+positions, 50,880 airborne contacts and both jump widths over springs.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
 replays eight original runs. Four cover the first 600 active ticks with
 both start modes at DIP values 0 and 255. One upright solo run follows
 a stationary player through the first hit, death and respawn. Two runs
-cover the full first level and two consecutive attract cycles. The last
+cover play through the 75 m spawn and two consecutive attract cycles. The last
 inserts a coin after the demo lights the oil drum, checks that the flame
 stays hidden and follows the blinking label through a second coin.
-Each linked target executes 20,743 frames, compares 18,578 complete tile and
-sprite snapshots, and checks 7,076 player and motion records. The archive-free
+Each linked target executes 23,953 frames, compares 21,788 complete tile and
+sprite snapshots, and checks 9,870 player and motion records. The archive-free
 self-test also checks takeoff, landing, the first throw and level 22.
 
 ## Size and frame cost
@@ -200,10 +207,10 @@ were zero.
 
 | CPU | Code bytes | Constant bytes | Total bytes |
 | --- | ---: | ---: | ---: |
-| Z80 | 16,664 | 1,373 | 18,037 |
-| 6502 | 18,380 | 1,475 | 19,855 |
+| Z80 | 18,229 | 1,581 | 19,810 |
+| 6502 | 20,196 | 1,683 | 21,879 |
 
-The linked replay counts instructions and clocks for the 5,483 ticks that
+The linked replay counts instructions and clocks for the 7,675 ticks that
 **begin** in active play. This includes the test entry, interrupt logic,
 queue drain and one idle pass. The opening, death animation, video transfer
 and audio synthesis are outside the measurement. These figures describe
@@ -211,5 +218,5 @@ the tested routes and this compiler build.
 
 | CPU | Mean instructions | Clock unit | Mean | 95th percentile | Maximum |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Z80 | 2,451 | T-states | 21,948 | 33,267 | 45,979 |
-| 6502 | 3,614 | cycles | 10,853 | 15,197 | 20,295 |
+| Z80 | 2,465 | T-states | 22,065 | 33,386 | 46,234 |
+| 6502 | 3,520 | cycles | 10,475 | 15,166 | 21,287 |

@@ -35,6 +35,22 @@ static int load_graphics(void)
     return 1;
 }
 
+/* Keep the preview's status text out of the reference tile buffer. */
+static void notice_line(unsigned top, const char *text)
+{
+    unsigned left = (WIDTH - (unsigned)strlen(text) * 8u) / 2u;
+    for (; *text; ++text, left += 8) {
+        if (*text == ' ') continue;
+        unsigned code = 0x11u + (unsigned)(*text - 'A');
+        for (unsigned x = 0; x < 8; ++x) {
+            unsigned at = code * 8 + 7 - x;
+            unsigned bits = glyphs[0][at] | glyphs[1][at];
+            for (unsigned y = 0; y < 8; ++y)
+                if (bits & (128u >> y)) screen[top + y][left + x] = 0xffffffffu;
+        }
+    }
+}
+
 /* The rotated display counts tile columns from the right. Each chip
  * byte holds one vertical strip, with the top pixel in bit 7. */
 static void draw(void)
@@ -74,6 +90,10 @@ static void draw(void)
                 if (pen) screen[(uint8_t)(s[3] + y - 8)][left + x] = palette[base + pen];
             }
         }
+    }
+    if (dk_game.mode == DK_PLAYING && dk_game.phase == 10 && !dk_board_supported()) {
+        notice_line(72, "CONVEYORS UNFINISHED");
+        notice_line(88, "R RESTART   ESC EXIT");
     }
 }
 
@@ -155,6 +175,27 @@ static int restart(int fast)
     return !fast || fast_forward();
 }
 
+/* Desktop practice shortcut. Keep a fresh game's score and lives.
+ * Enter through the real height display, setup and spawn countdown. */
+static int start_second_board(uint8_t level, uint8_t stage)
+{
+    if (!start()) return 0;
+    for (int i = 0; i < 1100 && dk_game.phase != 8; ++i) tick(0, 0);
+    if (dk_game.phase != 8) return 0;
+    dk_game.active.level = level;
+    dk_game.active.stage_index = stage;
+    dk_game.active.height = 1;
+    dk_game.screen = dk_boards[dk_game.active.stage_index];
+    audio_reset();
+    tick(0, 0);
+    return dk_game.phase == 10 && dk_game.active.height == 2;
+}
+
+static int start_elevators(void)
+{
+    return start_second_board(2, 3);
+}
+
 static void play_step(uint8_t controls)
 {
     if (!stopped()) tick(controls, 0);
@@ -183,7 +224,11 @@ static void update_title(SDL_Window *window, int muted)
     }
     const char *state = "A attract | F skip";
     if (stopped()) state = dk_game.phase == TURN_END ? "Last life lost" : "Next board unfinished";
-    else if (dk_game.phase == PLAY) state = dk_game.screen == 4 ? "Rivets | A attract" : "Girders | A attract";
+    else if (dk_game.phase == PLAY) {
+        if (dk_game.screen == 3) state = "Elevators | A attract";
+        else if (dk_game.screen == 4) state = "Rivets | A attract";
+        else state = "Girders | A attract";
+    }
     snprintf(title, sizeof title, "Donkey Kong | %s | %s | M %s | R restart | Esc exit",
              invincible ? "INVINCIBLE (I)" : "I invincibility", state, muted ? "unmute" : "mute");
     SDL_SetWindowTitle(window, title);
@@ -441,6 +486,61 @@ static int check_rivet_route(int sound)
            dk_stage.player.x == 63 && dk_stage.player.y == 240 && capture("level-two.bmp");
 }
 
+/* Complete level two's second climb, ride both lifts, then take the
+ * upper ladders to the heart. The next board is the 75 m rivet board. */
+static int check_elevator_route(int sound)
+{
+    static const uint8_t route[][2] = {
+        {DK_RIGHT, 8}, {DK_UP, 100}, {DK_RIGHT, 12}, {DK_UP, 145},
+        {DK_RIGHT, 6}, {DK_RIGHT | DK_JUMP, 1}, {DK_RIGHT, 49},
+        {DK_RIGHT | DK_JUMP, 1}, {DK_RIGHT, 80}, {0, 50},
+        {DK_RIGHT | DK_JUMP, 1}, {DK_RIGHT, 43},
+        {DK_RIGHT | DK_JUMP, 1}, {DK_RIGHT, 76},
+        {DK_RIGHT | DK_JUMP, 1}, {DK_RIGHT, 42},
+        {DK_UP, 85}, {0, 51}, {DK_LEFT, 48}, {DK_UP, 77}
+    };
+    int16_t pcm[AUDIO_FRAME];
+    int lifts = 0, springs = 0;
+    uint8_t lives = dk_game.active.lives;
+    for (unsigned i = 1; i <= 505; ++i) {
+        play_step(0);
+        if (sound) audio_render(pcm);
+        if (stopped()) return 0;
+        if (i == 281 && (dk_game.screen != 3 || dk_game.active.height != 2 ||
+                         !capture("elevator-height.bmp"))) return 0;
+    }
+    if (dk_game.phase != PLAY || dk_stage.player.x != 22 || dk_stage.player.y != 224 ||
+        !capture("elevators.bmp")) return 0;
+    for (unsigned i = 0; i < sizeof route / sizeof route[0]; ++i) {
+        for (unsigned j = 0; j < route[i][1]; ++j) {
+            if (dk_game.phase != PLAY) return 0;
+            play_step(route[i][0]);
+            if (sound) audio_render(pcm);
+            if (dk_stage.riding_lift && !dk_stage.motion.airborne)
+                lifts |= dk_stage.player.x < 80 ? 1 : 2;
+            if (dk_stage.spring[0].active) springs = 1;
+        }
+    }
+    if (lifts != 3 || !springs || dk_game.phase != BOARD_CLEAR) return 0;
+    for (unsigned i = 0; i < 513; ++i) {
+        play_step(0);
+        if (sound) audio_render(pcm);
+    }
+    if (dk_game.phase != PLAY || dk_game.screen != 4 || dk_game.active.lives != lives ||
+        dk_game.active.height != 3 || !capture("level-two-rivets.bmp")) return 0;
+    /* A protected fall returns to the starting ledge. Jump immediately
+     * to check that no motion state survived the fall. */
+    if (!start_elevators() || !fast_forward()) return 0;
+    for (int i = 0; i < 80; ++i) {
+        play_step(DK_RIGHT);
+        if (dk_stage.player.x == 22 && i > 1) break;
+    }
+    if (dk_stage.player.x != 22 || dk_stage.player.y != 224 || dk_stage.riding_lift ||
+        dk_game.active.lives != 3) return 0;
+    play_step(DK_JUMP);
+    return dk_stage.motion.airborne;
+}
+
 /* The same first barrel kills an unprotected player on tick 198.
  * Walk to each working ladder and climb without touching game state. */
 static int check_practice(int sound)
@@ -466,6 +566,9 @@ static int check_practice(int sound)
         dk_stage.player.x != 147 || dk_stage.player.y != 48 || !capture("clear.bmp")) return 0;
 
     if (!check_rivet_route(sound)) return 0;
+    for (unsigned i = 0; i < sizeof route / sizeof route[0]; ++i)
+        for (unsigned j = 0; j < route[i][1]; ++j) play_step(route[i][0]);
+    if (dk_game.phase != BOARD_CLEAR || !check_elevator_route(sound)) return 0;
 
     /* Exercise a long drop and enable protection just before landing. */
     if (!restart(1)) return 0;
@@ -540,6 +643,13 @@ static int check(int sound)
         fputs("Credit prompt replay failed\n", stderr);
         return 0;
     }
+    /* The first untranslated board must explain why play has stopped. */
+    if (!start_second_board(3, 6)) return 0;
+    if (!stopped() || !capture("unfinished.bmp")) return 0;
+    unsigned ink = 0;
+    for (int y = 72; y < 96; ++y)
+        for (int x = 0; x < WIDTH; ++x) ink += screen[y][x] == 0xffffffffu;
+    if (!ink) return 0;
     if (!start() || !check_jump()) {
         fputs("Opening and jump replay failed\n", stderr);
         return 0;
@@ -598,7 +708,7 @@ static int play_audio(SDL_AudioDeviceID device, int mute)
     return 1;
 }
 
-static int preview(int fast, int sound)
+static int preview(int fast, int elevators, int sound)
 {
     if (fast && !fast_forward()) return 0;
     if (SDL_Init(SDL_INIT_VIDEO) < 0) return 0;
@@ -638,7 +748,7 @@ static int preview(int fast, int sound)
             if (key == SDLK_a || key == SDLK_r) {
                 flush_audio(device);
                 if (key == SDLK_a) power_on();
-                else if (!restart(fast)) ok = running = 0;
+                else if (!(elevators ? start_elevators() : restart(fast))) ok = running = 0;
                 update_title(window, muted);
             }
             if (key == SDLK_f && (start_delay || (dk_game.mode == DK_PLAYING && dk_game.phase < PLAY))) {
@@ -694,10 +804,11 @@ static int preview(int fast, int sound)
 
 int main(int argc, char **argv)
 {
-    int fast = 0, test = 0, sound = 1, attract = 0;
+    int fast = 0, test = 0, sound = 1, attract = 0, elevators = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check")) test = 1;
         else if (!strcmp(argv[i], "--fast")) fast = 1;
+        else if (!strcmp(argv[i], "--elevators")) elevators = 1;
         else if (!strcmp(argv[i], "--attract")) attract = 1;
         else if (!strcmp(argv[i], "--invincible")) invincible = 1;
         else if (!strcmp(argv[i], "--mute")) sound = 0;
@@ -714,8 +825,10 @@ int main(int argc, char **argv)
     }
     if (test) invincible = 0;
     if (attract) power_on();
-    else insert_credit();
-    int ok = test ? check(sound) : preview(fast, sound);
+    else if (elevators) {
+        if (!start_elevators()) return 1;
+    } else insert_credit();
+    int ok = test ? check(sound) : preview(fast, elevators, sound);
     if (!ok && *SDL_GetError()) fprintf(stderr, "Preview failed: %s\n", SDL_GetError());
     return ok ? 0 : 1;
 }

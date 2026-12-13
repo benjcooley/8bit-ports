@@ -7,6 +7,7 @@ From the cc8b checkout, run with Python 3, a C99 compiler and SDL2
 python3 -B ports/arcade/dkong/preview/run.py
 python3 -B ports/arcade/dkong/preview/run.py --fast
 python3 -B ports/arcade/dkong/preview/run.py --invincible
+python3 -B ports/arcade/dkong/preview/run.py --elevators --invincible
 python3 -B ports/arcade/dkong/preview/run.py --attract
 python3 -B ports/arcade/dkong/preview/run.py --check
 ```
@@ -34,8 +35,15 @@ animation the core returns to the height screen and respawns the player
 while lives remain. Reach Pauline to trigger the exit, then walk across
 all eight rivets on the second board. The holes remain open, so plan your
 route or jump back across. Level two starts with another girder board.
-The preview holds at the unfinished elevator stage or after the final life.
-**R** starts a fresh one-player game and preserves the `--fast` setting.
+The second 50 m card leads to the elevators. Ride the left lift up, cross
+the middle platforms, then watch the springs before the final ladder.
+The next board is the 75 m rivets. The preview holds after the final life
+or shows a notice at the unfinished conveyor board on level three.
+
+Use `--elevators` to start a fresh game at the second 50 m card with
+three lives and zero points. **R** preserves the starting option. In
+practice mode, falling into the pit or riding into a shaft cap returns
+you to the left ledge with the board and score intact.
 
 Press **I** to toggle invincibility, or start with `--invincible`. The title
 shows **INVINCIBLE** while it is enabled. Barrels, fireballs, oil, long
@@ -72,6 +80,10 @@ the chime immediately. Jumping over one delays the request until landing.
 After three frames the backing tune restarts under the chime. On the
 last rivet the board-clear tune takes priority.
 
+On the elevators, music command 10 selects silence. The sound clock
+keeps running for prize and landing chimes. A spring rebound uses the
+coin switch and a drop down the shaft uses the fall switch.
+
 The [footstep circuit](footsteps.h) uses the component values on page 5
 of the [TKG-4 schematic](https://arcarc.xmission.com/PDF_Arcade_Nintendo/Donkey_Kong_Schematics/Donkey_Kong_Schematics_%28TKG-4%29.pdf#page=5).
 The game closes the switch for three frames starting one tick after each
@@ -89,7 +101,7 @@ Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 35 BMPs and
+`--check` exercises normal play and practice mode. It writes 39 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
@@ -112,8 +124,10 @@ root of the tools checkout. Ticks below count from the first spawn.
 * Practice mode repeats the first hit, then uses only direction inputs to
   climb all six ladders and reach board clear on tick 1,065 with three
   lives. The replay follows both board transitions, removes all eight
-  rivets and checks the next level's spawn. Separate cases check a long
-  fall and the timeout switch.
+  rivets, climbs the next set of girders and crosses both elevator
+  shafts. It checks the 75 m spawn and a protected fall into the pit.
+  The renderer checks the cap, face and boots of each starting life icon
+  against the player's palette.
 * The attract replay checks the rankings, demo, title, return to the
   rankings and transition from a coin and Start to actual play.
 
@@ -122,7 +136,8 @@ music latch repetition, pickup duration, the opening and the death
 sequence. Five traces check the timing and level of 201,800 DAC writes
 across the first 3.5 seconds of each looping command from a fresh start.
 Four more traces check 86,301 writes with the rivet chime mixed into the
-board, hammer and warning music. The heart duet and all three calls
+board, hammer and warning music. Two elevator traces check 40,653 silent
+writes and 11,590 writes with a chime. The heart duet and all three calls
 account for 37,358 writes, and the opening laugh accounts for 18,171.
 The practice replay checks the calls against the heart animation and
 follows the chime through all eight rivets.
@@ -130,7 +145,7 @@ A separate check measures the second and fourth accents after filtering
 during girder play. Four more traces check 24,324 DAC writes across the
 three sample selectors and a repeated laugh burst. A walk from spawn
 checks the one-frame delay, pulse counts, attack levels and release
-of four footsteps with the music silenced. Both boards run through
+of four footsteps with the music silenced. All three boards run through
 the low-bonus warning and past zero to check practice mode, switching
 protection during the grace period and restoring music after a hammer.
 `--check --mute` runs the graphics and gameplay checks alone.

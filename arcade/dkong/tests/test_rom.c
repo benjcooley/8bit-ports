@@ -631,6 +631,56 @@ static void start_board(void)
     check_display();
 }
 
+/* Screen 3 reuses the barrel sprites for springs. The path pointer
+ * survives slot retirement. A reusable platform keeps its last Y. */
+static void check_elevator_actors(void)
+{
+    unsigned i;
+    check(0x6396u, dk_stage.spring_request);
+    check(0x6398u, dk_stage.riding_lift);
+    for (i = 0u; i < 10u; ++i) {
+        const dk_spring_t *spring = &dk_stage.spring[i];
+        unsigned base = 0x6500u + i * 16u;
+        check(base, spring->active);
+        check(base + 3u, spring->x);
+        check(base + 5u, spring->y);
+        check(base + 13u, spring->mode);
+        assert(z80_word(&cpu, base + 14u) ==
+               (spring->mode ? 0x39aau + spring->path_index : 0u));
+    }
+    check_region(0x6980u, dk_sprites + 32u * 4u, 40u);
+    for (i = 0u; i < 6u; ++i) {
+        const dk_elevator_t *lift = &dk_stage.elevator[i];
+        unsigned base = 0x6600u + i * 16u;
+        check(base, lift->active);
+        check(base + 3u, lift->x);
+        check(base + 5u, lift->y);
+        check(base + 13u, lift->direction);
+    }
+    check_region(0x6958u, dk_sprites + 22u * 4u, 24u);
+}
+
+/* Enter at the last tick of the second 50 m card. */
+static void start_elevators(void)
+{
+    unsigned i;
+    start_board();
+    dk_game.screen = cpu.memory[0x6227] = 3u;
+    dk_game.active.level = cpu.memory[0x6229] = 2u;
+    dk_game.active.stage_index = 3u;
+    z80_store_word(&cpu, 0x622au, 0x3a68u);
+    dk_game.phase = cpu.memory[0x600a] = 10u;
+    dk_game.wait_high = cpu.memory[0x6009] = 1u;
+    for (i = 0u; i < 65u; ++i) {
+        frame(0u, 0u, 0u);
+        check_display();
+        check_elevator_actors();
+    }
+    assert(dk_game.phase == 12u && dk_stage.player.active);
+    assert(dk_stage.player.x == 0x16u && dk_stage.player.y == 0xe0u);
+    assert(dk_game.palette == 2u && dk_game.music == 10u);
+}
+
 /* $00E0 precedes movement. The sound board sees a three-frame pulse
  * starting one tick after $1D91 writes the countdown. */
 static void test_step_pulses(void)
@@ -689,6 +739,73 @@ static void movement_tick(uint8_t input)
     check(0x6080, dk_game.footstep);
     check(0x6081, dk_game.jump_sound);
     check(0x6084, dk_game.fall_sound);
+}
+
+/* $26FA. Both movement clocks run through multiple complete platform
+ * cycles. Check the idle interval and reuse of each of the six slots. */
+static void test_lifts(void)
+{
+    uint8_t spawn[16];
+    unsigned level, tick, xy, x, y, direction;
+    unsigned landings = 0u, glances = 0u, crushed = 0u;
+    start_elevators();
+    memcpy(spawn, cpu.memory + 0x6200u, sizeof spawn);
+    for (level = 1u; level <= 3u; ++level) {
+        dk_game.active.level = cpu.memory[0x6229u] = (uint8_t)level;
+        for (tick = 0u; tick < 4096u; ++tick) {
+            dk_game.frame = --cpu.memory[0x601au];
+            call(0x26fau);
+            dk_lift_tick();
+            check(0x62a7u, dk_stage.fixtures[DK_LIFT_WAIT]);
+            check_elevator_actors();
+        }
+    }
+    /* Force a rider tick at every coordinate. A step off a lift sets
+     * a latch that starts the fall on the following support test. */
+    for (xy = 0u; xy < 65536u; ++xy) {
+        place_player(spawn, (uint8_t)(xy >> 8), (uint8_t)xy);
+        dk_stage.riding_lift = cpu.memory[0x6398u] = 1u;
+        dk_game.frame = cpu.memory[0x601au] = 0u;
+        call(0x26fau);
+        dk_lift_tick();
+        check(0x6398u, dk_stage.riding_lift);
+        check_region(0x694cu, dk_sprites + 19u * 4u, 4u);
+        check_motion();
+        /* The support probe assumes the two feet fit between the walls. */
+        if ((xy >> 8) < 0x15u || (xy >> 8) > 0xeau) continue;
+        call(0x2a85u);
+        call(0x1f46u);
+        dk_test_support();
+        check_motion();
+    }
+    /* $29AF. Across both shafts, try a drop and both jump directions.
+     * Confirm that the sweep reaches all three contact branches. */
+    for (x = 36u; x < 142u; ++x) {
+        for (y = 80u; y < 240u; ++y) {
+            for (direction = 0u; direction < 3u; ++direction) {
+                uint16_t speed = !direction ? 0u : direction == 1u ? 0x80u : 0xff80u;
+                place_player(spawn, (uint8_t)x, (uint8_t)y);
+                dk_stage.riding_lift = cpu.memory[0x6398u] = 0u;
+                dk_stage.motion.vx = speed;
+                cpu.memory[0x6210] = (uint8_t)(speed >> 8);
+                cpu.memory[0x6211] = (uint8_t)speed;
+                if (direction) {
+                    dk_stage.motion.vy = 0x0148u;
+                    cpu.memory[0x6212] = 1u;
+                    cpu.memory[0x6213] = 0x48u;
+                }
+                cpu.memory[0x6214] = dk_stage.motion.age = direction ? 5u : 23u;
+                cpu.memory[0x6216] = dk_stage.motion.airborne = 1u;
+                cpu.memory[0x621f] = dk_stage.motion.descending = !direction;
+                movement_tick(0u);
+                check(0x6398u, dk_stage.riding_lift);
+                if (dk_stage.riding_lift) ++landings;
+                if (!dk_stage.motion.age) ++glances;
+                if (!dk_stage.player.active) ++crushed;
+            }
+        }
+    }
+    assert(landings && glances && crushed);
 }
 
 static void test_movement(void)
@@ -1965,6 +2082,60 @@ static void test_rivet_pulses(void)
     }
 }
 
+/* $2E04. Cover every launch offset and sprite animation phase. Fill all
+ * ten slots, pause them for one tick and leave a request pending until
+ * the first spring drops out. A reused sprite retains its last tile. */
+static void test_springs(void)
+{
+    unsigned phase, tick, i, xy;
+    start_elevators();
+    cpu.memory[0x6019] = dk_game.idle_counter = 0u;
+    for (phase = 0u; phase < 16u; ++phase) {
+        for (tick = 0u; tick < 320u; ++tick) {
+            cpu.memory[0x601a] = dk_game.frame = (uint8_t)(phase - tick);
+            cpu.memory[0x6018] = dk_game.random = (uint8_t)(2u * tick);
+            cpu.memory[0x6200] = dk_stage.player.active = tick != 4u;
+            if (tick < 12u) cpu.memory[0x6396] = dk_stage.spring_request = 3u;
+            cpu.memory[0x6083] = dk_game.coin_sound = 0u;
+            cpu.memory[0x6084] = dk_game.fall_sound = 0u;
+            call(0x2e04u);
+            dk_springs();
+            check(0x6018u, dk_game.random);
+            check(0x6083u, dk_game.coin_sound);
+            check(0x6084u, dk_game.fall_sound);
+            check_elevator_actors();
+            if (!tick) assert(dk_stage.spring[0].x == (uint8_t)(phase - 8u));
+            if (tick == 11u) assert(dk_stage.spring_request == 3u);
+        }
+        assert(!dk_stage.spring_request);
+        for (i = 0u; i < 10u; ++i) assert(!dk_stage.spring[i].active);
+    }
+
+    /* $28E0. Overlap the first pair so a jump across both still scores
+     * a single hit. Sweep the player and both jump widths past all ten
+     * springs and the two fireballs already on the board. */
+    for (i = 0u; i < 10u; ++i) {
+        dk_spring_t *spring = &dk_stage.spring[i];
+        unsigned base = 0x6500u + 16u * i;
+        unsigned row = i ? i : 1u;
+        cpu.memory[base] = spring->active = 1u;
+        cpu.memory[base + 3u] = spring->x = (uint8_t)(row * 25u);
+        cpu.memory[base + 5u] = spring->y = (uint8_t)(row * 24u);
+    }
+    for (xy = 0u; xy < 65536u; ++xy) {
+        cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)(xy >> 8);
+        cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)xy;
+        cpu.memory[0x6200] = dk_stage.player.active = 1u;
+        call(0x2808u);
+        dk_player_contact();
+        check(0x6200u, dk_stage.player.active);
+        cpu.memory[0x6010] = dk_game.input = 0u;
+        probe_apex();
+        cpu.memory[0x6010] = dk_game.input = DK_RIGHT;
+        probe_apex();
+    }
+}
+
 /* $2DDB, $34B9. Rivets schedule new opponents from the frame clock.
  * Sweep all request gates, both sides of the player and every idle
  * counter. A reused slot keeps its bob, facing and animation timing. */
@@ -2199,6 +2370,64 @@ static void test_first_level(void)
     assert(dk_game.active.level == 2u && dk_game.active.lives == 4u);
 }
 
+/* Continue from the real level-two spawn. These are cabinet input
+ * runs including the waits on the ladders and between the springs.
+ * Neither route needs practice protection or a state edit. */
+static void test_second_level(void)
+{
+    static const uint8_t girders[][2] = {
+        {DK_RIGHT, 210u}, {DK_UP, 49u}, {0u, 10u}, {DK_UP, 8u}, {DK_LEFT, 66u},
+        {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 78u}, {DK_UP, 45u}, {0u, 10u},
+        {DK_UP, 32u}, {DK_RIGHT, 22u}, {DK_UP, 55u}, {0u, 41u}, {DK_UP, 21u},
+        {DK_LEFT, 23u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 49u}, {DK_UP, 55u},
+        {0u, 32u}, {DK_UP, 12u}, {0u, 5u}, {DK_RIGHT, 12u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 141u}, {DK_RIGHT | DK_JUMP, 1u},
+        {DK_RIGHT, 38u}, {DK_LEFT, 8u}, {DK_UP, 55u}, {0u, 14u}, {DK_UP, 1u},
+        {DK_LEFT, 5u}, {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 47u},
+        {DK_LEFT | DK_JUMP, 1u}, {DK_LEFT, 57u}, {DK_UP, 55u}, {0u, 42u},
+        {DK_UP, 11u},
+    };
+    static const uint8_t elevators[][2] = {
+        {DK_RIGHT, 8u}, {DK_UP, 100u}, {DK_RIGHT, 12u}, {DK_UP, 145u},
+        {DK_RIGHT, 6u}, {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 49u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 80u}, {0u, 50u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 43u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 76u},
+        {DK_RIGHT | DK_JUMP, 1u}, {DK_RIGHT, 42u},
+        {DK_UP, 85u}, {0u, 51u}, {DK_LEFT, 48u}, {DK_UP, 77u}
+    };
+    unsigned board, i, tick;
+    test_first_level();
+    for (board = 0u; board < 2u; ++board) {
+        const uint8_t (*route)[2] = board ? elevators : girders;
+        unsigned runs = board ? sizeof elevators / sizeof elevators[0]
+                              : sizeof girders / sizeof girders[0];
+        unsigned exit_ticks = board ? 513u : 505u;
+        for (i = 0u; i < runs; ++i) {
+            for (tick = 0u; tick < route[i][1]; ++tick) {
+                assert(dk_game.phase == 12u);
+                frame(route[i][0], 0u, 0u);
+                check_display();
+                if (board) check_elevator_actors();
+            }
+        }
+        assert(dk_game.phase == 22u && dk_stage.player.y == 48u);
+        for (tick = 1u; tick <= exit_ticks; ++tick) {
+            frame(0u, 0u, 0u);
+            check_display();
+            check_player(0x6228u, dk_game.active);
+            if (tick == exit_ticks - 224u) {
+                assert(dk_game.phase == 10u && dk_game.wait_high == 160u);
+                assert(dk_game.active.height == 2u + board);
+            }
+            if (!board && tick > exit_ticks - 65u) check_elevator_actors();
+        }
+        assert(dk_game.screen == 3u + board && dk_game.phase == 12u);
+        assert(dk_game.active.level == 2u && dk_game.active.lives == 4u);
+        assert(dk_game.score[0] == (board ? 0x020100u : 0x014900u));
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2207,6 +2436,7 @@ int main(int argc, char **argv)
     }
     assert(fread(cpu.memory, 1u, 0x4000u, stdin) == 0x4000u);
     memset(cpu.executable, 1, 0x4000u);
+    test_lifts();
     test_cells();
     test_cabinet();
     test_board_timer();
@@ -2221,10 +2451,11 @@ int main(int argc, char **argv)
     test_score_labels();
     test_hammer_gap();
     record = trace != NULL;
-    test_first_level();
+    test_second_level();
     record = 0;
     test_rivets();
     test_rivet_pulses();
+    test_springs();
     test_rivet_fireballs();
     test_rivet_clear();
     test_foreground();

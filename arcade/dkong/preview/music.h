@@ -47,7 +47,8 @@ static void music_reset(void)
 
 static int music_busy(void)
 {
-    return music_state.phrase || chime.cursor || chime.frames;
+    /* On the elevators the silent oscillator still clocks rewards. */
+    return music_state.phrase || music_state.command == 10 || chime.cursor || chime.frames;
 }
 
 /* Phrases are numbered by counting zero separators, including empty
@@ -143,7 +144,7 @@ static void music_select(uint8_t id)
         music_phrase(music_data[0x500u + command]);
         if (command & 0x20u) music_state.mode = MUSIC_SUSTAIN;
         break;
-    case 3: case 4: case 8: case 9: case 11:
+    case 3: case 4: case 8: case 9: case 10: case 11:
         /* A hammer or bonus change can retune the backing voice
          * while a prize is still sounding. */
         if (!chime.cursor && !chime.frames && !chime.pending) music_reset();
@@ -173,7 +174,9 @@ static int music_voice(music_voice_t *voice)
  * Even one extra DAC write changes the phase held during a rest. */
 static int music_backing_tick(void)
 {
-    if (!music_state.phrase) return 52; /* silent music latch */
+    /* The elevator song has a zero phrase at $50A. The idle loop's
+     * first poll includes 41 cycles of setup. */
+    if (!music_state.phrase) return music_state.running ? 52 : 93;
     uint16_t position = music_state.cursor;
     int starting = !music_state.duration;
     int hold = 68;  /* command poll and pitch slide, in machine cycles */
@@ -265,6 +268,8 @@ static void music_loop_block(void)
         hold = poll + 29 + (music_state.running ? 0 : 42);
     } else {
         if (chime.paused) {
+            /* Returning to the silent latch bypasses one poll cycle. */
+            if (!music_state.phrase) --poll;
             chime.paused = 0;
             music_state.cursor = music_start(music_state.phrase);
             music_state.age = music_state.duration = 0;
