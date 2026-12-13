@@ -1,6 +1,6 @@
 # Asteroids arcade
 
-[Unfinished](UNFINISHED.md) · [Commander X16](x16/README.md) · [SDL preview and controls](preview/README.md)
+[Unfinished](UNFINISHED.md) · [Wildbits K2](k2/README.md) · [Commander X16](x16/README.md) · [SDL preview and controls](preview/README.md)
 
 The one-player preview runs a C translation of part of the rev 4 board
 program. Turn, thrust, fire and try hyperspace. Large rocks split into
@@ -18,6 +18,7 @@ the lower left at tick 508, about 8½ seconds into play. Large and small
 saucers have different sirens, can collide with objects and award 200
 and 1,000 points respectively. They do not fire back yet.
 
+For a native 65816 PGZ, follow the [Wildbits K2 guide](k2/README.md).
 For a single Commander X16 PRG, follow the [X16 build and controls](x16/README.md).
 For the desktop version, install SDL2, `sdl2-config`, Python 3 and a C99
 compiler and run this from the cc8b checkout.
@@ -54,9 +55,9 @@ audio. The core uses 31 bytes of frequently accessed game state, 18 bytes
 of beam state, 231 bytes of object arrays, 50 bytes of high scores and
 initials, and 8 KiB of display memory.
 Only the desktop adapter allocates a full-resolution intensity buffer.
-The X16 uses `asteroid_reset_state()` and `asteroid_update(buttons)`
-with a precomputed `AST_SINE` lookup. It draws the objects with VERA
-sprites and omits the vector reader and display memory at runtime.
+The X16 and K2 use `asteroid_reset_state()` and `asteroid_update(buttons)`
+with a precomputed `AST_SINE` lookup. They draw objects with VERA or VICKY
+sprites and omit the vector reader and display memory at runtime.
 
 ## Checks
 
@@ -91,9 +92,11 @@ python3 "$game/tests/sound.py"
   Generated data and listings stay outside Git.
 - `run.py` runs both GCC and Clang, then compares the traces against linked
   6502 and Z80 code at `-O1` and `-O0 --debug-contracts`. The 65816 check
-  links only. Host cases cover all 65,536 first words at all 16 global
-  scales with a generated second operand. Native execution checks 196,632
-  beam snapshots, including one scale per first word and boundary cases.
+  here links only. The separate [K2 replay](k2/README.md#checks) executes
+  the native game and compares 11,521 frames. Host cases cover all 65,536
+  first words at all 16 global scales with a generated second operand.
+  Native execution checks 196,632 beam snapshots, including one scale per
+  first word and boundary cases.
   Inactive stack entries are ignored. Separate host checks inject collisions,
   a score rollover, a final fragment and a ship death. Collision checks
   cover every signed coordinate difference and all twelve radii over a 257×257
