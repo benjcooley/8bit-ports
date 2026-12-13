@@ -521,7 +521,9 @@ static void host_title_open(void)
     host_title_active = 1u;
     host_title_tick = 0u;
     host_title_loop = 0u;
-    host_title_generate_scene(0u);
+    /* Boot onto the verbatim 3-box 1984 US Epyx title screen; after ~10s of
+     * idle time, reveal the hidden multi-screen hallway attract demo. */
+    host_title_generate_scene(HOST_ATTRACT_CREDITS_SCENE);
 }
 
 static void host_title_advance_jump(void)
@@ -606,9 +608,9 @@ static void host_title_step(void)
     ++host_title_scene_tick;
 
     if (host_title_scene >= HOST_ATTRACT_CREDITS_SCENE) {
-        /* Long 7-second display of the complete 1984 US Epyx title & credits screen. */
-        if (host_title_scene_tick >= 420u) {
-            ++host_title_loop;
+        /* Long 10-second display of the authentic 3-box 1984 US Epyx title screen
+         * before transitioning into the multi-screen hallway attract demo. */
+        if (host_title_scene_tick >= 600u) {
             host_title_generate_scene(0u);
         }
         return;
@@ -777,6 +779,7 @@ static void host_title_step(void)
             if (host_title_wait > 0u) {
                 --host_title_wait;
             } else {
+                ++host_title_loop;
                 host_title_generate_scene(HOST_ATTRACT_CREDITS_SCENE);
                 return;
             }
