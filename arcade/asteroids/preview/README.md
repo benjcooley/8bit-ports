@@ -16,6 +16,8 @@ stay under `build/asteroids-vector/`.
 
 The [unfinished preview](../UNFINISHED.md) starts directly in one-player play.
 Use `--paused` to wait on the first frame until you press **P**.
+After **GAME OVER**, the final score stays on screen. **5** changes
+**INSERT COIN** to **PUSH START**. Press **1** or **Return** for a new game.
 The window title shows points, ships and credits. Sound effects are synthesized
 approximations. Gameplay continues if the audio device cannot open.
 

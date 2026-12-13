@@ -76,9 +76,10 @@ class Machine:
         return int.from_bytes(self.read(symbol, 2, offset), "little")
 
     def state(self):
-        # Packed asteroid state exported by cc8b, from credits to wave_size.
+        # Packed asteroid state exported by cc8b, from credits to status.
         fields = ("credits", "lives", "tick", "previous", "angle", "vx_fraction",
-                  "vy_fraction", "respawn", "warp", "rocks", "wave_size")
+                  "vy_fraction", "respawn", "warp", "rocks", "wave_size",
+                  "intermission", "beat_period", "beat_timer", "beat_pitch", "status")
         return dict(zip(fields, self.read("asteroid", len(fields), 6)))
 
     def coordinates(self):
@@ -102,7 +103,7 @@ class Machine:
 
 
 @contextmanager
-def boot(out, executable, rom, prg, labels):
+def boot(out, executable, rom, prg, labels, *, warp=False):
     # SDL_GetBasePath determines where the emulator writes logs and captures.
     # HostFS should see only the release file, never any build inputs.
     runtime = out / "runtime"
@@ -118,7 +119,8 @@ def boot(out, executable, rom, prg, labels):
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                SDL_RENDER_DRIVER="software")
     command = [binary, "-rom", rom, "-fsroot", disk, "-startin", disk, "-prg", program,
-               "-run", "-joy1", "-mcp", str(port), "-wav", out / "raw.wav"]
+               "-run", "-joy1", "-mcp", str(port)]
+    command += ["-warp", "-sound", "none"] if warp else ["-wav", out / "raw.wav"]
     with (out / "emulator.log").open("wb") as log:
         child = subprocess.Popen(command, cwd=runtime, env=env, stdout=log, stderr=log)
 
@@ -261,6 +263,56 @@ def cadence(machine):
             "frame_delta_bounds": [last[0] - first[1], last[1] - first[0]]}
 
 
+def game_over(machine):
+    """Let three ships collide naturally. No shortcuts or writes to game RAM."""
+    for lives in (3, 2, 1, 0):
+        wait_for(f"{lives} ships", machine.state, lambda s: s["lives"] == lives, 90)
+    wait_for("final explosion", machine.state, lambda s: s["status"] == 1)
+    machine.snapshot("explosion")
+    final = wait_for("game over", machine.state, lambda s: s["status"] == 2, 10)
+    assert final["respawn"] == 0x10 and final["credits"] == final["lives"] == 0
+    assert machine.read("kind", 5, SHIP) == [0]*5
+    score = machine.word("asteroid", 2)
+    # Collision times and rock sizes can vary. Each hit scores at least
+    # twenty points, with the result stored as packed BCD in tens.
+    assert f"{score:04X}".isdecimal() and score >= 6, score
+
+    def letters(image, region):
+        # Count bright glyphs separated by dark columns, ignoring the halo.
+        bright = image.crop(region).getchannel("R").point(lambda value: int(value >= 180))
+        columns, _ = bright.getprojection()
+        return sum(on and not prev for on, prev in zip(columns, [0] + columns))
+
+    heading = (200, 55, 440, 110)
+    prompt = (200, 224, 440, 270)
+    time.sleep(.1)  # Allow the sprite buffer to be published and scanned out.
+    ended, _ = machine.snapshot("insert-coin")
+    assert letters(ended, heading) == 8 and letters(ended, prompt) == 10
+    # The video loop stays responsive, while the simulation and score stop.
+    actors = machine.read("position_x", 64), machine.read("position_y", 64)
+    before = machine.word("ast_frames")
+    machine.keys("1")
+    time.sleep(.25)
+    assert machine.word("ast_frames") > before and machine.state() == final
+    assert actors == (machine.read("position_x", 64), machine.read("position_y", 64))
+    assert machine.snapshot("no-credit")[0] == ended
+
+    machine.keys("5")
+    wait_for("credit", machine.state, lambda s: s["credits"] == 1 and s["status"] == 2)
+    time.sleep(.1)
+    credited, _ = machine.snapshot("push-start")
+    assert credited.crop(heading) == ended.crop(heading) and letters(credited, prompt) == 9
+    assert machine.word("asteroid", 2) == score
+    machine.keys("1")
+    wait_for("next game", machine.state, lambda s: s["lives"] == 3 and
+             s["credits"] == s["status"] == 0 and s["rocks"] == s["wave_size"] == 4)
+    time.sleep(.1)
+    assert machine.word("asteroid", 2) == 0 and machine.read("kind", 1, SHIP) == [1]
+    check_picture(machine.snapshot("next-game")[0])
+    assert machine.word("ast_overruns") == 0
+    return {"final_score": f"{score:04X}0", "waiting": final, "frames": machine.word("ast_frames")}
+
+
 def audio(out, start, end):
     # /shutdown may leave RIFF size fields unpatched. Save only the emulator's
     # gameplay interval as a valid WAV, excluding the BASIC startup chime.
@@ -291,9 +343,11 @@ def main():
                         help="Legacy MCP, check motion and sound without RAM or keyboard checks")
     parser.add_argument("--compare-pixels", action="store_true",
                         help="check the paused picture against the py65 replay")
+    parser.add_argument("--game-over", action="store_true",
+                        help="run a second boot at warp speed through three deaths, coin and start")
     args = parser.parse_args()
-    if args.compare_pixels and args.display_only:
-        parser.error("pixel comparisons need the paused game tick from full MCP")
+    if args.display_only and (args.compare_pixels or args.game_over):
+        parser.error("pixel comparisons and game-over checks need full MCP")
     prg = args.build / "ASTEROIDS.PRG"
     labels = None if args.display_only else args.build / "game.lbl"
     report = {"sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -326,6 +380,10 @@ def main():
     if args.compare_pixels:
         report["pixels_checked"] = check_pixels(args.build, out / "paused.png",
                                                  report["paused"]["tick"])
+    if args.game_over:
+        # Keep keyboard timing, cadence and WAV capture at normal speed.
+        with boot(out / "ending", args.emulator, args.rom.resolve(), prg, labels, warp=True) as machine:
+            report["game_over"] = game_over(machine)
     summary = json.dumps(report, indent=2)
     (out / "report.json").write_text(summary + "\n")
     print(summary)

@@ -203,12 +203,12 @@ def check_sprites(machine, shapes):
         return rows[::-1] if flip & 2 else rows
 
     def check():
-        state = machine.read("asteroid", 21)
+        state = machine.read("asteroid", 22)
         xs, ys = (machine.read("position_" + axis, 64) for axis in "xy")
         records = machine.read("sprite_list", 384)
         expected = {}
         for slot, kind in enumerate(machine.read("kind", 32)):
-            if not kind:
+            if state[21] == 2 or not kind:
                 continue
             x = word(xs, 2*slot)*5//64
             y = 479 - word(ys, 2*slot)*5//64
@@ -225,6 +225,12 @@ def check_sprites(machine, shapes):
             expected[32+i] = (62+15*i, 27, "digit", int(digit))
         for i in range(min(11, state[7])):
             expected[37+i] = (100+11*i, 52, "life", 0)
+        if state[21]:
+            for i in range(3):
+                expected[37+i] = (277+60*i, 79, "notice", i)
+                if state[21] == 2:
+                    x, base = (275, 6) if state[6] else (267, 3)
+                    expected[40+i] = (x+60*i, 249, "notice", base+i)
         for i in range(48):
             attr = records[8*i:8*i+8]
             if i not in expected:
@@ -242,7 +248,7 @@ def check_sprites(machine, shapes):
 
 
 def crowded_frame(machine, check):
-    """Synthetic load, separate from both unmodified input replays.
+    """Synthetic load, separate from the unmodified input replays.
 
     Force all 135 candidate pairs through both axis checks. At dx = dy =
     124, even the ship's radius of 160 misses on the diagonal (248 >= 240).
@@ -288,16 +294,25 @@ def verify(out, archive, cc, video):
     check = check_sprites(machine, shapes)
     times, count, audible = [], 0, set()
     offset = 0
-    for frame in range(1881):
+    release = 0
+    for frame in range(3082):
         buttons = trace[offset]
         offset += 1
-        if frame == 1025:
+        if frame in (1025, 1881):
             assert buttons == 255
             machine.frame(key=20)  # R restarts the game without resetting RAM.
+            release = 148
         elif frame:
-            times.append(machine.frame(buttons))
+            key, release = release, 0
+            # Select + Start on one pad is the exit chord. Use keyboard
+            # 5 for a coin inserted while the pad's Start is held.
+            if buttons & 32:
+                assert not key
+                key, release = 6, 134
+                buttons &= ~32
+            times.append(machine.frame(buttons, key=key))
         length = word(trace, offset + 4)
-        for name, size in (("asteroid", 21), ("position_x", 64), ("position_y", 64),
+        for name, size in (("asteroid", 22), ("position_x", 64), ("position_y", 64),
                            ("speed_x", 32), ("speed_y", 32), ("kind", 32)):
             actual = machine.read(name, size)
             wanted = trace[offset:offset+size]
@@ -308,24 +323,26 @@ def verify(out, archive, cc, video):
             offset += size
         offset += length * 2  # Validate the sprite output instead of desktop beam words.
         count += check()
+        if 1881 + 1100 <= frame < 1881 + 1200:
+            assert not any(machine.vram[PSG+2:PSG+24:4]), "Sound remained active after GAME OVER"
         for i in range(6):
             if machine.vram[PSG+4*i+2] & 63:
                 audible.add(i)
         if frame % 500 == 0:
             print(f"Snapshot {frame} verified", flush=True)
     assert offset == len(trace) and set((0, 1, 2, 3, 5)) <= audible
-    assert word(machine.read("ast_frames", 2), 0) == 1880
+    assert word(machine.read("ast_frames", 2), 0) == 3081
     assert not any(machine.read("ast_overruns", 2))
-    state = machine.read("asteroid", 21)
+    state = machine.read("asteroid", 22)
     machine.frame(key=26)
     machine.frame(key=154)
-    assert machine.read("asteroid", 21) == state and not any(machine.vram[PSG+2:PSG+24:4])
+    assert machine.read("asteroid", 22) == state and not any(machine.vram[PSG+2:PSG+24:4])
     machine.frame(key=26)
-    assert machine.read("asteroid", 21) != state
+    assert machine.read("asteroid", 22) != state
     crowded_frame(machine, check)
     machine.frame(key=110)
     assert machine.cpu.pc == 0xffff and not any(machine.vram[PSG+2:PSG+64:4])
-    print(f"1,881 matching snapshots, {count:,} visible sprites. Pause, resume, exit passed.")
+    print(f"3,082 matching snapshots, {count:,} visible sprites. Pause, resume, exit passed.")
     print(f"Mean {sum(times)/len(times):,.0f}, peak {max(times):,} clocks, excluding firmware. "
           f"With poll allowance {max(times)+POLL_ALLOWANCE:,}/{FRAME:,}")
     assert max(times) + POLL_ALLOWANCE < FRAME

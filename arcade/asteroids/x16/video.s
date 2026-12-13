@@ -373,18 +373,78 @@ explosion:
     rts
 .endproc
 
+; The last ship frees all eleven life slots. Use three for GAME OVER,
+; then three more for INSERT COIN or PUSH START after the explosion.
+; X selects the first four-letter piece. All text lies in columns 256..511.
+.proc message
+    sta pos_x
+    stx slot
+    lda #3
+    sta temp
+:   ldy slot
+    ldx notice_id,y
+    jsr place
+    inc slot
+    clc
+    lda pos_x
+    adc #60
+    sta pos_x
+    dec temp
+    bne :-
+    rts
+.endproc
+
+.proc end_notice
+    lda #<(sprite_list+37*8)
+    sta dest
+    lda #>(sprite_list+37*8)
+    sta dest+1
+    inc pos_x+1
+    lda #79
+    sta pos_y
+    ldx #0
+    lda #<277
+    jsr message
+    lda AST_STATUS
+    cmp #2
+    bne done
+    lda #249
+    sta pos_y
+    lda AST_CREDITS
+    bne credited
+    ldx #3
+    lda #<267
+    jmp message
+credited:
+    ldx #6
+    lda #<275
+    jmp message
+done:
+    rts
+.endproc
+
 .proc prepare_sprites
     lda #<sprite_list
     sta dest
     lda #>sprite_list
     sta dest+1
     stz slot
-:   jsr object
+    lda AST_STATUS
+    cmp #2
+    bne actors
+    ; The final score stays visible while the cabinet waits for start.
+    ldx #32
+:   jsr hide
+    dex
+    bne :-
+    bra score
+actors:
+    jsr object
     inc slot
     lda slot
     cmp #32
-    bne :-
-
+    bne actors
+score:
     ; The score holds four packed decimal digits in tens of points.
     stz pos_x+1
     stz pos_y+1
@@ -427,7 +487,10 @@ more:
     lda slot
     cmp #11
     bcc next_life
-    rts
+    lda AST_STATUS
+    beq :+
+    jmp end_notice
+:   rts
 .endproc
 
 .proc publish_sprites

@@ -172,6 +172,11 @@ uint8_t dvg_step(void)
 #define FIRST_SHOT 28u
 #define SLOT_COUNT 32u
 
+/* A final shot can still win an extra ship while the player explodes. */
+#define AST_PLAYING   0u
+#define AST_GAME_OVER 1u
+#define AST_WAITING   2u
+
 typedef struct {
     uint16_t seed;
     uint16_t score;             /* Four packed decimal digits, in tens. */
@@ -191,6 +196,7 @@ typedef struct {
     uint8_t beat_period;
     uint8_t beat_timer;
     uint8_t beat_pitch;
+    uint8_t status;
 } asteroid_t;
 CC8B_HOT asteroid_t asteroid;
 
@@ -436,7 +442,7 @@ static uint8_t safe_to_spawn(void)
 
 static void update_ship(uint8_t buttons, uint8_t pressed)
 {
-    if (kind[SHIP] >= 128u || asteroid.lives == 0u) return;
+    if (kind[SHIP] >= 128u) return;
     if (kind[SHIP] != 0u) {
         if ((pressed & AST_FIRE) != 0u) fire_shot();
         if ((buttons & AST_HYPERSPACE) != 0u) hyperspace();
@@ -686,6 +692,40 @@ static void display_score(void)
     }
 }
 
+/* The vector font has a blank, ten digits, then A through Z. Each
+ * character advances 24 beam units at scale one. Pad rows to 12 so a
+ * sprite renderer can also take four letters at a time. */
+static const uint8_t notice_letters[] = "GAME OVER   INSERT COIN PUSH START  ";
+
+static void letters(uint8_t first, uint8_t count)
+{
+    while (count != 0u) {
+        uint8_t letter = notice_letters[first];
+        uint8_t glyph = 0u;
+        if (letter != ' ') glyph = (uint8_t)(letter - 'A' + 11u);
+        emit(dvg_words[FONT_CALLS + glyph]);
+        ++first;
+        --count;
+    }
+}
+
+static void display_end_of_game(void)
+{
+    /* $6970. Keep the final score on screen. The start prompt moves
+     * into the visible 768-line field until attract mode is available. */
+    beam_position(400u, 628u, 1u);
+    letters(0u, 9u);
+    if (asteroid.status == AST_WAITING) {
+        if (asteroid.credits == 0u) {
+            beam_position(384u, 356u, 1u);
+            letters(12u, 11u);
+        } else {
+            beam_position(396u, 356u, 1u);
+            letters(24u, 10u);
+        }
+    }
+}
+
 static void new_game(void)
 {
     uint8_t object;
@@ -703,6 +743,7 @@ static void new_game(void)
     asteroid.respawn = 0u;
     asteroid.warp = 0u;
     asteroid.lives = 3u;
+    asteroid.status = AST_PLAYING;
     asteroid.score = 0u;
     asteroid.wave_size = 2u;
     asteroid.intermission = 0u;
@@ -751,9 +792,28 @@ void asteroid_update(uint8_t buttons)
     uint8_t pressed = (uint8_t)(buttons & (uint8_t)~asteroid.previous);
     asteroid.previous = buttons;
     if ((pressed & AST_COIN) != 0u && asteroid.credits < 99u) ++asteroid.credits;
-    if (asteroid.lives == 0u && asteroid.credits != 0u && (pressed & AST_START) != 0u) {
+    if (asteroid.status == AST_WAITING) {
+        /* A held start cannot spend a newly inserted credit. */
+        if (asteroid.credits == 0u || (pressed & AST_START) == 0u) return;
         --asteroid.credits;
         new_game();
+    }
+
+    /* $6970. Cabinet decisions precede motion and hits. Wait for the
+     * final shot, which could still earn a replacement ship. */
+    if (asteroid.lives == 0u &&
+        (kind[FIRST_SHOT] | kind[FIRST_SHOT+1] | kind[FIRST_SHOT+2] | kind[FIRST_SHOT+3]) == 0u)
+        asteroid.status = AST_GAME_OVER;
+
+    /* $6992. Death sets $81. The first update after the explosion
+     * decrements it to $80. On the following cabinet pass the board
+     * loads $10 for a replacement or leaves play if no ships remain. */
+    if (kind[SHIP] == 0u && asteroid.respawn == 128u) {
+        asteroid.respawn = 16u;
+        if (asteroid.lives == 0u) {
+            asteroid.status = AST_WAITING;
+            return;
+        }
     }
     ++asteroid.tick;
     if (asteroid.rocks == 0u && asteroid.lives != 0u) {
@@ -772,7 +832,8 @@ void asteroid_frame(uint8_t buttons)
 {
     asteroid_update(buttons);
     asteroid.display_end = 0u;
-    display_objects((uint8_t)(buttons & AST_THRUST));
+    if (asteroid.status != AST_WAITING) display_objects((uint8_t)(buttons & AST_THRUST));
     display_score();
+    if (asteroid.status != AST_PLAYING) display_end_of_game();
     emit(0xb000u);
 }

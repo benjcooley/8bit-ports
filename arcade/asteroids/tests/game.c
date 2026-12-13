@@ -19,7 +19,7 @@ static void snapshot(uint8_t buttons)
     word(asteroid.score);
     word(asteroid.display_end);
     /* The remaining state and the velocities are byte fields. */
-    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, beat_pitch) + 1u
+    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, status) + 1u
            - offsetof(asteroid_t, credits), stdout);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_x[i]);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_y[i]);
@@ -65,9 +65,8 @@ static void input_and_timer_checks(void)
     asteroid_frame(AST_COIN);
     asteroid_frame(AST_COIN);
     assert(asteroid.credits == 1);
-    asteroid.lives = 0;
     asteroid_frame(AST_START);
-    assert(asteroid.lives == 3 && !asteroid.credits && !asteroid.score);
+    assert(asteroid.credits == 1 && asteroid.status == AST_PLAYING);
 }
 
 /* Check the byte-sized collision test against the previous full-width
@@ -169,6 +168,70 @@ static void clear_wave(void)
     assert(asteroid.wave_size == 6 && asteroid.rocks == 6);
 }
 
+/* A shot in flight can rescue a player who has just lost the last
+ * ship. Exercise the wait, a miss and a 10,000-point hit separately. */
+static void last_shot_checks(void)
+{
+    for (int hit = 0; hit <= 1; ++hit) {
+        asteroid_reset();
+        asteroid.score = 0x0998;
+        asteroid.lives = 1;
+        lose_ship();
+        kind[FIRST_SHOT] = 2;
+        position_x[FIRST_SHOT] = 2000;
+        position_y[FIRST_SHOT] = 2000;
+        asteroid_frame(0);
+        assert(asteroid.status == AST_PLAYING && !asteroid.lives);
+        if (hit) {
+            position_x[26] = 2000;
+            position_y[26] = 2000;
+        }
+        for (int tick = 0; tick < 8; ++tick) asteroid_frame(0);
+        assert(!kind[FIRST_SHOT]);
+        assert(asteroid.status == (hit ? AST_PLAYING : AST_GAME_OVER));
+        assert(asteroid.lives == hit);
+        if (hit) assert(asteroid.score == 0x1000);
+    }
+}
+
+/* Inputs only. Fail two hyperspace jumps, then fly straight into a rock.
+ * Wait beyond the explosion, add a credit with Start held, then press
+ * Start again. No injected state or shortcut through the reset command. */
+static void play_to_end(void)
+{
+    asteroid_reset();
+    snapshot(255);
+    uint8_t stopped_at = 0;
+    for (uint16_t frame = 1; frame <= 1200; ++frame) {
+        uint8_t buttons = 0;
+        if (frame == 3 || frame == 373) buttons = AST_HYPERSPACE;
+        if (frame >= 741 && frame <= 908) buttons = AST_THRUST;
+        if (frame == 920) buttons = AST_START;
+        if (frame >= 1101 && frame < 1197) buttons = AST_FIRE | AST_THRUST | AST_HYPERSPACE;
+        if (frame == 1197 || frame == 1200) buttons = AST_START;
+        if (frame == 1198) buttons = AST_COIN | AST_START;
+        asteroid_frame(buttons);
+        snapshot(buttons);
+        check_board();
+        if (frame == 1200) {
+            assert(asteroid.lives == 3 && !asteroid.score && !asteroid.credits);
+            assert(asteroid.status == AST_PLAYING && kind[SHIP] == 1 && asteroid.rocks == 4);
+            continue;
+        }
+        assert(asteroid.lives == (frame < 50 ? 3 : frame < 420 ? 2 : frame < 908 ? 1 : 0));
+        assert(asteroid.status == (frame < 909 ? AST_PLAYING :
+                                   frame < 1101 ? AST_GAME_OVER : AST_WAITING));
+        if (frame >= 908) assert(asteroid.score == 2);
+        if (frame == 1100) assert(asteroid.respawn == 128 && !kind[SHIP]);
+        if (frame == 1101) stopped_at = asteroid.tick;
+        if (frame >= 1101) {
+            assert(asteroid.tick == stopped_at && asteroid.respawn == 16 && !kind[SHIP]);
+            assert(asteroid.credits == (frame >= 1198));
+        }
+    }
+    fprintf(stderr, "Three deaths, final score 00020, GAME OVER, credit and restart passed\n");
+}
+
 int main(void)
 {
     for (uint16_t i = 0; i < 1024; ++i) {
@@ -179,6 +242,7 @@ int main(void)
     input_and_timer_checks();
     distance_checks();
     collision_checks();
+    last_shot_checks();
     /* Start from a warm reset. No state injection during replay. */
     asteroid_reset();
     snapshot(0);
@@ -196,5 +260,6 @@ int main(void)
     fprintf(stderr, "1,024 frames passed, final score %04X0 with %u lives\n",
             (unsigned)asteroid.score, (unsigned)asteroid.lives);
     clear_wave();
+    play_to_end();
     return ferror(stdout);
 }

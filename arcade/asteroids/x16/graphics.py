@@ -24,7 +24,11 @@ def extract(chip, out, cc):
             _, name, index = line.split()
             strokes = shapes[name, int(index)] = []
         else:
-            strokes.append(tuple(map(int, line.split())))
+            x, y, u, v, intensity = map(int, line.split())
+            if name == "notice":
+                # Shift the baseline to the center of four vector glyphs.
+                x, u, y, v = x - 44, u - 44, y + 12, v + 12
+            strokes.append((x, y, u, v, intensity))
     return shapes, sine
 
 
@@ -131,7 +135,7 @@ def generate(chip, out, cc, video):
         for i in range(0, len(values), 16):
             tables.append("    .byte " + ",".join(str(v) for v in values[i:i+16]))
     for name, count in (("ship", 256), ("thrust", 256), ("blast", 24),
-                        ("rock", 32), ("digit", 10), ("life", 1), ("shot", 1)):
+                        ("rock", 32), ("digit", 10), ("life", 1), ("shot", 1), ("notice", 9)):
         table(name + "_id", [frames.get((name, i), 0) for i in range(count)])
     for label, values in zip(("image_lo", "image_hi", "flip_depth", "size_bits",
                               "half_width", "half_height"), zip(*attributes)):

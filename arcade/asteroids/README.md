@@ -5,7 +5,10 @@
 The one-player preview runs a C translation of part of the rev 4 board
 program. Turn, thrust, fire and try hyperspace. Large rocks split into
 smaller ones. Clearing a field starts a larger wave. The preview starts
-directly in play with three ships.
+directly in play with three ships. After the last ship, any remaining
+shot can still earn an extra ship. Otherwise **GAME OVER** appears,
+the explosion finishes and the final score stays on screen. Press **5**
+to add a credit and **1** or **Return** to start again.
 
 For a single Commander X16 PRG, follow the [X16 build and controls](x16/README.md).
 For the desktop version, install SDL2, `sdl2-config`, Python 3 and a C99
@@ -21,8 +24,7 @@ path as its first argument. It loads only the 2,048-byte vector chip
 CPU program is used for comparison tests. Supply your own local archive.
 
 Use **Left** and **Right** to turn, **Up** to thrust, **Space** to fire
-and **H** to enter hyperspace. After losing the last ship, press **5** then
-**1** for another game. **P** pauses, **R** resets and **Esc** closes.
+and **H** to enter hyperspace. **P** pauses, **R** resets and **Esc** closes.
 
 ## Source and data
 
@@ -40,7 +42,7 @@ This reader computes integer endpoints. Twelve-bit signed positions,
 truncating displacements, out-of-range scale handling and checked return
 stack errors are implementation conventions awaiting hardware validation.
 The SDL adapter owns rendering, keys, the preview clock and synthesized
-audio. The core uses 21 bytes of frequently accessed game state, 18 bytes
+audio. The core uses 22 bytes of frequently accessed game state, 18 bytes
 of beam state, 224 bytes of object arrays and 8 KiB of display memory.
 Only the desktop adapter allocates a full-resolution intensity buffer.
 The X16 uses `asteroid_reset_state()` and `asteroid_update(buttons)`
@@ -51,7 +53,7 @@ sprites and omits the vector reader and display memory at runtime.
 
 Run from a cc8b checkout containing this repository under `ports/`. Build
 the release tools and ensure GNU GCC, Clang, Rust, ca65 and ld65 are on
-the path. Only the original-instruction comparison requires py65.
+the path. Both original-instruction comparisons use py65.
 
 ```sh
 cargo build --release --manifest-path compiler/Cargo.toml --bins
@@ -61,6 +63,7 @@ python3 "$game/tests/run.py"
 python3 -m venv build/asteroids/env
 build/asteroids/env/bin/python -m pip install py65
 build/asteroids/env/bin/python "$game/tests/original.py" --cc clang
+build/asteroids/env/bin/python "$game/tests/ending.py" --cc clang
 python3 "$game/tests/vector.py" --archive ~/Downloads/asteroid.zip
 python3 "$game/tests/sound.py"
 ```
@@ -82,18 +85,30 @@ python3 "$game/tests/sound.py"
   Inactive stack entries are ignored. Separate host checks inject collisions,
   a score rollover, a final fragment and a ship death. Collision checks
   cover every signed coordinate difference and all six radii over a 257×257
-  grid against the full-width distance formula. Two input replays
+  grid against the full-width distance formula. Three input replays
   compare live game state, every object slot and every emitted display
-  word across 1,881 snapshots. The first uses steering, firing, thrust
+  word across 3,082 snapshots. The first uses steering, firing, thrust
   and hyperspace for 1,024 ticks. After a warm reset, a second replay
   steers and fires for 855 ticks. It clears the first field with three
   ships and 2,080 points and verifies that six rocks start the next wave.
+  The third replay takes 1,200 ticks. Two hyperspace failures and a rock
+  collision end the game with 20 points. A held start cannot spend a new
+  credit. A fresh press starts again with three ships and zero points.
 - `vector.py` checks geometry, fault handling, SDL event handling and a
   separate 300-frame display replay. `sound.py` exercises the synthesizer
   and dummy audio device. [Preview checks](preview/README.md#checks)
   describe the adapter tests.
 
 ### Board comparison
+
+[ending.py](tests/ending.py) compares the original cabinet, ship and
+motion routines with host C over 3,664 ticks. It injects post-collision
+states with one or zero surviving ships. The 128 short cases cover all
+shot masks and four tick phases. The 16 full traces check the timing and
+visible words of **GAME OVER**, shot expiry, the explosion, the timer
+transition from `$81` to `$80` to `$10`, and the choice to respawn or
+end play. These comparisons stop at the handoff to high-score handling.
+The preview substitutes a static score and coin/start prompts there.
 
 `original.py` runs the supplied instructions on a test CPU and compares
 selected effects with both host C and linked cc8b 6502. Inputs cover every
@@ -124,15 +139,14 @@ repeated random draws during wave launch.
 ### Linked core cost
 
 `-O1` code sizes include the list reader. The run totals cover only
-`asteroid_frame` over the two replays (1,879 ticks). They exclude display-list
+`asteroid_frame` over the three replays (3,079 ticks). They exclude display-list
 execution, rasterization, audio, reset and caller setup.
 
 | Target | Code bytes | Instructions | Total clocks | Peak clocks per tick |
 | --- | ---: | ---: | ---: | ---: |
-| NMOS 6502 | 5,098 | 16,513,975 | 48,113,851 | 51,800 |
-| Z80 | 3,753 | 12,223,713 | 103,836,006 | 114,168 |
-| 65816 | 5,175 | Link only | — | — |
+| NMOS 6502 | 5,349 | 21,690,067 | 63,202,023 | 51,820 |
+| Z80 | 3,955 | 15,987,993 | 135,417,595 | 114,238 |
+| 65816 | 5,423 | Link only | — | — |
 
-The four-byte radius table is counted as read-only data separately from
-code. [X16 measurements](x16/README.md#how-it-fits) cover the sprite-based
+The radius table and message text occupy 41 additional read-only bytes. [X16 measurements](x16/README.md#how-it-fits) cover the sprite-based
 build, including the cost of display, input and audio.

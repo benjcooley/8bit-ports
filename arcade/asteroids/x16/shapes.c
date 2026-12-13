@@ -75,6 +75,14 @@ int main(void)
         digit((uint8_t)i);
         finish();
     }
+    /* Four glyphs occupy 88 by 24 vector units. Split each notice
+     * into three pieces so it fits in the unused ship icon slots. */
+    for (unsigned i = 0; i < 9; ++i) {
+        printf("@ notice %u\n", i);
+        beam_position(0u, 0u, 1u);
+        letters((uint8_t)(4*i), 4u);
+        finish();
+    }
     puts("@ life 0");
     beam_position(0u, 0u, 14u);
     emit((uint16_t)(0xc000u | LIFE_ICON));
