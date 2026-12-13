@@ -4,7 +4,11 @@
 ; voices 0..2 ($1F9C0..$1F9CB) at 60 Hz with software ADSR envelopes.
 ;
 ; Interface:
-;   Caller defines symbol C64_SID_REGS (address of 25-byte SID register array).
+;   Define C64_SID_REGS for a register image, or C64_VOICE_BANK for three
+;   8-byte voices (pitch, pulse, wave, flags, AD, SR) followed by volume.
+;   Optionally define C64_GATE_RELEASED for three writable, initially zero
+;   bytes. Set a voice's byte on gate-off, even if it gates back on before
+;   the next update. The update consumes these flags once per frame.
 ;   Uses work RAM $0600..$061F and ZP $70..$75.
 ;   c64_sid_x16_init   : silences PSG voices 0..2 and clears ADSR state.
 ;   c64_sid_x16_update : steps 3 ADSR envelopes and writes 12 bytes to VERA PSG.
@@ -18,6 +22,24 @@ VERA_ADDR_M = $9F21
 VERA_ADDR_H = $9F22
 VERA_DATA0  = $9F23
 VERA_CTRL   = $9F25
+
+; Select the source layout at assembly time. Both feed the same envelope
+; and frequency converters without a per-frame copy.
+.ifdef C64_VOICE_BANK
+voice_base = C64_VOICE_BANK
+voice_stride = 8
+voice_gate = voice_base+5
+voice_ad = voice_base+6
+voice_sr = voice_base+7
+wave_mask = $0F
+.else
+voice_base = C64_SID_REGS
+voice_stride = 7
+voice_gate = voice_base+4
+voice_ad = voice_base+5
+voice_sr = voice_base+6
+wave_mask = $F0
+.endif
 
 ; ZP scratch ($70..$75)
 sid_tmp0    = $70
@@ -57,9 +79,9 @@ c64_sid_x16_silence:
     rts
 
 ; Update all 3 SID voices -> VERA PSG voices 0..2 ($1F9C0..$1F9CB)
-; Expects caller to have selected the RAM bank containing C64_SID_REGS.
+; Expects caller to have selected the RAM bank containing the voice data.
 c64_sid_x16_update:
-    lda C64_SID_REGS + $18
+    lda voice_base + $18
     and #$0F
     sta sid_master
 
@@ -80,9 +102,9 @@ c64_sid_x16_update:
 
     ; 1. Convert 16-bit SID freq -> 16-bit VERA PSG freq:
     ;    PSG = SID * 42 / 256 = (SID>>3) + (SID>>5) + (SID>>7)
-    lda C64_SID_REGS,y      ; freq lo
+    lda voice_base,y      ; freq lo
     sta sid_tmp0
-    lda C64_SID_REGS+1,y    ; freq hi
+    lda voice_base+1,y    ; freq hi
     sta sid_tmp1
     ; Shift right 3 -> sid_tmp2/3 (accumulator)
     lsr sid_tmp1
@@ -121,8 +143,18 @@ c64_sid_x16_update:
     sta VERA_DATA0          ; PSG freq hi
 
     ; 2. Gate edge detection & 60 Hz ADSR envelope step
-    lda C64_SID_REGS+4,y    ; control reg
+    lda voice_gate,y
     and #$01
+.ifdef C64_GATE_RELEASED
+    ; A final high gate AND a pending release imply a rising edge.
+    ; STZ preserves BIT's zero flag. A final low gate keeps the real old
+    ; level, so a repeated gate-off cannot restart an ongoing release.
+    bit C64_GATE_RELEASED,x
+    stz C64_GATE_RELEASED,x
+    beq @compare_gate
+    stz sid_prev_gate,x
+@compare_gate:
+.endif
     cmp sid_prev_gate,x
     beq @step_env
     sta sid_prev_gate,x
@@ -147,7 +179,7 @@ c64_sid_x16_update:
     jmp @env_done           ; stage 3 = sustain
 
 @do_attack:
-    lda C64_SID_REGS+5,y    ; AD
+    lda voice_ad,y    ; AD
     lsr a
     lsr a
     lsr a
@@ -169,12 +201,12 @@ c64_sid_x16_update:
     bra @env_done
 
 @do_decay:
-    lda C64_SID_REGS+6,y    ; SR: high nibble = sustain (0..15 -> *4 = 0..60)
+    lda voice_sr,y    ; SR: high nibble = sustain (0..15 -> *4 = 0..60)
     lsr a
     lsr a
     and #$3C
     sta sid_tmp0            ; sustain target (0..60)
-    lda C64_SID_REGS+5,y
+    lda voice_ad,y
     and #$0F
     tax
     lda sid_decay_step,x
@@ -198,7 +230,7 @@ c64_sid_x16_update:
     bra @env_done
 
 @do_release:
-    lda C64_SID_REGS+6,y
+    lda voice_sr,y
     and #$0F
     tax
     lda sid_decay_step,x
@@ -217,8 +249,8 @@ c64_sid_x16_update:
     ; 3. Output Volume byte (L+R = $C0 | vol, or 0 if master==0 or waveform==0)
     lda sid_master
     beq @vol_zero
-    lda C64_SID_REGS+4,y
-    and #$F0
+    lda voice_base+4,y
+    and #wave_mask
     beq @vol_zero
     lda sid_env_val,x
     beq @vol_zero
@@ -236,7 +268,13 @@ c64_sid_x16_update:
     sta VERA_DATA0          ; PSG volume
 
     ; 4. Waveform + 6-bit Pulse Width byte
-    lda C64_SID_REGS+4,y
+    lda voice_base+4,y
+.ifdef C64_VOICE_BANK
+    asl a
+    asl a
+    asl a
+    asl a
+.endif
     bmi @wf_noise           ; bit 7 = noise
     bit #$40
     bne @wf_pulse           ; bit 6 = pulse
@@ -257,13 +295,13 @@ c64_sid_x16_update:
     bra @write_wf
 @wf_pulse:
     ; 12-bit PW (reg2 lo, reg3 lo-nibble hi) >> 6 -> 6-bit VERA duty (0..63)
-    lda C64_SID_REGS+2,y
+    lda voice_base+2,y
     rol a
     rol a
     rol a
     and #$03
     sta sid_tmp0
-    lda C64_SID_REGS+3,y
+    lda voice_base+3,y
     asl a
     asl a
     and #$3C
@@ -272,10 +310,10 @@ c64_sid_x16_update:
 @write_wf:
     sta VERA_DATA0          ; PSG waveform/duty
 
-    ; Next voice (reg_off += 7, vidx += 1)
+    ; Next voice
     lda sid_reg_off
     clc
-    adc #7
+    adc #voice_stride
     sta sid_reg_off
     inc sid_vidx
     lda sid_vidx

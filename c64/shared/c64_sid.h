@@ -30,6 +30,14 @@ static void c64_sid_init(c64_sid_t *s, uint32_t sample_rate) {
     for (int v = 0; v < 3; v++) s->voice[v].lfsr = 0x7FFFF8u;
 }
 
+/* Apply ordered gate edges even when several fall between audio blocks. */
+static inline void c64_sid_gate(c64_sid_t *s, uint8_t v, uint8_t gate) {
+    if (gate != s->voice[v].prev_gate) {
+        s->voice[v].env_stage = gate ? 1u : 4u;
+        s->voice[v].prev_gate = gate;
+    }
+}
+
 static void c64_sid_render(c64_sid_t *s, const uint8_t *regs, int16_t *out, int count) {
     static const uint16_t rate_ms[16] = {
         2, 8, 16, 24, 38, 56, 68, 80, 100, 250, 500, 800, 1000, 3000, 5000, 8000
@@ -41,10 +49,7 @@ static void c64_sid_render(c64_sid_t *s, const uint8_t *regs, int16_t *out, int 
     if (ms_scale == 0u) ms_scale = 1u;
 
     for (int v = 0; v < 3; v++) {
-        uint8_t gate = regs[v * 7 + 4] & 1u;
-        if (gate && !s->voice[v].prev_gate) s->voice[v].env_stage = 1u;
-        else if (!gate && s->voice[v].prev_gate) s->voice[v].env_stage = 4u;
-        s->voice[v].prev_gate = gate;
+        c64_sid_gate(s, (uint8_t)v, regs[v * 7 + 4] & 1u);
     }
 
     for (int i = 0; i < count; i++) {
