@@ -9,6 +9,11 @@ int main(void)
     uint16_t frame;
     uint16_t attract = 0u;
     if (host_replay()) return 1;
+    /* The tied-score table follows both turns. Spend another credit. */
+    asteroid_frame(AST_COIN);
+    snapshot(AST_COIN);
+    asteroid_frame(AST_START);
+    snapshot(AST_START);
     for (frame = 0u; frame < 10000u && attract < 768u; ++frame) {
         asteroid_frame(0u);
         snapshot(0u);

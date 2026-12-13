@@ -1,17 +1,17 @@
-/* Include after the portable core and its seven event latches. The K2
+/* Include after the portable core and its eight event latches. The K2
  * mixes both PSGs into mono on reset. Each chip has three square waves
  * and a noise generator which can take its clock from the third wave.
- * Tone 0 carries the siren on both chips. Tone 1 carries the extra ship
+ * Tone 0 carries the siren on both chips until a saucer shot borrows the left one. Tone 1 carries the extra ship
  * on the left and the shot on the right. Tone 2 clocks noise silently. */
 enum { PSG_LEFT = 0xd600, PSG_BOTH = 0xd608, PSG_RIGHT = 0xd610 };
 
 /* The event binding splits ship and rock blasts into separate latches. */
 enum {
     THRUST_GATE, FIRE_TRIGGER, ROCK_BLAST, SHIP_BLAST,
-    BONUS_TRIGGER, BEAT_GATE, SAUCER_GATE
+    BONUS_TRIGGER, BEAT_GATE, SAUCER_GATE, ENEMY_TRIGGER
 };
 
-static uint8_t shot_halves, bonus_ticks, ship_ticks, rock_ticks, rock_clock;
+static uint8_t shot_halves, enemy_halves, bonus_ticks, ship_ticks, rock_ticks, rock_clock;
 static uint8_t bass_gate, siren_gate, small_saucer, half_pending;
 static uint16_t sweep_phase;
 
@@ -34,8 +34,8 @@ static void k2_sound_reset(void)
 {
     uint8_t i;
     k2_sound_mute();
-    for (i = 0u; i <= SAUCER_GATE; ++i) ast_audio_events[i] = 0u;
-    shot_halves = bonus_ticks = ship_ticks = rock_ticks = rock_clock = 0u;
+    for (i = 0u; i <= ENEMY_TRIGGER; ++i) ast_audio_events[i] = 0u;
+    shot_halves = enemy_halves = bonus_ticks = ship_ticks = rock_ticks = rock_clock = 0u;
     bass_gate = siren_gate = 0u;
     sweep_phase = 0u;
     small_saucer = 1u;
@@ -105,6 +105,14 @@ static const uint16_t shot_divider[32] = {
     182, 174, 167, 160, 154, 148, 143, 138, 133, 129, 125, 121, 118, 114, 111, 108
 };
 
+/* Independent 830..260 Hz sweep for the saucer projectile. */
+static const uint16_t enemy_divider[32] = {
+    416, 390, 367, 347, 329, 312, 298, 284,
+    272, 261, 250, 241, 232, 224, 216, 209,
+    202, 196, 190, 184, 179, 174, 169, 165,
+    161, 157, 153, 149, 146, 142, 139, 136
+};
+
 /* Two 920 Hz triangle sweeps in 60 equal steps, starting at 500 Hz
  * for a large saucer and 750 Hz for a small one. */
 static const uint8_t siren_divider[122] = {
@@ -123,6 +131,7 @@ static const uint8_t siren_divider[122] = {
 static void advance_pitch(void)
 {
     if (shot_halves) --shot_halves;
+    if (enemy_halves) --enemy_halves;
     sweep_phase += small_saucer ? 33u : 23u;
     if (sweep_phase >= 480u) sweep_phase -= 480u;
 }
@@ -144,10 +153,23 @@ static void update_pitch(void)
         step = (ramp + 2u) >> 2;
         if (small_saucer) step += 61u;
         divider = siren_divider[step];
-        BYTE_AT(PSG_BOTH) = 0x80u | (divider & 15u);
-        BYTE_AT(PSG_BOTH) = divider >> 4;
-        BYTE_AT(PSG_BOTH) = 0x96u;
-    } else BYTE_AT(PSG_BOTH) = 0x9fu;
+        if (enemy_halves) {
+            BYTE_AT(PSG_RIGHT) = 0x80u | (divider & 15u);
+            BYTE_AT(PSG_RIGHT) = divider >> 4;
+            BYTE_AT(PSG_RIGHT) = 0x94u;
+        } else {
+            BYTE_AT(PSG_BOTH) = 0x80u | (divider & 15u);
+            BYTE_AT(PSG_BOTH) = divider >> 4;
+            BYTE_AT(PSG_BOTH) = 0x96u;
+        }
+    } else if (enemy_halves) BYTE_AT(PSG_RIGHT) = 0x9fu;
+    else BYTE_AT(PSG_BOTH) = 0x9fu;
+    if (enemy_halves) {
+        uint16_t period = enemy_divider[enemy_halves - 1u];
+        BYTE_AT(PSG_LEFT) = 0x80u | (period & 15u);
+        BYTE_AT(PSG_LEFT) = period >> 4;
+        BYTE_AT(PSG_LEFT) = 0x90u | fade[enemy_halves];
+    }
     advance_pitch();
 }
 
@@ -166,6 +188,7 @@ static void k2_sound_tick(void)
     if (half_pending) advance_pitch();
     bass_and_ship();
     rock_and_engine();
+    if (ast_audio_events[ENEMY_TRIGGER]) enemy_halves = 32u;
     if (ast_audio_events[FIRE_TRIGGER]) shot_halves = 32u;
     if (ast_audio_events[BONUS_TRIGGER]) bonus_ticks = 88u;
     if (bonus_ticks) --bonus_ticks;
@@ -178,4 +201,5 @@ static void k2_sound_tick(void)
     /* Only the heartbeat stays asserted until the core releases it. */
     for (i = 0u; i < BEAT_GATE; ++i) ast_audio_events[i] = 0u;
     ast_audio_events[SAUCER_GATE] = 0u;
+    ast_audio_events[ENEMY_TRIGGER] = 0u;
 }

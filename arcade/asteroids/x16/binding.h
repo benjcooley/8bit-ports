@@ -9,7 +9,7 @@
 
 /* The beat at index five stays latched until the game closes its
  * gate. All other channels, including the siren, update each tick. */
-CC8B_BSS uint8_t ast_audio_events[7];
+CC8B_BSS uint8_t ast_audio_events[8];
 
 static void ast_sound(uint8_t event, uint8_t value)
 {

@@ -25,7 +25,8 @@ def layout(source, out):
     """Obtain field offsets in the target's packed layout, independent of host padding."""
     probes = source + "\n#include <stddef.h>\n"
     roots = []
-    for field in ("score", "lives", "tick", "previous", "angle", "status", "credits", "rank", "letter"):
+    for field in ("score", "lives", "tick", "previous", "angle", "status", "credits", "rank", "letter",
+                  "players", "player", "ready"):
         probes += f"uint8_t offset_{field}(void) {{ return offsetof(asteroid_t, {field}); }}\n"
         roots += ["--entry", "offset_" + field]
     (out / "offsets.c").write_text(probes)

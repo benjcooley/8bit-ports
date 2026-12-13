@@ -114,6 +114,7 @@ static uint8_t cabinet_button(SDL_Scancode key)
     case SDL_SCANCODE_SPACE: return AST_FIRE;
     case SDL_SCANCODE_H: case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT:
         return AST_HYPERSPACE;
+    case SDL_SCANCODE_2: return AST_START_TWO;
     case SDL_SCANCODE_5: return AST_COIN;
     case SDL_SCANCODE_1: case SDL_SCANCODE_RETURN: return AST_START;
     default: return 0;
@@ -135,7 +136,7 @@ static void update_title(SDL_Window *window, int paused)
 {
     char title[192];
     snprintf(title, sizeof title,
-             "Asteroids  |  %s%04X0    Ships %u    Credits %u  |  5 Coin   1 Start   Arrows Turn/Thrust   Space Fire   H Jump   P Pause   R Reset   Esc Quit",
+             "Asteroids  |  %s%04X0    Ships %u    Credits %u  |  5 Coin   1/2 Start   Arrows Turn/Thrust   Space Fire   H Jump   P Pause   R Reset   Esc Quit",
              paused ? "Paused   " : "", (unsigned)asteroid.score,
              (unsigned)asteroid.lives, (unsigned)asteroid.credits);
     SDL_SetWindowTitle(window, title);

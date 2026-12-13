@@ -136,6 +136,11 @@ static void effects(void)
     samples(output, SAMPLES);
     assert(rising(0, 3200) > 2 * rising(9600, 3200));
     assert(peak(0, 800) > 2000 && !peak(16 * CABINET_FRAME + 128, SAMPLES));
+    quiet();
+    cabinet_sound(AST_SOUND_ENEMY_FIRE, 1);
+    samples(output, SAMPLES);
+    assert(rising(0, 3200) > rising(9600, 3200));
+    assert(peak(0, 800) > 2000 && !peak(16 * CABINET_FRAME + 128, SAMPLES));
     for (int size = 0; size <= 4; size = size ? size * 2 : 1) {
         quiet();
         cabinet_sound(AST_SOUND_EXPLODE, size);
@@ -165,6 +170,7 @@ static void chord(void)
     quiet();
     cabinet_sound(AST_SOUND_THRUST, 1);
     cabinet_sound(AST_SOUND_FIRE, 1);
+    cabinet_sound(AST_SOUND_ENEMY_FIRE, 1);
     cabinet_sound(AST_SOUND_EXPLODE, 4);
     cabinet_sound(AST_SOUND_BEAT, 1);
     cabinet_sound(AST_SOUND_EXTRA, 1);
@@ -253,6 +259,6 @@ int main(void)
     delivery();
     controls();
     dummy_device();
-    puts("Six sound events, both saucer sweeps, gate timing, callback boundaries, pause, reset and SDL dummy playback passed");
+    puts("Seven sound events, both saucer sweeps, gate timing, callback boundaries, pause, reset and SDL dummy playback passed");
     return 0;
 }

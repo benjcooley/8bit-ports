@@ -32,6 +32,7 @@ approximations. Gameplay continues if the audio device cannot open.
 | Space | Fire |
 | H or either Shift | Hyperspace or confirm an initial |
 | 5, then 1 or Return | Add a credit and start after game over |
+| Tap 5 twice, then 2 | Alternate turns during the free opening game or after game over |
 | P | Pause or resume |
 | R | Restart directly |
 | Esc | Close |

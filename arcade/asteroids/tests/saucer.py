@@ -2,8 +2,8 @@
 
 Start directly on wave one with seed and tick zero. The board still fires
 and both sides advance the random stream. Contact probes inject positions
-before the collision pass. Hostile shot trajectories, synthesis and elapsed
-wall time are outside this check.
+before the collision pass. Additional probes isolate shot trajectories, aim
+and contacts. Analog synthesis and wall time are outside this check.
 """
 import argparse
 import ctypes
@@ -89,7 +89,97 @@ def contacts(host, cpu):
           "including scores, lives, timers and sound gates.")
 
 
+def targeting(host, cpu):
+    ram = cpu.memory
+    u8, s8, u16 = ctypes.c_uint8, ctypes.c_int8, ctypes.c_uint16
+    host.heading.argtypes = [u8, u8]
+    host.heading.restype = u8
+    for dx, dy in product(range(256), repeat=2):
+        cpu.x, cpu.y = dx, dy
+        call(cpu, 0x76f0)
+        angle = host.heading(dx, dy)
+        assert angle == cpu.a, (dx, dy, angle, cpu.a)
+
+    hostile = (u16 * 7).in_dll(host, "hostile")
+    host.fire_probe.argtypes = [u16, u8, u8, u8, u16, u16, u16, u16, s8, s8]
+    host.fire_probe.restype = None
+    host.enemy_contact.argtypes = [u8, u8, ctypes.c_int16, ctypes.c_int16]
+    host.enemy_contact.restype = None
+    xs, ys = [(u16 * 35).in_dll(host, "position_" + axis) for axis in "xy"]
+    vx, vy = [(u8 * 35).in_dll(host, "speed_" + axis) for axis in "xy"]
+    kinds = (u8 * 35).in_dll(host, "kind")
+
+    def place(slot, kind, x, y):
+        ram[0x200 + slot] = kind
+        ram[0x2af + slot], ram[0x269 + slot] = x & 255, x >> 8
+        ram[0x2d2 + slot], ram[0x28c + slot] = y & 255, y >> 8
+
+    def compare_slots(label):
+        for i in (29, 30):
+            x = ram[0x2af + i] + 256 * ram[0x269 + i]
+            y = ram[0x2d2 + i] + 256 * ram[0x28c + i]
+            actual = kinds[i], xs[i], ys[i], vx[i], vy[i]
+            expected = ram[0x200+i], x, y, ram[0x223+i], ram[0x246+i]
+            assert actual == expected, (label, i, actual, expected)
+
+    count = 0
+    for n, size, score in product(range(256), (1, 2), (0x34, 0x35)):
+        seed = (n << 7) | n | 0x100
+        x, y = (n * 269) % 8192, (n * 421) % 6144
+        target_x, target_y = 8191 - x, 6143 - y
+        speed_x = 16 if n & 4 else -16
+        speed_y = (-16, 0, 16)[n % 3]
+        # Exercise both available slots, the fallback and the full pair.
+        for occupied in (0, 1, 2, 3):
+            ram[:0x400] = bytes(0x400)
+            ram[0x1c], ram[0x5c], ram[0x53], ram[0x2f7] = 1, 4, score, 1
+            ram[0x5f:0x61] = seed.to_bytes(2, 'little')
+            place(27, 1, target_x, target_y)
+            place(28, size, x, y)
+            ram[0x23f], ram[0x262] = speed_x & 255, speed_y & 255
+            ram[0x21d:0x21f] = [occupied & 1, occupied & 2]
+            call(cpu, 0x6b93)
+            args = seed, score, size, occupied, target_x, target_y, x, y, speed_x, speed_y
+            host.fire_probe(*args)
+            expected = [ram[0x5f] + 256 * ram[0x60], ram[0x2f7], ram[0x67] >> 7]
+            assert hostile[:3] == expected, (args, hostile[:3], expected)
+            compare_slots(args)
+            count += 1
+        # Move a fresh shot to expiry, including edge wrap and timer ticks.
+        if n % 16 == 0:
+            ram[0x21d:0x21f] = [0, 0]
+            ram[0x2f7] = 1
+            ram[0x5f:0x61] = seed.to_bytes(2, 'little')
+            call(cpu, 0x6b93)
+            host.fire_probe(seed, score, size, 0, target_x, target_y, x, y, speed_x, speed_y)
+            for tick in range(4, 73):
+                ram[0x5c] = tick
+                ram[2:4] = [0, 0x40]
+                call(cpu, 0x6f57)
+                host.move_probe(tick)
+                compare_slots((args, tick))
+
+    cases = 0
+    for ship, rock, delta in product((0, 1), (0, 1, 2, 4),
+                                     (0, 85, 86, -86, -87, 145, 146, 265, 266)):
+        ram[:0x400] = bytes(0x400)
+        ram[0x1c], ram[0x57], ram[0x2f6] = 1, 3, int(bool(rock))
+        place(0, rock, 2048 + delta, 2048)
+        place(27, ship, 2048 + delta, 2048)
+        place(29, 13, 2048, 2048)
+        call(cpu, 0x69f0)
+        host.enemy_contact(ship, rock, delta, 0)
+        expected = [ram[0x21d], ram[0x21b], ram[0x200], ram[0x57], ram[0x2fa],
+                    ram[0x2f6], ram[0x52] + 256 * ram[0x53]]
+        assert hostile[:] == expected, ((ship, rock, delta), hostile[:], expected)
+        cases += 1
+    print(f"Rev 4 matched all 65,536 headings, {count:,} firing decisions, "
+          f"64 trajectories and {cases} hostile contacts and misses.")
+
+
 def compare(host, program, vectors):
+    words = (ctypes.c_uint16 * 4096).in_dll(host, "dvg_words")
+    words[2048:3072] = [int.from_bytes(vectors[i:i+2], "little") for i in range(0, 2048, 2)]
     state = (ctypes.c_uint16 * 11).in_dll(host, "flight")
     host.flight_begin.restype = None
     host.flight_tick.restype = None
@@ -160,6 +250,7 @@ def compare(host, program, vectors):
     print("Rev 4 matched over 3,200 flight ticks and 2,096 launch probes, "
           "including both sizes, steering, departure and siren controls.")
     contacts(host, cpu)
+    targeting(host, cpu)
 
 
 def main():

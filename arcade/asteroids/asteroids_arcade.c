@@ -1,4 +1,4 @@
-/* Asteroids one-player core and digital vector display-list reader.
+/* Asteroids arcade core and digital vector display-list reader.
  *
  * The caller owns the word image and the execution budget. Bind the two
  * optional beam operations before including this file in a display adapter.
@@ -154,6 +154,7 @@ uint8_t dvg_step(void)
 #define AST_HYPERSPACE 16u
 #define AST_COIN       32u
 #define AST_START      64u
+#define AST_START_TWO 128u
 
 #define AST_SOUND_THRUST  1u
 #define AST_SOUND_FIRE    2u
@@ -161,18 +162,20 @@ uint8_t dvg_step(void)
 #define AST_SOUND_EXTRA   4u
 #define AST_SOUND_BEAT    5u
 #define AST_SOUND_SAUCER  6u
+#define AST_SOUND_ENEMY_FIRE 7u
 
 #ifndef AST_SOUND
 #define AST_SOUND(event, value)
 #endif
 
-/* Slots keep the board's descending traversal order. The four player
- * shots occupy the last slots. Saucer objects are still pending. */
+/* Match the original object page. Traversing down from slot 34 resolves
+ * friendly shots first, then enemy shots, the saucer and finally the ship. */
 #define ROCK_COUNT 27u
 #define SHIP       27u
-#define FIRST_SHOT 28u
-#define SAUCER     32u
-#define SLOT_COUNT 33u
+#define SAUCER     28u
+#define ENEMY_SHOT 29u
+#define FIRST_SHOT 31u
+#define SLOT_COUNT 35u
 
 /* A final shot can still win an extra ship while the player explodes. */
 #define AST_PLAYING   0u
@@ -213,6 +216,12 @@ typedef struct {
     uint8_t letter;
     uint8_t front_clock;        /* High byte of the idle frame clock. */
     uint8_t confirm_history;
+    uint8_t players;            /* 0 for the free opening field, 1 or 2 paid. */
+    uint16_t other_score;
+    uint8_t other_lives;
+    uint8_t player;             /* Active seat, 0 or 1. */
+    uint8_t ready;              /* PLAYER prompt between turns. */
+    uint8_t next_rank;          /* Second qualifying initials row. */
 } asteroid_t;
 CC8B_HOT asteroid_t asteroid;
 
@@ -229,6 +238,70 @@ CC8B_BSS uint16_t position_y[SLOT_COUNT];
 CC8B_BSS int8_t speed_x[SLOT_COUNT];
 CC8B_BSS int8_t speed_y[SLOT_COUNT];
 CC8B_BSS uint8_t kind[SLOT_COUNT];
+
+/* The cabinet selects another RAM page on a change of player. Keep
+ * direct-indexed loads in the busy movement and collision loops. Exchange
+ * the inactive field just once per life, without copying cabinet state. */
+CC8B_BSS uint16_t parked_x[SLOT_COUNT];
+CC8B_BSS uint16_t parked_y[SLOT_COUNT];
+CC8B_BSS int8_t parked_vx[SLOT_COUNT];
+CC8B_BSS int8_t parked_vy[SLOT_COUNT];
+CC8B_BSS uint8_t parked_kind[SLOT_COUNT];
+
+typedef struct {
+    uint8_t rocks, wave_size, intermission, beat_period;
+    uint8_t saucer_timer, saucer_interval, saucer_threshold, saucer_quiet;
+    uint8_t angle, vx_fraction, vy_fraction, respawn;
+} field_t;
+CC8B_BSS field_t parked;
+
+static void change_seat(void)
+{
+    uint16_t score = asteroid.score;
+    uint8_t lives = asteroid.lives;
+    asteroid.score = asteroid.other_score;
+    asteroid.other_score = score;
+    asteroid.lives = asteroid.other_lives;
+    asteroid.other_lives = lives;
+    asteroid.player ^= 1u;
+}
+
+static void exchange_fields(void)
+{
+    uint8_t i;
+    uint8_t value;
+    for (i = 0u; i < SLOT_COUNT; ++i) {
+        uint16_t x = position_x[i];
+        uint16_t y = position_y[i];
+        int8_t vx = speed_x[i];
+        int8_t vy = speed_y[i];
+        uint8_t state = kind[i];
+        position_x[i] = parked_x[i];
+        position_y[i] = parked_y[i];
+        speed_x[i] = parked_vx[i];
+        speed_y[i] = parked_vy[i];
+        kind[i] = parked_kind[i];
+        parked_x[i] = x;
+        parked_y[i] = y;
+        parked_vx[i] = vx;
+        parked_vy[i] = vy;
+        parked_kind[i] = state;
+    }
+#define EXCHANGE(field) value = asteroid.field; asteroid.field = parked.field; parked.field = value
+    EXCHANGE(rocks);
+    EXCHANGE(wave_size);
+    EXCHANGE(intermission);
+    EXCHANGE(beat_period);
+    EXCHANGE(saucer_timer);
+    EXCHANGE(saucer_interval);
+    EXCHANGE(saucer_threshold);
+    EXCHANGE(saucer_quiet);
+    EXCHANGE(angle);
+    EXCHANGE(vx_fraction);
+    EXCHANGE(vy_fraction);
+    EXCHANGE(respawn);
+#undef EXCHANGE
+}
 
 /* $77b5. Feed the new high bit back through bit one. Zero cannot lock
  * the sequence, even when all of RAM has just been cleared. */
@@ -391,23 +464,89 @@ static int8_t shot_speed(int8_t ship, int8_t speed)
     return result;
 }
 
-static void fire_shot(void)
+/* $6cf2. Both shooters share the same muzzle offset, speed limit
+ * and lifetime. An occupied pair of enemy slots still costs a draw. */
+static void launch_shot(uint8_t source, uint8_t angle, uint8_t limit, uint8_t first)
 {
-    uint8_t shot = SAUCER;
-    while (shot > FIRST_SHOT) {
+    uint8_t shot = limit;
+    while (shot > first) {
         --shot;
         if (kind[shot] == 0u) {
-            int8_t x = half_velocity(AST_SINE((uint8_t)(asteroid.angle + 64u)));
-            int8_t y = half_velocity(AST_SINE(asteroid.angle));
+            int8_t x = half_velocity(AST_SINE((uint8_t)(angle + 64u)));
+            int8_t y = half_velocity(AST_SINE(angle));
             kind[shot] = 18u;
-            speed_x[shot] = shot_speed(speed_x[SHIP], x);
-            speed_y[shot] = shot_speed(speed_y[SHIP], y);
-            position_x[shot] = (uint16_t)(position_x[SHIP] + x + half_velocity(x));
-            position_y[shot] = (uint16_t)(position_y[SHIP] + y + half_velocity(y));
-            AST_SOUND(AST_SOUND_FIRE, 1u);
+            speed_x[shot] = shot_speed(speed_x[source], x);
+            speed_y[shot] = shot_speed(speed_y[source], y);
+            position_x[shot] = (uint16_t)(position_x[source] + x + half_velocity(x));
+            position_y[shot] = (uint16_t)(position_y[source] + y + half_velocity(y));
+            if (source == SHIP) {
+                AST_SOUND(AST_SOUND_FIRE, 1u);
+            } else if (asteroid.status != AST_ATTRACT) {
+                AST_SOUND(AST_SOUND_ENEMY_FIRE, 1u);
+            }
             return;
         }
     }
+}
+
+/* $76f0. Divide the shorter axis by the longer one to four fractional
+ * bits. Reflect a single octant back into the target's quadrant. The
+ * diagonal (including a coincident target) has its own exact result. */
+static const uint8_t aim_octant[16] = {
+    0, 2, 5, 7, 10, 12, 15, 17, 19, 21, 23, 25, 26, 28, 29, 31
+};
+
+static uint8_t aim_angle(uint8_t dx, uint8_t dy)
+{
+    uint8_t x = dx & 128u ? (uint8_t)(0u - dx) : dx;
+    uint8_t y = dy & 128u ? (uint8_t)(0u - dy) : dy;
+    uint8_t angle = 32u;
+    if (x != y) {
+        uint8_t short_axis = x < y ? x : y;
+        uint8_t long_axis = x < y ? y : x;
+        uint8_t ratio = 0u;
+        uint8_t bit;
+        for (bit = 0u; bit < 4u; ++bit) {
+            short_axis <<= 1;
+            ratio <<= 1;
+            if (short_axis >= long_axis) {
+                short_axis -= long_axis;
+                ++ratio;
+            }
+        }
+        angle = aim_octant[ratio];
+        if (x < y) angle = (uint8_t)(64u - angle);
+    }
+    if (dx & 128u) angle = (uint8_t)(128u - angle);
+    if (dy & 128u) angle = (uint8_t)(0u - angle);
+    return angle;
+}
+
+/* $6c54. Large saucers shoot at random. Small ones lead the muzzle by
+ * subtracting half the saucer velocity from the scaled separation.
+ * Across the horizontal seam the board complements X, without adding
+ * one. At 35,000 points it halves the error and adds the compare carry. */
+static void saucer_fire(void)
+{
+    uint8_t angle = asteroid_random();
+    if (kind[SAUCER] == 1u) {
+        uint8_t dx = (uint8_t)(((uint16_t)(position_x[SHIP] - position_x[SAUCER]) >> 6)
+                              - half_velocity(speed_x[SAUCER]));
+        uint8_t dy = (uint8_t)(((uint16_t)(position_y[SHIP] - position_y[SAUCER]) >> 6)
+                              - half_velocity(speed_y[SAUCER]));
+        uint8_t error;
+        if (dx >= 64u && dx < 192u) dx ^= 255u;
+        if (asteroid.score >= 0x3500u) {
+            error = (uint8_t)(angle & 0x87u);
+            if (error & 128u) error |= 0x78u;
+            ++error;
+        } else {
+            error = (uint8_t)(angle & 0x8fu);
+            if (error & 128u) error |= 0x70u;
+        }
+        angle = (uint8_t)(aim_angle(dx, dy) + error);
+    }
+    launch_shot(SAUCER, angle, FIRST_SHOT, ENEMY_SHOT);
 }
 
 /* $6e74. The carry from comparing a Y draw against 24 contributes one
@@ -466,7 +605,7 @@ static void update_ship(uint8_t buttons, uint8_t pressed)
 {
     if (kind[SHIP] >= 128u) return;
     if (kind[SHIP] != 0u) {
-        if ((pressed & AST_FIRE) != 0u) fire_shot();
+        if ((pressed & AST_FIRE) != 0u) launch_shot(SHIP, asteroid.angle, SLOT_COUNT, FIRST_SHOT);
         if ((buttons & AST_HYPERSPACE) != 0u) hyperspace();
         else {
             ship_controls(buttons);
@@ -537,9 +676,7 @@ static void update_saucer(void)
     --asteroid.saucer_timer;
     if (asteroid.saucer_timer == 0u) {
         asteroid.saucer_timer = 10u;
-        /* Preserve the firing draw for later turns. Hostile projectiles
-         * and their separate sound channel remain to be translated. */
-        asteroid_random();
+        saucer_fire();
     }
 }
 
@@ -585,19 +722,25 @@ static void move_objects(void)
                 else y = (uint16_t)((y & 255u) | 0x1700u);
             }
             position_y[object] = y;
-            if (object >= FIRST_SHOT && object < SAUCER && (asteroid.tick & 3u) == 0u) --kind[object];
+            if (object >= ENEMY_SHOT && (asteroid.tick & 3u) == 0u) --kind[object];
         }
     }
 }
 
+/* Latch the moving object's coordinates once. They are invariant while
+ * up to 29 candidate targets are tested, including both axes per rock. */
+CC8B_HOT uint16_t contact_x;
+CC8B_HOT uint16_t contact_y;
+
 /* $69f0. Reject the corners of an axis-aligned hit box. The negative
  * half-axis uses the one's complement before halving. */
-static uint8_t contact(uint8_t target, uint16_t x, uint16_t y, uint8_t radius)
+static uint8_t contact(uint8_t target, uint8_t radius)
 {
+    if (target >= SLOT_COUNT) return 0u;
     /* Coordinates fit 13 bits. Bit 15 records the borrow. Keep the
      * two tests here so an 8-bit CPU can reject X before loading Y,
      * without passing four words through helpers for every pair. */
-    uint16_t ax = (uint16_t)(position_x[target] - x);
+    uint16_t ax = (uint16_t)(position_x[target] - contact_x);
     uint16_t ay;
     uint8_t dx;
     uint8_t dy;
@@ -605,7 +748,7 @@ static uint8_t contact(uint8_t target, uint16_t x, uint16_t y, uint8_t radius)
     if (ax >= 512u) return 0u;
     dx = (uint8_t)(ax >> 1);
     if (dx > radius) return 0u;
-    ay = (uint16_t)(position_y[target] - y);
+    ay = (uint16_t)(position_y[target] - contact_y);
     if ((ay & 0x8000u) != 0u) ay = (uint16_t)~ay;
     if (ay >= 512u) return 0u;
     dy = (uint8_t)(ay >> 1);
@@ -681,40 +824,48 @@ static void hit_saucer(uint8_t player_hit)
 static const uint8_t rock_radius[4] = {132u, 42u, 72u, 0u};
 
 /* Shots test the saucer before rocks. The saucer checks the player
- * before rocks. Resolve the ship last, as in the descending board loop. */
+ * before rocks, as do its shots. Resolve the ship last. */
 static void collide_object(uint8_t object)
 {
+    if (object >= SLOT_COUNT) return;
     uint8_t rock = ROCK_COUNT;
     uint8_t state = kind[object];
     uint8_t padding = 0u;
-    uint16_t x;
-    uint16_t y;
     if (state == 0u || state >= 128u) return;
-    x = position_x[object];
-    y = position_y[object];
+    contact_x = position_x[object];
+    contact_y = position_y[object];
     if (object == SHIP) padding = 28u;
     else if (object == SAUCER) {
         padding = state == 1u ? 19u : 37u;
-        if (kind[SHIP] == 1u && contact(SHIP, x, y, (uint8_t)(42u + padding)) != 0u) {
+        if (kind[SHIP] == 1u && contact(SHIP, (uint8_t)(42u + padding)) != 0u) {
             lose_ship();
             hit_saucer(1u);
             return;
         }
+    } else if (object < FIRST_SHOT) {
+        if (kind[SHIP] == 1u && contact(SHIP, 42u)) {
+            kind[object] = 0u;
+            lose_ship();
+            return;
+        }
     } else if (kind[SAUCER] != 0u && kind[SAUCER] < 128u &&
-               contact(SAUCER, x, y, rock_radius[kind[SAUCER]]) != 0u) {
+               contact(SAUCER, rock_radius[kind[SAUCER]]) != 0u) {
         kind[object] = 0u;
         hit_saucer(1u);
         return;
     }
-    while (rock != 0u) {
+    /* The byte wraps to 255 after the final slot. */
+    while (--rock < ROCK_COUNT) {
         uint8_t radius;
-        --rock;
         state = kind[rock];
         if (state == 0u || state >= 128u) continue;
         radius = (uint8_t)(rock_radius[state & 3u] + padding);
-        if (contact(rock, x, y, radius) == 0u) continue;
+        if (contact(rock, radius) == 0u) continue;
         if (object == SAUCER) {
             hit_saucer(0u);
+            split_rock(rock);
+        } else if (object >= ENEMY_SHOT && object < FIRST_SHOT) {
+            kind[object] = 0u;
             split_rock(rock);
         } else {
             if (object == SHIP) lose_ship();
@@ -727,8 +878,8 @@ static void collide_object(uint8_t object)
 
 static void collisions(void)
 {
-    uint8_t shot = SAUCER;
-    while (shot > FIRST_SHOT) {
+    uint8_t shot = SLOT_COUNT;
+    while (shot > ENEMY_SHOT) {
         --shot;
         collide_object(shot);
     }
@@ -839,6 +990,16 @@ static void score_digits(uint16_t score)
 static void display_score(void)
 {
     uint8_t icons = asteroid.lives;
+    if (asteroid.players == 2u && asteroid.status < AST_SCORES) {
+        beam_position(36u, 724u, 1u);
+        emit(dvg_words[FONT_CALLS + 26u]); /* P */
+        digit((uint8_t)(asteroid.player + 1u));
+        if (asteroid.ready) {
+            beam_position(464u, 452u, 2u);
+            emit(dvg_words[FONT_CALLS + 26u]);
+            digit((uint8_t)(asteroid.player + 1u));
+        }
+    }
     beam_position(100u, 724u, 1u);
     score_digits(asteroid.score);
     beam_position(160u, 684u, 14u);
@@ -942,6 +1103,9 @@ static void new_game(void)
     asteroid.letter = 0u;
     asteroid.confirm_history = 0u;
     asteroid.score = 0u;
+    asteroid.next_rank = NO_RANK;
+    asteroid.ready = 0u;
+    asteroid.player = 0u;
     asteroid.wave_size = 2u;
     asteroid.intermission = 0u;
     /* Direct play skips the cabinet start delay. At the first wave
@@ -957,8 +1121,8 @@ static void new_game(void)
     launch_wave();
 }
 
-/* Start directly on a board for play testing. Later games consume
- * one credit and leave the high-score table intact. */
+/* The free opening field accepts a paid two-player start. Later games
+ * consume one credit per player and leave the high-score table intact. */
 void asteroid_reset_state(void)
 {
     uint8_t i;
@@ -967,6 +1131,9 @@ void asteroid_reset_state(void)
     asteroid.seed = 0u;
     asteroid.previous = 0u;
     asteroid.credits = 0u;
+    asteroid.players = 0u;
+    asteroid.other_lives = 0u;
+    asteroid.other_score = 0u;
     new_game();
 }
 
@@ -980,9 +1147,11 @@ void asteroid_reset(void)
 /* $6960 and $7588. The period controls silence between tones. Sample
  * it on the falling edge, because it can change during the four ticks
  * of sound. Hyperspace keeps the beat running while the ship is hidden. */
-static void heartbeat(void)
+static void heartbeat(uint8_t prompt)
 {
-    if ((asteroid.tick & 63u) == 0u && asteroid.beat_period > 8u)
+    /* During PLAYER the board skips the period change, including the
+     * last countdown tick. The gate and silent interval still update. */
+    if (!prompt && (asteroid.tick & 63u) == 0u && asteroid.beat_period > 8u)
         --asteroid.beat_period;
 
     if (asteroid.rocks != 0u && (kind[SHIP] & 128u) == 0u &&
@@ -1011,13 +1180,11 @@ static void heartbeat(void)
 
 /* $765c. Insert below equal scores, shifting the three initials with
  * each displaced row. Zero never qualifies, even on an empty machine. */
-static void rank_score(void)
+static uint8_t insert_score(uint16_t score)
 {
     uint8_t row = SCORE_COUNT;
     uint8_t end = 30u;
-    asteroid.status = AST_WAITING;
-    asteroid.front_clock = 255u;
-    while (row != 0u && asteroid.score > high_scores[row - 1u]) {
+    while (row != 0u && score > high_scores[row - 1u]) {
         --row;
         end -= 3u;
         if (row != SCORE_COUNT - 1u) {
@@ -1027,13 +1194,34 @@ static void rank_score(void)
             initials[end + 5u] = initials[end + 2u];
         }
     }
-    if (row == SCORE_COUNT) return;
-    asteroid.rank = row;
-    asteroid.front_clock = 0xf0u;
-    high_scores[row] = asteroid.score;
+    if (row == SCORE_COUNT) return NO_RANK;
+    high_scores[row] = score;
     initials[end] = 1u;
     initials[end + 1u] = 0u;
     initials[end + 2u] = 0u;
+    return row;
+}
+
+/* $765c inserts P2 first and edits that row first. Inserting P1 above
+ * it can move the row down or push it out of the ten best scores. */
+static void rank_score(void)
+{
+    asteroid.status = AST_WAITING;
+    if (asteroid.players == 2u) {
+        uint8_t second;
+        if (asteroid.player != 0u) change_seat();
+        second = insert_score(asteroid.other_score);
+        asteroid.rank = insert_score(asteroid.score);
+        if (second != NO_RANK) {
+            if (asteroid.rank <= second) ++second;
+            if (second < SCORE_COUNT) {
+                asteroid.next_rank = asteroid.rank;
+                asteroid.rank = second;
+                change_seat();
+            }
+        }
+    } else asteroid.rank = insert_score(asteroid.score);
+    asteroid.front_clock = asteroid.rank == NO_RANK ? 255u : 0xf0u;
 }
 
 /* $6d90. Rotation repeats every eight ticks. The hyperspace switch
@@ -1055,7 +1243,9 @@ static void edit_initials(uint8_t buttons)
     if (asteroid.letter == 3u || asteroid.front_clock == 0u) {
         asteroid.letter = 0u;
         asteroid.front_clock = 0xf0u;
-        asteroid.rank = NO_RANK;
+        asteroid.rank = asteroid.next_rank;
+        asteroid.next_rank = NO_RANK;
+        if (asteroid.rank != NO_RANK) change_seat();
         return;
     }
     if ((asteroid.tick & 7u) != 0u) return;
@@ -1087,7 +1277,7 @@ static void idle_frame(uint8_t buttons)
         wave_timer();
         update_saucer();
         move_objects();
-        collide_object(SAUCER);
+        collisions();
     }
     asteroid_random();
 }
@@ -1097,15 +1287,36 @@ static void idle_frame(uint8_t buttons)
 void asteroid_update(uint8_t buttons)
 {
     uint8_t pressed = (uint8_t)(buttons & (uint8_t)~asteroid.previous);
+    uint8_t prompt = asteroid.ready;
     asteroid.previous = buttons;
+    if (asteroid.ready) --asteroid.ready;
     if ((pressed & AST_COIN) != 0u && asteroid.credits < 99u) ++asteroid.credits;
-    if (asteroid.status >= AST_WAITING) {
-        /* A held start cannot spend a newly inserted credit. */
+    /* A free opening field can be replaced by a paid two-player start.
+     * Never interrupt a paid game. A held start cannot spend new credit. */
+    if ((asteroid.players == 0u || asteroid.status >= AST_WAITING) &&
+        (pressed & AST_START_TWO) && asteroid.credits >= 2u && !(pressed & AST_START)) {
+        asteroid.credits -= 2u;
+        asteroid.players = 2u;
+        asteroid.other_lives = 3u;
+        asteroid.other_score = 0u;
+        new_game();
+        kind[SHIP] = 0u;
+        asteroid.respawn = 1u;
+        exchange_fields();
+        new_game();
+        kind[SHIP] = 0u;
+        asteroid.respawn = 1u;
+        asteroid.ready = 128u;
+        AST_SOUND(AST_SOUND_BEAT, 0u);
+    } else if (asteroid.status >= AST_WAITING) {
         if (asteroid.credits == 0u || (pressed & AST_START) == 0u) {
             idle_frame(buttons);
             return;
         }
         --asteroid.credits;
+        asteroid.players = 1u;
+        asteroid.other_lives = 0u;
+        asteroid.other_score = 0u;
         new_game();
     }
 
@@ -1122,7 +1333,19 @@ void asteroid_update(uint8_t buttons)
         dismiss_saucer();
         saucer_sound();
         asteroid.respawn = 16u;
-        if (asteroid.lives == 0u) {
+        /* $69b1 starts the prompt even when the other player is out
+         * and this player earned a spare ship. Only the swap is optional. */
+        if (asteroid.players == 2u && (asteroid.lives | asteroid.other_lives)) {
+            if (asteroid.other_lives) {
+                exchange_fields();
+                change_seat();
+            }
+            asteroid.ready = 128u;
+            asteroid.status = AST_PLAYING;
+            asteroid.beat_timer = asteroid.beat_period;
+            asteroid.beat_gate = 0u;
+            asteroid.beat_latch = 4u;
+        } else if (asteroid.lives == 0u) {
             ++asteroid.tick;
             rank_score();
             if (asteroid.rank != NO_RANK) edit_initials(buttons);
@@ -1131,12 +1354,14 @@ void asteroid_update(uint8_t buttons)
     }
     ++asteroid.tick;
     if (asteroid.lives != 0u) wave_timer();
-    update_ship(buttons, pressed);
-    update_saucer();
+    if (!asteroid.ready) {
+        update_ship(buttons, pressed);
+        update_saucer();
+    }
     move_objects();
     collisions();
     AST_SOUND(AST_SOUND_THRUST, (uint8_t)(kind[SHIP] == 1u && (buttons & AST_THRUST) != 0u));
-    heartbeat();
+    heartbeat((uint8_t)(prompt | asteroid.ready));
     saucer_sound();
     asteroid_random();
 }

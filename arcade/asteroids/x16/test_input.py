@@ -16,7 +16,7 @@ NEUTRAL = (0, 0, 0, 0)  # buttons, exit, restart, pause
 KEYS = {
     79: LEFT, 31: LEFT, 89: RIGHT, 33: RIGHT, 83: THRUST, 18: THRUST,
     61: FIRE, 36: HYPERSPACE, 44: HYPERSPACE, 57: HYPERSPACE,
-    6: COIN, 2: START, 43: START,
+    6: COIN, 2: START, 43: START, 3: 128,
 }
 REQUESTS = {110: (0, 1, 0, 0), 20: (0, 0, 1, 0), 26: (0, 0, 0, 1)}
 

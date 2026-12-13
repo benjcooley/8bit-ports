@@ -24,7 +24,7 @@ void beat_frame(uint8_t ship, uint8_t warp, uint8_t rocks)
     asteroid.warp = warp;
     asteroid.rocks = rocks;
     ++asteroid.tick;
-    heartbeat();
+    heartbeat(0u);
     beat_state[0] = asteroid.beat_latch;
     beat_state[1] = asteroid.beat_gate;
     beat_state[2] = asteroid.beat_timer;

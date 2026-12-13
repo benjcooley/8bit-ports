@@ -19,10 +19,10 @@ enum {
 
 static SDL_AudioDeviceID cabinet_device;
 static struct {
-    int thrust, beat, shot, blast, bonus;
+    int thrust, beat, shot, enemy_shot, blast, bonus;
     int beat_centihz, beat_duty, beat_phase, beat_filtered;
     int saucer_sweep, saucer_phase, saucer_filtered;
-    int shot_phase, bonus_phase;
+    int shot_phase, enemy_phase, bonus_phase;
     int rumble, blast_noise, sample_period;
     uint32_t noise;
     uint8_t saucer_enabled, saucer_large;
@@ -41,6 +41,9 @@ static void cabinet_sound(uint8_t event, uint8_t value)
         break;
     case AST_SOUND_FIRE:
         cabinet_audio.shot = SHOT_SAMPLES;
+        break;
+    case AST_SOUND_ENEMY_FIRE:
+        cabinet_audio.enemy_shot = SHOT_SAMPLES;
         break;
     case AST_SOUND_EXPLODE:
         cabinet_audio.blast = BLAST_SAMPLES;
@@ -137,6 +140,12 @@ static int cabinet_mix(void)
         mix += cabinet_tone(&cabinet_audio.shot_phase, hz) * cabinet_audio.shot / (2 * SHOT_SAMPLES);
         --cabinet_audio.shot;
     }
+    if (cabinet_audio.enemy_shot) {
+        /* Separate $3c01 gate. Approximate the lower, narrower sweep. */
+        int hz = 260 + 570 * cabinet_audio.enemy_shot / SHOT_SAMPLES;
+        mix += cabinet_tone(&cabinet_audio.enemy_phase, hz) * cabinet_audio.enemy_shot / (2 * SHOT_SAMPLES);
+        --cabinet_audio.enemy_shot;
+    }
     mix += cabinet_heartbeat();
     mix += cabinet_saucer();
     if (cabinet_audio.bonus) {
@@ -155,7 +164,7 @@ static void SDLCALL cabinet_samples(void *unused, Uint8 *out, int bytes)
     while (bytes >= 2) {
         int mix = cabinet_audio.paused ? 0 : cabinet_mix();
         /* Smooth abrupt gates, pause and reset. Limit the final sum if
-         * all six effects coincide at their peaks. */
+         * all seven effects coincide at their peaks. */
         speaker = (5 * speaker + mix) / 6;
         if (speaker > INT16_MAX) speaker = INT16_MAX;
         if (speaker < INT16_MIN) speaker = INT16_MIN;

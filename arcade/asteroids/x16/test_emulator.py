@@ -166,9 +166,9 @@ def check_pixels(build, screenshot, tick):
     board = Board(build)
     for _ in range(tick):
         board.frame()
-    records = board.read("sprite_list", 392)
+    records = board.read("sprite_list", 440)
     expected = bytearray(640 * 480)
-    for slot in reversed(range(49)):
+    for slot in reversed(range(55)):
         item = records[slot*8:slot*8+8]
         if not item[6] & 12:
             continue
@@ -225,7 +225,7 @@ def exercise(machine):
     wait_for("resume", paused, lambda flag: flag == 0)
     time.sleep(.15)
     machine.keys("`LEFT``UP``SPACE`")
-    wait_for("shot", lambda: machine.read("kind", 4, SHIP + 1), any)
+    wait_for("shot", lambda: machine.read("kind", 4, SHIP + 4), any)
     moving = machine.state()
     assert moving["angle"] != 0, moving
     wait_for("thrust", machine.coordinates, lambda xy: xy != CENTER)
@@ -292,9 +292,9 @@ def game_over(machine):
     wait_for("attract mode", machine.state, lambda s: s["status"] == 5, 30)
     time.sleep(.1)
     moving, _ = machine.snapshot("insert-coin")
-    actors = machine.read("position_x", 66), machine.read("position_y", 66)
+    actors = machine.read("position_x", 70), machine.read("position_y", 70)
     time.sleep(.1)
-    assert actors != (machine.read("position_x", 66), machine.read("position_y", 66))
+    assert actors != (machine.read("position_x", 70), machine.read("position_y", 70))
     assert moving != scores and moving.crop((200, 404, 440, 455)).getbbox()
     machine.keys("5")
     wait_for("credit", machine.state, lambda s: s["credits"] == 1 and s["status"] in (4, 5))

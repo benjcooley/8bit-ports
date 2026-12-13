@@ -129,6 +129,7 @@ int main(int argc, char **args)
     };
     for (unsigned i = 0; i < sizeof buttons; ++i)
         assert(cabinet_button(keys[i]) == buttons[i]);
+    assert(cabinet_button(SDL_SCANCODE_2) == AST_START_TWO);
     assert(cabinet_button(SDL_SCANCODE_RETURN) == AST_START);
     assert(cabinet_button(SDL_SCANCODE_LSHIFT) == AST_HYPERSPACE);
     assert(cabinet_button(SDL_SCANCODE_RSHIFT) == AST_HYPERSPACE);

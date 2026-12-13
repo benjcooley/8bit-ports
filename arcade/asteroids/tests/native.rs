@@ -41,7 +41,7 @@ fn main() {
     let mut cycles = 0;
     let mut worst = 0;
     while let Some((&button, rest)) = records.split_first() {
-        if ticks == 0 || ticks == 1025 || ticks == 2114 {
+        if ticks == 0 || ticks == 1025 || ticks == 2114 || ticks == 3315 {
             assert_eq!(button, if ticks == 0 { 0 } else { 255 });
             cpu.call(symbols["asteroid_reset"]);
         } else {
@@ -54,12 +54,12 @@ fn main() {
         let length = word(&rest[4..]);
         records = rest;
         for (name, size) in [
-            ("asteroid", 31),
-            ("position_x", 66),
-            ("position_y", 66),
-            ("speed_x", 33),
-            ("speed_y", 33),
-            ("kind", 33),
+            ("asteroid", 38),
+            ("position_x", 70),
+            ("position_y", 70),
+            ("speed_x", 35),
+            ("speed_y", 35),
+            ("kind", 35),
             ("high_scores", 20),
             ("initials", 30),
             ("dvg_words", 2 * length),
@@ -74,7 +74,7 @@ fn main() {
         }
         ticks += 1;
     }
-    assert_eq!(ticks, 3315);
+    assert_eq!(ticks, 6574);
     assert_eq!(&cpu.memory()[display + 4096..display + 6144], data);
-    println!("{target} passed {} DVG snapshots, {ticks} board snapshots, {steps} instructions and {cycles} cycles over 3312 ticks, peak {worst} cycles", trace.len()/23);
+    println!("{target} passed {} DVG snapshots, {ticks} board snapshots, {steps} instructions and {cycles} cycles over 6570 ticks, peak {worst} cycles", trace.len()/23);
 }

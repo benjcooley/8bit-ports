@@ -37,10 +37,10 @@ glow_offset:
 .segment "BSS"
 ; Actor sprite indices match the object arrays. Keep the score and
 ; eleven life icons after the last object, including the saucer.
-saucer_slot = 32
-actor_count = saucer_slot + 1
+saucer_slot = 28
+actor_count = 35
 first_life = actor_count + 5
-sprite_bytes = (first_life + 11) * 8
+sprite_bytes = (first_life + 11 + 4) * 8  ; two P1/P2 labels
 sprite_list: .res sprite_bytes
 
 ; Cabinet phases from asteroid_t.status that affect the sprite layout.
@@ -437,7 +437,7 @@ next_column:
     jmp number
 .endproc
 
-; End screens reuse the fixed 49 records. Hide any records left over
+; End screens reuse the fixed sprite records. Hide any records left over
 ; from a previous screen, including partially filled score pages.
 .proc clear_tail
 :   lda dest
@@ -565,6 +565,40 @@ hints: .byte "LEFT RIGHT", "H TO ENTER"
     rts
 .endproc
 
+; Mark the active seat beside its score and repeat it in the middle
+; during the 128-tick handoff. P is the sixteenth letter of the atlas.
+.proc seat_label
+    ldx letter_id+15
+    jsr place
+    jsr next_column
+    lda AST_PLAYER
+    inc a
+    jmp number
+.endproc
+
+.proc show_seat
+    lda AST_PLAYERS
+    cmp #2
+    bne done
+    stz pos_x+1
+    stz pos_y+1
+    lda #20
+    sta pos_x
+    lda #27
+    sta pos_y
+    jsr seat_label
+    lda AST_READY
+    beq done
+    inc pos_x+1
+    lda #<312
+    sta pos_x
+    lda #196
+    sta pos_y
+    jsr seat_label
+done:
+    jmp clear_tail
+.endproc
+
 .proc enter_initials
     lda AST_RANK
     sta rank
@@ -585,7 +619,7 @@ hints: .byte "LEFT RIGHT", "H TO ENTER"
     lda #<321
     sta pos_y
     jsr hint
-    jmp clear_tail
+    jmp show_seat
 .endproc
 
 ; Five rows fit together with the heading and prompt. Only page the
@@ -704,7 +738,7 @@ score:
     ldx #0
     lda #<277
     jsr message
-    jmp clear_tail
+    jmp show_seat
 lives:
     lda #100
     sta pos_x
@@ -729,7 +763,7 @@ more:
     lda slot
     cmp #11
     bcc next_life
-    rts
+    jmp show_seat
 .endproc
 
 .proc publish_sprites

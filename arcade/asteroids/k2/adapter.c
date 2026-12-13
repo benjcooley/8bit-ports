@@ -176,7 +176,16 @@ static void display(void)
         } else if (asteroid.status == AST_ATTRACT) prompt();
         else notice(0u, 138u, 39u);
     }
-    /* An active board needs at most 33 objects, 5 digits and 11 ships. */
+    /* The score and ships always belong to the marked seat. */
+    if (asteroid.players == 2u && asteroid.status < AST_SCORES) {
+        sprite(letter_id[15], 10u, 13u);
+        sprite(digit_id[asteroid.player + 1u], 18u, 13u);
+        if (asteroid.ready) {
+            sprite(letter_id[15], 156u, 98u);
+            sprite(digit_id[asteroid.player + 1u], 164u, 98u);
+        }
+    }
+    /* Even with both turn markers the board uses at most 55 sprites. */
     for (i = used; i < previous_count; ++i)
         BYTE_AT(OBJECTS + ((uint16_t)i << 3)) = 0u;
     previous_count = used;
@@ -203,6 +212,7 @@ static uint8_t controls(void)
         else if (key == 0x33u) action = AST_HYPERSPACE;
         else if (key == 0x2eu) action = AST_COIN;
         else if (key == 0x16u) action = AST_START;
+        else if (key == 0x1eu) action = AST_START_TWO;
         else if (key == 0x1cu) second = AST_LEFT;
         else if (key == 0x23u) second = AST_RIGHT;
         else if (key == 0x1du) second = AST_THRUST;

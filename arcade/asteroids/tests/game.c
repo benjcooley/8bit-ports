@@ -18,9 +18,11 @@ static void snapshot(uint8_t buttons)
     word(asteroid.seed);
     word(asteroid.score);
     word(asteroid.display_end);
-    /* The remaining state and the velocities are byte fields. */
-    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, confirm_history) + 1u
+    /* Encode the parked score explicitly so host byte order cannot leak. */
+    fwrite(&asteroid.credits, 1, offsetof(asteroid_t, players) + 1u
            - offsetof(asteroid_t, credits), stdout);
+    word(asteroid.other_score);
+    fwrite(&asteroid.other_lives, 1, 4, stdout);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_x[i]);
     for (i = 0; i < SLOT_COUNT; ++i) word(position_y[i]);
     fwrite(speed_x, 1, SLOT_COUNT, stdout);
@@ -56,12 +58,12 @@ static void input_and_timer_checks(void)
     asteroid_reset();
     assert(asteroid.rocks == 4 && asteroid.lives == 3 && !asteroid.score);
     asteroid_frame(AST_LEFT | AST_FIRE);
-    assert(asteroid.angle == 3 && kind[31] && !kind[30]);
+    assert(asteroid.angle == 3 && kind[SLOT_COUNT-1] && !kind[SLOT_COUNT-2]);
     asteroid_frame(AST_RIGHT | AST_FIRE);
-    assert(!asteroid.angle && !kind[30]);
+    assert(!asteroid.angle && !kind[SLOT_COUNT-2]);
     asteroid_frame(0);
     asteroid_frame(AST_FIRE);
-    assert(kind[30]);
+    assert(kind[SLOT_COUNT-2]);
     asteroid_frame(AST_HYPERSPACE);
     assert(!kind[SHIP] && asteroid.warp && asteroid.respawn == 47);
     asteroid_frame(AST_COIN);
@@ -69,6 +71,13 @@ static void input_and_timer_checks(void)
     assert(asteroid.credits == 1);
     asteroid_frame(AST_START);
     assert(asteroid.credits == 1 && asteroid.status == AST_PLAYING);
+}
+
+static uint8_t test_contact(uint8_t target, uint16_t x, uint16_t y, uint8_t radius)
+{
+    contact_x = x;
+    contact_y = y;
+    return contact(target, radius);
 }
 
 /* Compare the two inlined axes with signed, full-width arithmetic.
@@ -84,15 +93,15 @@ static void distance_checks(void)
             int distance = (offset < 0 ? -offset - 1 : offset) / 2;
             position_x[0] = left;
             position_y[0] = left;
-            assert(contact(0, right, left, radii[i]) == (distance <= r));
-            assert(contact(0, left, right, radii[i]) == (distance <= r));
+            assert(test_contact(0, right, left, radii[i]) == (distance <= r));
+            assert(test_contact(0, left, right, radii[i]) == (distance <= r));
         }
         for (int dx = 0; dx <= 256; ++dx) {
             for (int dy = 0; dy <= 256; ++dy) {
                 position_x[0] = (uint16_t)(2 * dx);
                 position_y[0] = (uint16_t)(2 * dy);
                 int hit = dx <= r && dy <= r && dx + dy < r + r / 2;
-                assert(contact(0, 0, 0, radii[i]) == hit);
+                assert(test_contact(0, 0, 0, radii[i]) == hit);
             }
         }
     }
@@ -105,14 +114,14 @@ static void collision_checks(void)
     kind[0] = 1;
     position_x[0] = 85;
     position_y[0] = 0;
-    assert(contact(0, 0, 0, rock_radius[1]));
+    assert(test_contact(0, 0, 0, rock_radius[1]));
     position_x[0] = 86;
-    assert(!contact(0, 0, 0, rock_radius[1]));
+    assert(!test_contact(0, 0, 0, rock_radius[1]));
     position_x[0] = 64;
     position_y[0] = 62;
-    assert(!contact(0, 0, 0, rock_radius[1]));
+    assert(!test_contact(0, 0, 0, rock_radius[1]));
     position_y[0] = 60;
-    assert(contact(0, 0, 0, rock_radius[1]));
+    assert(test_contact(0, 0, 0, rock_radius[1]));
     kind[0] = 0;
     asteroid.score = 0x0998;
     break_rock(26);
@@ -240,6 +249,64 @@ static void play_to_end(void)
     fprintf(stderr, "Three deaths, 00020, GAME OVER, initials, high scores, credit and restart passed\n");
 }
 
+/* Inject a surviving player with a bonus ship after the other seat
+ * has been eliminated. The cabinet still presents the full turn delay. */
+static void bonus_turn(void)
+{
+    asteroid_reset();
+    asteroid.players = 2;
+    asteroid.player = 1;
+    asteroid.lives = 1;
+    asteroid.respawn = 128;
+    kind[SHIP] = 0;
+    for (unsigned tick = 0; tick < 128; ++tick) {
+        asteroid_frame(AST_THRUST | AST_FIRE);
+        assert(asteroid.player == 1 && asteroid.lives == 1);
+        assert(asteroid.ready == 128 - tick && asteroid.respawn == 16);
+        assert(!kind[SHIP] && !kind[SLOT_COUNT - 1]);
+    }
+    asteroid_frame(0);
+    assert(!asteroid.ready && asteroid.respawn == 15 && asteroid.beat_period == 48);
+}
+
+/* Start with one insufficient credit. Each player scores before taking
+ * repeated warp risks. The tied scores exercise P2-first initials entry. */
+static void play_two(void)
+{
+    unsigned switches = 0;
+    asteroid_reset();
+    snapshot(255);
+    for (unsigned i = 1; i <= 3258; ++i) {
+        uint8_t buttons = 0;
+        uint8_t seat = asteroid.player;
+        if (i == 1 || i == 4) buttons = AST_COIN;
+        if (i == 2 || i == 6) buttons = AST_START_TWO;
+        if (i > 6 && asteroid.status == AST_PLAYING)
+            buttons = !asteroid.score && kind[SHIP] == 1 ? aim() : AST_HYPERSPACE;
+        if (asteroid.status == AST_INITIALS) {
+            if (i % 8 < 3) buttons = AST_HYPERSPACE;
+            if (seat == 1) buttons |= AST_LEFT;
+        }
+        asteroid_frame(buttons);
+        check_board();
+        snapshot(buttons);
+        if (i == 2) assert(asteroid.credits == 1 && !asteroid.players);
+        if (i < 6) continue;
+        assert(asteroid.players == 2 && !asteroid.credits);
+        if (asteroid.ready) assert(!kind[SHIP]);
+        if (seat != asteroid.player && asteroid.status == AST_PLAYING) {
+            ++switches;
+            assert(asteroid.lives && asteroid.ready == 128);
+            assert(asteroid.rocks == (switches == 1 ? 4 : 6));
+            assert(asteroid.other_score == 4 && asteroid.score == (switches == 1 ? 0 : 4));
+        }
+    }
+    assert(switches == 5 && !asteroid.lives && !asteroid.other_lives);
+    assert(asteroid.status == AST_SCORES && high_scores[0] == 4 && high_scores[1] == 4);
+    assert(initials[0] > 1 && initials[3] == 1);
+    fprintf(stderr, "Two credits, six turns, tied scores and both initials passed\n");
+}
+
 int main(void)
 {
     for (uint16_t i = 0; i < 1024; ++i) {
@@ -251,6 +318,7 @@ int main(void)
     distance_checks();
     collision_checks();
     last_shot_checks();
+    bonus_turn();
     /* Start from a warm reset. No state injection during replay. */
     asteroid_reset();
     snapshot(0);
@@ -269,5 +337,6 @@ int main(void)
             (unsigned)asteroid.score, (unsigned)asteroid.lives);
     clear_wave();
     play_to_end();
+    play_two();
     return ferror(stdout);
 }

@@ -24,18 +24,21 @@ FIRE       = $08
 HYPERSPACE = $10
 COIN       = $20
 START      = $40
+START_TWO  = $80
 
 .segment "RODATA"
 ; One held slot per key, including aliases. Releasing A should not
 ; cancel a simultaneous Left Arrow press.
 keys:
     .byte 79, 89, 83, 61, 36,  6,  2, 43    ; Left, Right, Up, Space, H, 5, 1, Enter
+    .byte 3                                 ; 2 starts alternating play
     .byte 31, 33, 18, 44, 57               ; A, D, W, Left Shift, Right Shift
 action_count = * - keys
     .byte 110, 20, 26                      ; Esc, R, P match the request order below
 key_count = * - keys
 actions:
     .byte LEFT, RIGHT, THRUST, FIRE, HYPERSPACE, COIN, START, START
+    .byte START_TWO
     .byte LEFT, RIGHT, THRUST, HYPERSPACE, HYPERSPACE
 .assert * - actions = action_count, error, "Missing action for SMC key"
 ; KERNAL D-pad bits 0..3 are Right, Left, Down, Up. Ignore Down.

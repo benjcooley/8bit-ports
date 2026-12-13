@@ -1,4 +1,5 @@
 """Compare every K2 dot and refresh against an independent host-state replay."""
+from math import cos, hypot, sin, tau
 from pathlib import Path
 import struct
 import subprocess
@@ -10,9 +11,9 @@ GAME = Path(__file__).resolve().parents[1]
 ROOT = GAME.parents[2]
 # tests/game.c writes one button mask, the byte-packed state, parallel
 # position/velocity arrays, object kinds, ten scores and their initials.
-SNAPSHOT = struct.Struct("<B31s66s66s66x33s20s30s")
-KEYS = ("left", "right", "up", "space", "h", "5", "1", "r")
-ALTERNATES = ("a", "d", "w", "space", "leftshift", "5", "enter", "r")
+SNAPSHOT = struct.Struct("<B38s70s70s70x35s20s30s")
+KEYS = ("left", "right", "up", "space", "h", "5", "1", "2", "r")
+ALTERNATES = ("a", "d", "w", "space", "leftshift", "5", "enter", "2", "r")
 PAUSE = 10
 RESUME = 26
 
@@ -40,12 +41,12 @@ def replay(chip, build, cc):
                          f"{PAUSE+2} p up\n", f"{RESUME} p down\n", f"{RESUME} p up\n"))
             trace.extend([trace[-1]] * (RESUME - PAUSE))
         if buttons == 255:
-            buttons = 128  # Warm restart via R, never inject game state.
+            buttons = 256  # Warm restart via R, never inject game state.
         for bit, key in enumerate(controls):
             if (buttons ^ previous) & (1 << bit):
                 event = "down" if buttons & (1 << bit) else "up"
                 keys.append(f"{len(trace)} {key} {event}\n")
-        if buttons == 128:
+        if buttons == 256:
             controls = ALTERNATES
         previous = buttons
         trace.append(state)
@@ -96,7 +97,7 @@ def frame(snapshot, images):
                 key = "rock", kind
             elif slot == 27:
                 key = "thrust" if tick & state[9] & 4 else "ship", state[10]
-            elif slot == 32:
+            elif slot == 28:
                 key = "saucer", kind - 1
             else:
                 key = "shot", 0
@@ -107,6 +108,12 @@ def frame(snapshot, images):
         notice(9, 132, 34)
     if status != 4:
         digits(word(state, 2), 31, 13)
+    if state[31] == 2 and status < 4:
+        put("letter", 15, 10, 13)
+        put("digit", state[35] + 1, 18, 13)
+        if state[36]:
+            put("letter", 15, 156, 98)
+            put("digit", state[35] + 1, 164, 98)
     if status == 0:
         for i in range(min(11, state[7])):
             put("life", 0, 50 + 6*i, 26)
@@ -145,7 +152,8 @@ def check_heartbeat(pcm, trace):
     # The paid restart spends a credit (state byte 6). Its first two
     # four-tick gates (byte 22) are clear of shots, thrust and saucers.
     start = next((i for i in range(1, len(trace))
-                  if trace[i-1][0][6] > trace[i][0][6]), len(trace))
+                  if trace[i-1][0][6] > trace[i][0][6]
+                  and trace[i-1][0][31] == 2 and trace[i][0][31] == 1), len(trace))
     beats = [i for i in range(start, len(trace)) if trace[i][0][22] == 4]
     if len(beats) < 2:
         raise SystemExit("Missing the two heartbeat gates after paid restart")
@@ -160,6 +168,29 @@ def check_heartbeat(pcm, trace):
             actual = 48000 / (b - a)
             if abs(actual - hz) > 0.3:
                 raise SystemExit(f"K2 heartbeat at refresh {tick} was {actual:.2f} Hz, expected {hz} Hz")
+
+
+def check_enemy_fire(pcm, trace):
+    # A successful launch starts at 18 and immediately decrements on
+    # that fourth tick. Check the falling tone against the independently
+    # selected launch ticks, allowing for other simultaneous voices.
+    starts = [i for i, (state, _, _, kinds, _, _) in enumerate(trace)
+              if state[21] == 0 and state[23] == 10 and not state[8] & 3
+              and 17 in kinds[29:31]]
+    if len(starts) < 6:
+        raise ValueError("Missing saucer fire in the wave replay")
+    for t, minimum in ((0, 2000), (4, 1500), (8, 950), (12, 500)):
+        step = tau * (830 - 570 * (t + .5) / 16) / 48000
+        levels = []
+        for tick in starts[:6]:
+            pcm.setpos((tick + t) * 800)
+            samples = struct.unpack("<1600h", pcm.readframes(800))[::2]
+            a = sum(v * cos(i * step) for i, v in enumerate(samples))
+            b = sum(v * sin(i * step) for i, v in enumerate(samples))
+            levels.append(hypot(a, b) / 400)
+        if sorted(levels)[2] < minimum:
+            raise ValueError(f"Missing saucer sweep at tick {t} of six shots, levels {levels}")
+    print("Six enemy shots matched the expected falling sweep during the wave replay.")
 
 
 def verify(chip, atlas, build, emu, pgz, cc):
@@ -204,6 +235,7 @@ def verify(chip, atlas, build, emu, pgz, cc):
         if any(pcm.readframes((RESUME - midpoint) * 800)) or not any(pcm.readframes(1600)):
             raise SystemExit("Expected silence during pause and sound after resume")
         check_heartbeat(pcm, trace)
+        check_enemy_fire(pcm, trace)
         pcm.setpos((len(trace) - 768) * 800)
         if any(pcm.readframes(768 * 800)):
             raise SystemExit("Expected silent attract mode")

@@ -1,4 +1,4 @@
-"""Compare one-player score insertion, initials and attract timing with rev 4.
+"""Compare score insertion for both players, initials and attract timing with rev 4.
 
 Inject the last explosion's handoff and a seeded score table. Run the
 original cabinet decisions through screen selection. A separate host check
@@ -146,6 +146,52 @@ def compare(host, program, vectors):
             for _ in range(4):
                 wrap()
             assert state[0] == page
+    # $765c runs after both seats are out. Check both rankings and
+    # retained names, including a P2 result displaced from tenth by P1.
+    from saucer import call
+    host.rank_pair.argtypes = [ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint8]
+    host.rank_pair.restype = None
+    rows = (ctypes.c_uint8 * 2).in_dll(host, "player_rows")
+    cases = 0
+    for first in (0, 0x0100, 0x0150, 0x0300, 0x0750, 0x1000, 0x1001):
+        for second in (0, 0x0100, 0x0150, 0x0300, 0x0750, 0x1000, 0x1001):
+            for last in (0, 1):
+                ram[:0x400] = bytes(0x400)
+                ram[0x1c] = 255
+                host.attract_begin(0, 0)
+                scores[:] = [int(str(100 * n), 16) for n in range(10, 0, -1)]
+                names[:] = [1 + i % 26 for i in range(30)]
+                struct.pack_into("<10H", ram, 0x1d, *scores)
+                ram[0x34:0x52] = bytes(10 + n for n in names)
+                struct.pack_into("<2H", ram, 0x52, first, second)
+                call(cpu, 0x765c)
+                host.rank_pair(first, second, last)
+                expected = [255 if n == 255 else n // 3 for n in ram[0x32:0x34]]
+                assert rows[:] == expected, (first, second, last, rows[:], expected)
+                assert tuple(scores) == struct.unpack_from("<10H", ram, 0x1d)
+                assert names[:] == [n - 10 if n else 0 for n in ram[0x34:0x52]]
+                cases += 1
+    # The player number stays on screen even if the other seat has
+    # been eliminated. The final countdown tick resumes the spawn timer.
+    turn = (ctypes.c_uint8 * 4).in_dll(host, "turn_state")
+    host.turn_begin.argtypes = [ctypes.c_uint8]
+    host.turn_begin.restype = host.turn_tick.restype = None
+    for seat in (0, 1):
+        ram[:0x400] = bytes(0x400)
+        ram[0x1c], ram[0x18], ram[0x57 + seat] = 2, seat, 1
+        ram[0x2fa], ram[0x2fc] = 128, 48
+        host.turn_begin(seat)
+        for tick in range(1, 130):
+            ram[0x5c] = tick
+            ram[2:4] = [0, 0x40]
+            call(cpu, 0x6885)
+            if not ram[0x5a]:
+                call(cpu, 0x703f)
+            host.turn_tick()
+            expected = [ram[0x18], ram[0x5a], ram[0x2fa], ram[0x2fc]]
+            assert turn[:] == expected, (seat, tick, turn[:], expected)
+    print("Rev 4 matched 258 bonus-ship ticks including both player prompts.")
+    print(f"Rev 4 matched {cases} paired score insertions and initials rows.")
     print(f"Rev 4 matched {frames} injected cabinet ticks, including all ten ranks, "
           "ties, initials, timeouts and attract page changes.")
 

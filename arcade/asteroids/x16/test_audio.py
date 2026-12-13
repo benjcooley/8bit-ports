@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 PSG_BASE = 0x1f9c0
 SAMPLE_RATE = 25_000_000 / 512
 FRAME_RATE = 25_000_000 / (800 * 525)
-PSG_BYTES = 6 * 4
+PSG_BYTES = 7 * 4
 SIREN = 5 * 4
 
 
@@ -102,7 +102,7 @@ class Audio:
             self.ram[address] = value
             self.address = (self.ram[0x9f22] & 1) << 16 | self.ram[0x9f21] << 8 | self.ram[0x9f20]
             return
-        assert address == 0x9f25 or 0x100 <= address < 0x200 or self.events <= address < self.events + 7 \
+        assert address == 0x9f25 or 0x100 <= address < 0x200 or self.events <= address < self.events + 8 \
             or address in self.bss, hex(address)
         self.ram[address] = value
 
@@ -112,7 +112,7 @@ class Audio:
         self.sweeping = routine == "sweep"
         self.pitch_writes = []
         self.ram[0x9f25] = 0 if self.sweeping else 1
-        pending = self.ram[self.events:self.events+7]
+        pending = self.ram[self.events:self.events+8]
         self.ram[0x1fe:0x200] = b"\xfe\xff"
         cpu = self.cpu
         cpu.sp, cpu.pc = 0xfd, self.labels["audio_" + routine]
@@ -125,8 +125,8 @@ class Audio:
             self.cycles.append(cpu.processorCycles - start)
         if routine in ("init", "stop", "tick"):
             beat = pending[5] if routine == "tick" else 0
-            pending = bytes((0, 0, 0, 0, 0, beat, 0))
-        assert self.ram[self.events:self.events+7] == pending
+            pending = bytes((0, 0, 0, 0, 0, beat, 0, 0))
+        assert self.ram[self.events:self.events+8] == pending
         if routine != "init":
             for levels in self.ramps:
                 assert levels == sorted(levels, reverse=levels[0] > levels[-1])
@@ -212,7 +212,7 @@ def check(chip):
     chip.call("init")
     muted = bytes(chip.regs)
     assert not any(muted[2::4]) and not any(muted[PSG_BYTES:])
-    assert muted[3:PSG_BYTES:4] == bytes.fromhex("c0 bf c0 c0 bf bf")
+    assert muted[3:PSG_BYTES:4] == bytes.fromhex("c0 bf c0 c0 bf bf bf")
     assert not any(chip.tick())
     assert all(len(ramp) == 1 for ramp in chip.ramps)
     idle = chip.cycles[-1]
@@ -220,24 +220,25 @@ def check(chip):
     chip.pitch(3, 1000)
     chip.pitch(4, 3000)
 
-    # Full seven-voice attack, followed by the independent envelope tails.
-    gains = [chip.tick((1, 1, 4, 1, 1, 2, 2))]
+    # Full eight-voice attack, followed by the independent envelope tails.
+    gains = [chip.tick((1, 1, 4, 1, 1, 2, 2, 1))]
     all_on = chip.cycles[-1]
     for n in range(89):
         if n:
             gains.append(chip.tick(bytes(6)) if n == 4 else chip.tick())
         if n < 16:
             chip.pitch(1, 1050 - 900 * (n + .5) / 16)
-        gates = [n == 0, n < 16, n < 63, n < 63, n < 88 and n % 8 < 4, n < 4, n == 0]
+            chip.pitch(6, 830 - 570 * (n + .5) / 16)
+        gates = [n == 0, n < 16, n < 63, n < 63, n < 88 and n % 8 < 4, n < 4, n == 0, n < 16]
         assert list(map(bool, gains[n])) == gates, n
-    for lane in (1, 2, 3, 5):
+    for lane in (1, 2, 3, 5, 7):
         levels = [row[lane] for row in gains]
         assert levels == sorted(levels, reverse=True)
     assert len([row for row in gains if row[4]]) == 44
 
     # Pause keeps the timers. A retrigger restarts the sweep without
     # resetting phase, even while the other effects remain audible.
-    chip.tick((1, 1, 2, 1, 1, 1, 1))
+    chip.tick((1, 1, 2, 1, 1, 1, 1, 1))
     # Simulate a partially played pulse. Pause freezes the unread bytes.
     del chip.fifo[:150]
     unread = bytes(chip.fifo)
@@ -252,7 +253,7 @@ def check(chip):
     assert all(chip.ramps[1]) and not chip.fifo  # Early gate-off.
 
     cases = 0
-    for events in product(range(2), range(2), (0, 1, 2, 4), range(2), range(2), range(3), range(3)):
+    for events in product(range(2), range(2), (0, 1, 2, 4), range(2), range(2), range(3), range(3), range(2)):
         chip.call("stop")
         assert chip.regs == muted
         actual = chip.tick(events)

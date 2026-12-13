@@ -18,7 +18,7 @@ void ending_begin(uint8_t lives, uint8_t tick, uint8_t shots, uint8_t lifetime)
         kind[FIRST_SHOT + i] = (shots & (1u << i)) ? lifetime : 0;
 }
 
-/* Keep the C layout and the two machines' different slot numbers private. */
+/* Keep the packed C layout private to this driver. */
 uint8_t ending_state[8];
 
 uint16_t ending_frame(void)

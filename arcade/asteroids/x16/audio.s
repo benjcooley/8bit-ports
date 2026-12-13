@@ -1,10 +1,10 @@
-; Asteroids effects at one update per display tick. The game sends seven
+; Asteroids effects at one update per display tick. The game sends eight
 ; byte latches. Separate noise voices keep a rock hit from cancelling a
 ; ship explosion on the same tick. The heartbeat uses mono PCM.
 ; Pitch, amplitude and VERA noise rates approximate the analogue circuits.
 ;
 ; IRQs masked, FX disabled. Clobbers A, X, Y and VERA address generator 0.
-; Six PSG voices occupy $1f9c0..$1f9d7. No zero page is reserved.
+; Seven PSG voices occupy $1f9c0..$1f9db. No zero page is reserved.
 .setcpu "65C02"
 .import ast_audio_events
 .export audio_init, audio_tick, audio_pause, audio_stop, audio_sweep
@@ -27,7 +27,9 @@ bonus  = 4
 beat   = 5
 siren  = 5                     ; PSG voice, independent of the PCM latch
 saucer = 6                     ; event index
-voices = 6
+enemy_event = 7
+enemy = 6
+voices = 7
 
 .segment "BSS"
 state:
@@ -58,6 +60,8 @@ initial:
     .byte 0, triangle
     .word 0                    ; saucer siren
     .byte 0, triangle
+    .word 0                    ; saucer fire
+    .byte 0, triangle
 .assert * - initial = 4 * voices, error, "Incomplete PSG voice table"
 
 ; The 1050 to 150 Hz sweep sampled at each frame's midpoint, in reverse.
@@ -65,6 +69,8 @@ shot_pitch:
     .repeat 16, tick
         .word 478 + 151 * tick
     .endrepeat
+enemy_pitch:                   ; 830 to 260 Hz at tick midpoints
+    .word 746,841,937,1033,1128,1224,1320,1415,1511,1606,1702,1798,1893,1989,2085,2180
 rock_pitch: .word 16106,8053,4027    ; 6000, 3000 and 1500 Hz noise clocks
 
 .include "thump.inc"
@@ -135,6 +141,7 @@ select_psg:
     rts
 
 consume:
+    stz ast_audio_events+enemy_event
     stz ast_audio_events+saucer
     ldx #bonus
 :   stz ast_audio_events,x
@@ -150,27 +157,34 @@ audio_tick:
     ldx #14
 :   stx target+thrust
 
-    lda ast_audio_events+shot
-    beq :+
-    lda #16
-    sta remaining+shot
-:   stz target+shot
-    lda remaining+shot
-    beq blast
-    dec remaining+shot
-    dec a
-    asl
-    tax
-    clc
-    adc remaining+shot
-    adc #2                     ; 3 * (ticks left) + 2
-    sta target+shot
-    lda #psg+4*shot
-    sta addr_l
-    lda shot_pitch,x
-    sta data0
-    lda shot_pitch+1,x
-    sta data0
+    ; The two shot gates can overlap. Each has its own pitch and fade.
+    .macro fire_sweep latch, voice, pitches
+        .local quiet
+        lda ast_audio_events+latch
+        beq :+
+        lda #16
+        sta remaining+voice
+:       stz target+voice
+        lda remaining+voice
+        beq quiet
+        dec remaining+voice
+        dec a
+        asl
+        tax
+        clc
+        adc remaining+voice
+        adc #2                 ; 3 * (ticks left) + 2
+        sta target+voice
+        lda #psg+4*voice
+        sta addr_l
+        lda pitches,x
+        sta data0
+        lda pitches+1,x
+        sta data0
+quiet:
+    .endmacro
+    fire_sweep shot, shot, shot_pitch
+    fire_sweep enemy_event, enemy, enemy_pitch
 
 blast:
     lda ast_audio_events+rock

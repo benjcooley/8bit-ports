@@ -1,6 +1,6 @@
 # Asteroids on Wildbits K2
 
-This [one-player preview](../UNFINISHED.md) boots directly into a game
+This [preview](../UNFINISHED.md) boots directly into a game
 with three ships. The native 65816 program, sprite patterns and sound
 driver travel together in one PGZ.
 
@@ -32,6 +32,7 @@ emulators/wildbitsk2-emu/target/release/k2emu build/asteroids-k2/asteroids-k2.pg
 | Pause or resume | P |
 | Reset game and clear scores | R |
 | Add a credit and play again | 5, then 1 or Enter |
+| Start alternating play during the opening game or after game over | Tap 5 twice, then 2 |
 
 On a qualifying score, turn to choose a letter. Hold H or Shift for
 three ticks and release between letters. After entry or timeout, the
@@ -47,15 +48,16 @@ VICKY draws the objects, digits and lettering with 16- and 32-pixel
 sprites. Matching poses share a pattern. The guest runs without a
 vector display list or an arcade CPU image.
 
-The measured 85,248-byte PGZ contains 7,809 bytes of code, 1,120 bytes
+The measured 86,758-byte PGZ contains 9,239 bytes of code, 1,200 bytes
 of constants and 76,288 bytes of sprite patterns, plus the loader and
-segment headers. The linked program reserves 156 direct-page bytes
-and 308 bytes of ordinary uninitialized storage.
+segment headers. The linked program reserves 168 direct-page bytes
+and 581 bytes of ordinary uninitialized storage.
 
 [The sound driver](sound.c) uses the two PSGs. A periodic pulse produces
 the two low heartbeat notes. The sirens and shot sweeps advance twice
-per frame. Thrust and breaking rocks share one noise channel, with the
-louder effect taking priority.
+per frame. A saucer shot borrows one of the two siren channels while
+the other keeps playing. Thrust and breaking rocks share one noise
+channel, with the louder effect taking priority.
 
 ## Checks
 
@@ -66,11 +68,12 @@ python3 ports/arcade/asteroids/k2/run.py --check
 ```
 
 [The replay](check.py) sends PS/2 input to the release K2 emulator and
-compares all 11,521 RGB frames with images constructed from a host C
+compares all 15,550 RGB frames with images constructed from a host C
 trace. It tests steering, firing, alternate keys, pause and resume,
 reset, saucers, a wave clear at 2,080 points, loss of all ships, score
-entry, a credited restart and the timeout to attract mode. The WAV
-checks cover silence on boot, pause and attract, audible play, and the
+entry for both players, six alternating turns, a credited restart and
+the timeout to attract mode. The WAV checks cover silence on boot,
+pause and attract, the falling sweep across six saucer shots, and the
 81.95 and 87.73 Hz heartbeat notes.
 
 The expected images share the generated patterns with the guest.
