@@ -602,10 +602,13 @@ static void host_title_next_cmd(void)
 static void host_title_step(void)
 {
     uint8_t c;
+    uint8_t anim_step;
     const host_attract_cmd_t *cmd;
 
     ++host_title_tick;
     ++host_title_scene_tick;
+    /* Exact in-game agent cadence: im_state.speed_val == 3 (every 3 frames = 20 Hz). */
+    anim_step = (uint8_t)((host_title_tick % 3u) == 0u);
 
     if (host_title_scene >= HOST_ATTRACT_CREDITS_SCENE) {
         /* Long 10-second display of the authentic 3-box 1984 US Epyx title screen
@@ -633,7 +636,7 @@ static void host_title_step(void)
         if (host_title_ax[0] == target) {
             host_title_pose = 0x0eu;
             host_title_next_cmd();
-        } else if ((host_title_tick & 1u) == 0u) {
+        } else if (anim_step != 0u) {
             uint8_t want_dir = (target < host_title_ax[0]) ? 1u : 0u;
             if (host_title_dir != want_dir) {
                 host_title_dir = want_dir;
@@ -708,7 +711,7 @@ static void host_title_step(void)
     case AT_JUMP_ROB: {
         uint8_t ri = (cmd->param < 2u) ? cmd->param : 0u;
         host_title_dir = 0u;
-        if ((host_title_tick & 1u) == 0u) {
+        if (anim_step != 0u) {
             if (host_title_pose >= 0x10u) {
                 host_title_advance_jump();
                 if (host_title_pose < 0x10u) {
@@ -720,7 +723,7 @@ static void host_title_step(void)
                     ? 0x0du : (uint8_t)(host_title_pose - 1u);
                 host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
                 if (host_title_rob_x[ri] > host_title_ax[0] &&
-                    (host_title_rob_x[ri] - host_title_ax[0]) <= 50u) {
+                    (host_title_rob_x[ri] - host_title_ax[0]) <= 54u) {
                     host_title_pose = 0x1bu; /* Launch authentic 1984 somersault over robot! */
                     host_title_phase = 1u;
                 } else if (host_title_ax[0] >= 310u) {
@@ -733,7 +736,7 @@ static void host_title_step(void)
     }
     case AT_JUMP_FWD:
         host_title_dir = 0u;
-        if ((host_title_tick & 1u) == 0u) {
+        if (anim_step != 0u) {
             if (host_title_phase == 0u) {
                 host_title_pose = 0x1bu;
                 host_title_phase = 1u;
@@ -750,7 +753,7 @@ static void host_title_step(void)
         uint16_t zap_x = (uint16_t)cmd->arg * 2u;
         if (host_title_phase == 0u) {
             host_title_dir = 0u;
-            if ((host_title_tick & 1u) == 0u) {
+            if (anim_step != 0u) {
                 host_title_pose = (host_title_pose == 0u || host_title_pose >= 0x0eu)
                     ? 0x0du : (uint8_t)(host_title_pose - 1u);
                 host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
@@ -788,7 +791,7 @@ static void host_title_step(void)
     }
     case AT_EXIT_RIGHT:
         host_title_dir = 0u;
-        if ((host_title_tick & 1u) == 0u) {
+        if (anim_step != 0u) {
             host_title_pose = (host_title_pose == 0u || host_title_pose >= 0x0eu)
                 ? 0x0du : (uint8_t)(host_title_pose - 1u);
             host_title_set_agent_standing((uint16_t)(host_title_ax[0] + 5u));
