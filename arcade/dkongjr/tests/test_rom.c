@@ -2,12 +2,19 @@
  * the independent 6502 and Z80 runners, never part of the translated code. */
 #include <assert.h>
 #include <stdint.h>
+#include <stddef.h>
 
-static uint8_t sound[11], commands, commits;
+static uint8_t sound[11], commands, commits, step_writes, step_value, board_steps;
 
 static void sound_command(uint8_t id, uint8_t value)
 {
-    assert(id == commands && id < sizeof sound && !commits);
+    if (id == 11u) {
+        assert(!commits && !step_writes && (commands == 0u || commands == 11u));
+        step_value = value;
+        ++step_writes;
+        return;
+    }
+    assert(id == commands && id < sizeof sound && !commits && !step_writes);
     sound[commands++] = value;
 }
 
@@ -28,7 +35,20 @@ static void step(void)
     uint8_t op = cpu.memory[cpu.pc];
     uint8_t next = cpu.memory[cpu.pc + 1u];
     assert(cpu.executable[cpu.pc]);
-    if (op == 0x17u) { /* RLA */
+    if (cpu.pc == 0x0be6u) ++board_steps;
+    if (op == 0x1fu) { /* RRA */
+        uint8_t old = cpu.a;
+        cpu.a = (uint8_t)((old >> 1) | ((cpu.f & Z80_C) << 7));
+        cpu.f = (uint8_t)((cpu.f & (Z80_S | Z80_Z)) | (old & 1u));
+        ++cpu.pc;
+    } else if (op == 0xf6u) { /* OR immediate */
+        cpu.a |= next;
+        z80_flags(&cpu, cpu.a, 0u);
+        cpu.pc += 2u;
+    } else if (op == 0xcbu && next == 0x92u) { /* RES 2,D */
+        cpu.d &= 0xfbu;
+        cpu.pc += 2u;
+    } else if (op == 0x17u) { /* RLA */
         uint8_t previous = cpu.a;
         cpu.a = (uint8_t)((previous << 1) | (cpu.f & Z80_C));
         cpu.f = (uint8_t)((cpu.f & (Z80_S | Z80_Z)) | (previous >> 7));
@@ -48,8 +68,8 @@ static void step(void)
         cpu.a |= op == 0xb0u ? cpu.b : cpu.c;
         z80_flags(&cpu, cpu.a, 0u);
         ++cpu.pc;
-    } else if (op == 0xcbu && (next == 0x7eu || next == 0x60u || next == 0x77u || next == 0x7fu)) {
-        /* BIT 7,(HL), BIT 4,B or BIT 6/7,A */
+    } else if (op == 0xcbu && (next == 0x7eu || next == 0x50u || next == 0x60u || next == 0x77u || next == 0x7fu)) {
+        /* BIT 7,(HL), BIT 2/4,B or BIT 6/7,A */
         uint8_t bit = *z80_reg(&cpu, next & 7u) & (1u << ((next >> 3) & 7u));
         cpu.f = (uint8_t)((cpu.f & Z80_C) | Z80_H | (bit ? bit & Z80_S : Z80_Z));
         cpu.pc += 2u;
@@ -112,6 +132,8 @@ static uint16_t poll(void)
 static void begin(void)
 {
     memset(&dkjr_game, 0xa5, sizeof(dkjr_game));
+    memset(&dkjr_player, 0, sizeof dkjr_player);
+    dkjr_game.popup_phase = 0u;
     dkjr_game.write_offset = dkjr_game.read_offset = 0u;
     memset(dkjr_game.tasks, 0xff, sizeof(dkjr_game.tasks));
     dkjr_game.no_credit = 0u;
@@ -123,8 +145,6 @@ static void begin(void)
 
 #define STATE_BYTES(X) \
     X(wait, 0x6009) X(phase, 0x600a) X(stage, 0x6227) \
-    X(player.active, 0x6200) X(player.x, 0x6203) X(player.y, 0x6205) \
-    X(player.pose, 0x6207) X(player.palette, 0x6208) X(player.timer, 0x620f) \
     X(no_credit, 0x6007) X(lives, 0x6228) X(level, 0x6229) \
     X(score_player, 0x600d) X(bonus, 0x6021) X(awarded, 0x622d) \
     X(two_player, 0x600f) X(idle_counter, 0x6019) X(frame, 0x601a) \
@@ -135,15 +155,62 @@ static void begin(void)
     X(credits, 0x6001) X(coins, 0x6002) X(coin_armed, 0x6003) \
     X(coins_needed, 0x6024) X(credits_given, 0x6025) \
     X(tune_gate, 0x6088) X(tune, 0x6089) X(accent, 0x608a) \
-    X(accent_ticks, 0x608b) X(music, 0x608c) X(aux_ticks, 0x608d)
+    X(accent_ticks, 0x608b) X(music, 0x608c) X(aux_ticks, 0x608d) \
+    X(step_voice, 0x7d07) X(blink_palette, 0x6a3a) X(popup_phase, 0x6340) \
+    X(popup_ticks, 0x6341) X(popup_x, 0x6a30) X(idle_x, 0x6a28)
+
+#define PLAYER_BYTES(X) \
+    X(active, 0x6200) X(x, 0x6203) X(y, 0x6205) \
+    X(pose, 0x6207) X(palette, 0x6208) X(timer, 0x620f) \
+    X(stride, 0x6202) X(x_fraction, 0x6204) X(y_fraction, 0x6206) \
+    X(takeoff_y, 0x620e) X(horizontal.whole, 0x6210) X(horizontal.fraction, 0x6211) \
+    X(lift.whole, 0x6212) X(lift.fraction, 0x6213) X(flight_ticks, 0x6214) \
+    X(climbing, 0x6215) X(airborne, 0x6216) X(jump_locked, 0x6217) \
+    X(saved_lock, 0x6218) X(recovery_ticks, 0x621e) X(riding_platform, 0x6398) \
+    X(jump_grip, 0x6a8c) X(grip_blocked, 0x6aa2)
 
 static const uint16_t score_start[3] = { 0x7781u, 0x7521u, 0x7641u };
 static dkjr_game_t before;
+static dkjr_player_t previous_player;
+
+/* The independent timing runner replays the same motion cases on the
+ * original CPU. Share only field locations, never translated decisions. */
+static void write_layout(void)
+{
+    uint8_t sizes[] = { sizeof before, sizeof previous_player };
+    size_t i;
+    uint16_t addresses[sizeof before + sizeof previous_player] = { 0 };
+#define GAME_ADDRESS(field, address) addresses[offsetof(dkjr_game_t, field)] = address;
+    STATE_BYTES(GAME_ADDRESS)
+#undef GAME_ADDRESS
+#define PLAYER_ADDRESS(field, address) addresses[sizeof before + offsetof(dkjr_player_t, field)] = address;
+    PLAYER_BYTES(PLAYER_ADDRESS)
+#undef PLAYER_ADDRESS
+    for (i = 0u; i < 4u; ++i) {
+        addresses[offsetof(dkjr_game_t, first) + i] = (uint16_t)(0x694cu + i);
+        addresses[offsetof(dkjr_game_t, second) + i] = (uint16_t)(0x6954u + i);
+    }
+    for (i = 0u; i < 7u; ++i)
+        addresses[offsetof(dkjr_game_t, effect_ticks) + i] = (uint16_t)(0x6080u + i);
+    assert(fwrite(sizes, sizeof sizes, 1, stdout) == 1);
+    for (i = 0u; i < sizeof addresses / sizeof addresses[0]; ++i) {
+        uint8_t pair[2] = {(uint8_t)addresses[i], (uint8_t)(addresses[i] >> 8)};
+        assert(fwrite(pair, sizeof pair, 1, stdout) == 1);
+    }
+}
+
 static void load_state(void)
 {
     uint8_t *m = cpu.memory;
     unsigned i;
     before = dkjr_game;
+    previous_player = dkjr_player;
+    commands = commits = step_writes = board_steps = 0u;
+    m[0x6a9e] = 0u; /* no scripted input */
+    m[0x6a8b] = 0u; /* no special platform */
+#define LOAD_PLAYER(field, address) m[address] = previous_player.field;
+    PLAYER_BYTES(LOAD_PLAYER)
+#undef LOAD_PLAYER
 #define LOAD(field, address) m[address] = before.field;
     STATE_BYTES(LOAD)
 #undef LOAD
@@ -169,6 +236,11 @@ static void check(uint16_t entry, uint32_t input, uint16_t result)
 #define CHECK(field, address) assert(dkjr_game.field == m[address]);
     STATE_BYTES(CHECK)
 #undef CHECK
+#define CHECK_PLAYER(field, address) assert(dkjr_player.field == m[address]);
+    PLAYER_BYTES(CHECK_PLAYER)
+#undef CHECK_PLAYER
+    assert(step_writes == board_steps);
+    if (step_writes) assert(step_value == m[0x7d07]);
     assert(memcmp(&dkjr_game.first, m + 0x694c, 4u) == 0);
     assert(memcmp(&dkjr_game.second, m + 0x6954, 4u) == 0);
     assert(dkjr_game.write_offset + 0xc0u == m[0x60b0]);
@@ -188,7 +260,9 @@ static void check(uint16_t entry, uint32_t input, uint16_t result)
             (uint8_t)result, (uint8_t)(result >> 8) };
         assert(fwrite(header, sizeof(header), 1, stdout) == 1);
         assert(fwrite(&before, sizeof(before), 1, stdout) == 1);
+        assert(fwrite(&previous_player, sizeof previous_player, 1, stdout) == 1);
         assert(fwrite(&dkjr_game, sizeof(dkjr_game), 1, stdout) == 1);
+        assert(fwrite(&dkjr_player, sizeof dkjr_player, 1, stdout) == 1);
     }
     ++cases;
 }
@@ -213,7 +287,7 @@ static uint8_t actions(uint8_t stick)
 }
 
 /* Execute the actual NMI, including its inline restart tables. At phase 12
- * stop at the first instruction of active play, before any movement. */
+ * stop after player movement and before the first enemy update. */
 static void check_frame(uint8_t p1, uint8_t p2, uint8_t system)
 {
     static const uint16_t sound_ports[] = {
@@ -229,12 +303,12 @@ static void check_frame(uint8_t p1, uint8_t p2, uint8_t system)
     cpu.sp = 0x6c00u;
     z80_push(&cpu, 0xffffu);
     cpu.pc = 0x0066u;
-    while (cpu.pc != 0xffffu && cpu.pc != 0x197au) {
-        assert(++steps < 512u);
+    while (cpu.pc != 0xffffu && cpu.pc != 0x1983u) {
+        assert(++steps < 1024u);
         step();
     }
     if (before.phase == 12u) {
-        assert(cpu.pc == 0x197au && z80_word(&cpu, cpu.sp) == 0x00d2u);
+        assert(cpu.pc == 0x1983u && z80_word(&cpu, cpu.sp) == 0x00d2u);
     } else {
         assert(before.phase == 11u && cpu.pc == 0xffffu && cpu.sp == 0x6c00u);
         assert(cpu.memory[0x7d84] == 1u);
@@ -291,23 +365,135 @@ static void frame_cases(void)
             dkjr_game.phase = 11u;
             dkjr_game.stage = (uint8_t)stage;
             dkjr_game.wait = waits[i];
-            dkjr_game.player.active = 0u;
+            dkjr_player.active = 0u;
             dkjr_game.paused = 0u;
             dkjr_game.frame = 1u;
             dkjr_game.last_frame = 1u;
             while (ticks--) {
                 check_frame(0x10u, 0u, 0u);
                 if (!ticks) {
-                    assert(dkjr_game.player.active && dkjr_game.tasks[0] == 6u);
+                    assert(dkjr_player.active && dkjr_game.tasks[0] == 6u);
                     check_task();
                     assert(dkjr_game.read_offset == 2u);
-                } else assert(!dkjr_game.player.active);
+                } else assert(!dkjr_player.active);
                 check_task();
                 check_task();
             }
             assert(dkjr_game.phase == 12u);
             check_frame(0x11u, 0u, 0u);
         }
+    }
+}
+
+/* Exercise the complete $1AC3 call for fixed ground with an uncluttered
+ * board. The case group accompanies the trace for per-path timing. */
+static void check_move(uint8_t group)
+{
+    load_state();
+    run(0x1ac3u);
+    dkjr_move_player();
+    check(0x1ac3u, group, 0u);
+}
+
+static void motion_cases(void)
+{
+    unsigned x, y, stage, i, j;
+    for (x = 0u; x < 256u; ++x) {
+        for (y = 0u; y < 256u; ++y) {
+            /* Every pixel, with and without the upper-left wall. */
+            for (stage = 1u; stage <= 3u; stage += 2u) {
+                begin();
+                dkjr_game.stage = (uint8_t)stage;
+                dkjr_game.input = DKJR_LEFT;
+                dkjr_player.x = (uint8_t)x;
+                dkjr_player.y = (uint8_t)y;
+                dkjr_player.timer = 1u;
+                check_move(0u);
+            }
+            /* Every raw input byte against every previous pose. Use nonzero
+             * fractional state to catch missing clears on a jump edge. */
+            begin();
+            dkjr_game.stage = 2u;
+            dkjr_game.input = (uint8_t)x;
+            dkjr_player.pose = (uint8_t)y;
+            dkjr_player.x = 0x80u;
+            dkjr_player.y = 0x90u;
+            dkjr_player.x_fraction = dkjr_player.y_fraction = 0x81u;
+            dkjr_player.horizontal.whole = 0x55u;
+            dkjr_player.horizontal.fraction = 0x22u;
+            dkjr_player.grip_blocked = 1u;
+            dkjr_player.flight_ticks = 0xffu;
+            check_move((x & 128u) ? 1u : 2u);
+        }
+        /* Both directions, every stride and every byte timer. Include
+         * the upper ledge and the jump lock's alternate sound selection. */
+        for (i = 0u; i < 5u; ++i) {
+            for (j = 0u; j < 4u; ++j) {
+                begin();
+                dkjr_game.stage = 4u;
+                dkjr_game.input = (uint8_t)((j & 1u) ? DKJR_RIGHT : DKJR_LEFT);
+                dkjr_player.x = 0x80u;
+                dkjr_player.y = 0x48u;
+                dkjr_player.timer = (uint8_t)x;
+                dkjr_player.stride = (uint8_t)i;
+                if (j & 2u) {
+                    dkjr_game.input |= DKJR_JUMP_EDGE;
+                    dkjr_player.jump_locked = dkjr_player.climbing = 1u;
+                }
+                check_move(3u);
+            }
+        }
+        for (i = 0u; i < 4u; ++i) {
+            begin();
+            dkjr_game.stage = 3u;
+            dkjr_game.input = (uint8_t)i;
+            dkjr_player.x = (uint8_t)x;
+            dkjr_player.y = 0x80u;
+            dkjr_player.timer = 1u;
+            check_move(4u);
+
+            begin();
+            dkjr_game.stage = 1u;
+            dkjr_game.input = DKJR_RIGHT;
+            dkjr_player.x = 0x80u;
+            dkjr_player.pose = 0x8fu;
+            dkjr_player.stride = 4u;
+            dkjr_player.climbing = (uint8_t)(i & 1u);
+            dkjr_player.saved_lock = (uint8_t)(i >> 1);
+            dkjr_player.recovery_ticks = (uint8_t)x;
+            if (x != 0u) check_move(5u);
+        }
+        for (i = 0u; i < 3u; ++i) {
+            begin();
+            dkjr_game.stage = 3u;
+            dkjr_game.phase = DKJR_PLAY;
+            dkjr_game.frame = (uint8_t)x;
+            dkjr_game.paused = 0u;
+            dkjr_game.popup_phase = 2u;
+            dkjr_game.popup_ticks = (uint8_t)x;
+            dkjr_player.pose = i == 0u ? 4u : (i == 1u ? 0x84u : 5u);
+            check_frame(0u, 0u, 0u);
+        }
+    }
+
+    /* The driver supplies a prepared stage. Walk out, turn, walk back and
+     * take off. The input ports are the only stimulus after spawn. */
+    for (stage = 1u; stage <= 4u; ++stage) {
+        begin();
+        dkjr_game.phase = DKJR_SPAWN;
+        dkjr_game.wait = 1u;
+        dkjr_game.stage = (uint8_t)stage;
+        dkjr_game.paused = 0u;
+        dkjr_game.held = 0u;
+        check_frame(0u, 0u, 0u);
+        check_task();
+        for (i = 0; i < 128u; ++i) {
+            check_frame(i < 64u ? 1u : 2u, 0u, 0u);
+            check_task();
+        }
+        assert(dkjr_player.x == (stage == 3u ? 0x30u : 0x18u));
+        check_frame(0x12u, 0u, 0u);
+        assert(dkjr_player.airborne && dkjr_player.horizontal.whole == 0xffu);
     }
 }
 
@@ -467,6 +653,7 @@ static void idle_cases(void)
             dkjr_game.stage = 1u;
             dkjr_game.paused = 0u;
             dkjr_game.delay = 1u;
+            dkjr_player.active = 1u;
             dkjr_game.mode = (uint8_t)i;
             dkjr_game.remaining = (uint8_t)j;
             dkjr_game.idle_counter = (uint8_t)j;
@@ -476,7 +663,7 @@ static void idle_cases(void)
         for (j = 0; j < 4u; ++j) {
             begin();
             dkjr_game.stage = (uint8_t)i;
-            dkjr_game.player.active = (uint8_t)(j & 1u);
+            dkjr_player.active = (uint8_t)(j & 1u);
             dkjr_game.paused = (uint8_t)(j >> 1);
             dkjr_game.delay = 1u;
             dkjr_game.mode = 3u;
@@ -497,7 +684,8 @@ int main(int argc, char **argv)
     snapshots = argc == 2 && strcmp(argv[1], "--snapshots") == 0;
     assert(fread(cpu.memory, 1u, 0x6000u, stdin) == 0x6000u);
     memset(cpu.executable, 1, 0x6000u);
-    assert(sizeof(dkjr_game_t) == 167u);
+    assert(sizeof(dkjr_game_t) == 167u && sizeof(dkjr_player_t) == 23u);
+    if (snapshots) write_layout();
     idle_cases();
     queue_cases();
     score_cases();
@@ -514,9 +702,9 @@ int main(int argc, char **argv)
             dkjr_game.wait = (uint8_t)j;
             dkjr_game.phase = (uint8_t)i;
             check_setup();
-            dkjr_game.player.pose = (uint8_t)i;
-            dkjr_game.player.x = (uint8_t)j;
-            dkjr_game.player.y = (uint8_t)(i + j);
+            dkjr_player.pose = (uint8_t)i;
+            dkjr_player.x = (uint8_t)j;
+            dkjr_player.y = (uint8_t)(i + j);
             load_state();
             run(0x40aau);
             dkjr_player_sprites();
@@ -555,6 +743,7 @@ int main(int argc, char **argv)
     assert(cases == 565578u);
     frame_cases();
     assert(cases == 637314u);
+    motion_cases();
     fprintf(stderr, "ROM agreement for %u state and result comparisons\n", cases);
     return 0;
 }

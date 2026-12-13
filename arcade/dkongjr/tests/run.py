@@ -66,6 +66,8 @@ def main():
         if not args.native:
             subprocess.run([exe], input=image, check=True)
             return
+        program_path = temp / "program.bin"
+        program_path.write_bytes(image)
         traces = temp / "traces"
         with traces.open("wb") as output:
             subprocess.run([exe, "--snapshots"], input=image, stdout=output, check=True)
@@ -73,17 +75,24 @@ def main():
         subprocess.run(["rustc", "--edition=2021", "-O", HERE / "native.rs",
                         "-o", runner], check=True)
         for cpu in ("z80", "6502"):
-            for mode in ("-O1", "-O0"):
-                binary = temp / f"{cpu}{mode}.bin"
+            variants = [("-O1", []), ("-O0", [])]
+            if cpu == "6502":
+                variants.append(("-O1", ["-DDKJR_PLAYER_IN_RAM", "--debug-contracts"]))
+            for mode, flags in variants:
+                suffix = "-ram" if flags else ""
+                binary = temp / f"{cpu}{mode}{suffix}.bin"
                 subprocess.run([args.cc8b, "--whole-program", "--target", cpu,
-                                "--link", mode, HERE.parent / "dkongjr_arcade.c",
+                                "--link", mode, *flags, HERE.parent / "dkongjr_arcade.c",
                                 "-o", binary], check=True)
                 layout = json.loads(binary.with_suffix(".json").read_text())
+                if cpu == "6502" and layout["zero_page_bss_bytes"] != (0 if flags else 23):
+                    raise ValueError("Player storage differs from requested build")
                 if layout["initialized_ram_bytes"]:
                     raise ValueError("Unexpected RAM initializer")
                 with traces.open("rb") as source:
                     subprocess.run([runner, cpu, binary, str(layout["rom_origin"]),
-                                    str(layout["ram_origin"]), str(layout["ram_bytes"])],
+                                    str(layout["ram_origin"]), str(layout["ram_bytes"]),
+                                    *([program_path] if cpu == "z80" and mode == "-O1" else [])],
                                    stdin=source, check=True)
 
 

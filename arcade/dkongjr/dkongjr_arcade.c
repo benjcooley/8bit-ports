@@ -1,10 +1,9 @@
-/* Donkey Kong Jr. (Nintendo, 1982), main CPU spawn frames and foreground loop.
+/* Donkey Kong Jr. (Nintendo, 1982), main CPU turn, player movement and foreground work.
  * Addresses mark the original operations for comparison with local listings.
  */
 #include <stdint.h>
 #include <cc8b.h>
 #include <cc8b_hw.h>
-#include <cc8b_hw_audio.h>
 
 enum {
     DKJR_SPAWN = 11, DKJR_PLAY = 12,
@@ -12,7 +11,7 @@ enum {
     DKJR_JUMP = 16, DKJR_JUMP_EDGE = 128,
     DKJR_SHOW_CREDITS = 4, DKJR_SHOW_LIVES = 6,
     DKJR_EFFECTS = 7, DKJR_AUX_GATE = 7, DKJR_TUNE = 8,
-    DKJR_TUNE_GATE = 9, DKJR_MUSIC = 10
+    DKJR_TUNE_GATE = 9, DKJR_MUSIC = 10, DKJR_STEP_VOICE = 11
 };
 
 /* Display bindings and state layout. The default sparse outputs keep their
@@ -22,13 +21,26 @@ typedef struct {
     uint8_t x, code, palette, y;
 } dkjr_sprite_t;
 
+/* Velocities are signed 8.8 bit patterns. The board stores the integer
+ * byte first and adds the two fractions before propagating carry. */
+typedef struct {
+    uint8_t whole, fraction;
+} dkjr_velocity_t;
+
 typedef struct {
     uint8_t active, x, y, pose, palette, timer;  /* $6200,03,05,07,08,0F */
+    uint8_t stride, x_fraction, y_fraction;      /* $6202,04,06 */
+    uint8_t takeoff_y;                          /* $620E */
+    dkjr_velocity_t horizontal, lift;            /* $6210..13 */
+    uint8_t flight_ticks, climbing, airborne;    /* $6214..16 */
+    uint8_t jump_locked, saved_lock;            /* $6217..18 */
+    uint8_t recovery_ticks;                     /* $621E */
+    uint8_t riding_platform;                    /* $6398 */
+    uint8_t jump_grip, grip_blocked;            /* $6A8C, $6AA2 */
 } dkjr_player_t;
 
 typedef struct {
     uint8_t wait, phase, stage;                 /* $6009, $600A, $6227 */
-    dkjr_player_t player;
 #ifndef EB_HW_SPRITE_WRITE
     dkjr_sprite_t first, second;                /* $694C, $6954 */
 #endif
@@ -58,9 +70,20 @@ typedef struct {
     uint8_t effect_ticks[DKJR_EFFECTS];         /* $6080..86 */
     uint8_t tune_gate, tune, accent;            /* $6088..8A */
     uint8_t accent_ticks, music, aux_ticks;     /* $608B..8D */
+    uint8_t step_voice;                         /* $7D07, walk vs climb */
+    uint8_t blink_palette;                      /* $6A3A */
+    uint8_t popup_phase, popup_ticks;           /* $6340..41 */
+    uint8_t popup_x, idle_x;                    /* $6A30, $6A28 */
 } dkjr_game_t;
 
-static dkjr_game_t dkjr_game;
+/* Only the moving player requests fast storage. The queue and the output
+ * records stay in ordinary RAM regardless of where the player lands. */
+static CC8B_BSS dkjr_game_t dkjr_game;
+#ifdef DKJR_PLAYER_IN_RAM
+static CC8B_BSS dkjr_player_t dkjr_player;
+#else
+static CC8B_HOT dkjr_player_t dkjr_player;
+#endif
 
 /* The display advances by -32 cells per column. Keep sparse output for
  * reference probes, or send it straight to the target's tile writer.
@@ -98,23 +121,25 @@ typedef uint8_t dkjr_score_cell_t;
 /* Four bytes per original sprite slot, starting at $6900. */
 #ifdef EB_HW_SPRITE_WRITE
 #define DKJR_PLAYER_PAIR(primary, partner, spacing) { \
-    EB_HW_SPRITE_WRITE(19u, (uint8_t)(dkjr_game.player.x + (spacing)), \
-        dkjr_game.player.y, (primary), 7u); \
-    EB_HW_SPRITE_WRITE(21u, (uint8_t)(dkjr_game.player.x - (spacing)), \
-        dkjr_game.player.y, (partner), 7u); \
+    EB_HW_SPRITE_WRITE(19u, (uint8_t)(dkjr_player.x + (spacing)), \
+        dkjr_player.y, (primary), 7u); \
+    EB_HW_SPRITE_WRITE(21u, (uint8_t)(dkjr_player.x - (spacing)), \
+        dkjr_player.y, (partner), 7u); \
 }
 #else
 #define DKJR_PLAYER_PAIR(primary, partner, spacing) { \
-    dkjr_game.first.x = (uint8_t)(dkjr_game.player.x + (spacing)); \
-    dkjr_game.second.x = (uint8_t)(dkjr_game.player.x - (spacing)); \
+    dkjr_game.first.x = (uint8_t)(dkjr_player.x + (spacing)); \
+    dkjr_game.second.x = (uint8_t)(dkjr_player.x - (spacing)); \
     dkjr_game.first.code = (primary); \
     dkjr_game.second.code = (partner); \
     dkjr_game.first.palette = 7u; \
     dkjr_game.second.palette = 7u; \
-    dkjr_game.first.y = dkjr_game.player.y; \
-    dkjr_game.second.y = dkjr_game.player.y; \
+    dkjr_game.first.y = dkjr_player.y; \
+    dkjr_game.second.y = dkjr_player.y; \
 }
 #endif
+
+#include <cc8b_hw_output.h>
 
 /* $0291..02A3. An empty slot has bit 7 set in its first byte. Keep the
  * offsets relative to the queue so that $FE wraps back to $C0 as 62 -> 0. */
@@ -308,7 +333,7 @@ static void dkjr_idle_sprite(void)
     uint8_t stage = (uint8_t)((dkjr_game.stage - 1u) & 7u);
     uint8_t code;
     /*@ prove(stage < 8u); @*/
-    if (stage >= 2u || (dkjr_game.player.active & 1u) == 0u ||
+    if (stage >= 2u || (dkjr_player.active & 1u) == 0u ||
         (dkjr_game.paused & 1u) != 0u) return;
     --dkjr_game.delay;
     if (dkjr_game.delay != 0u) return;
@@ -373,14 +398,14 @@ uint16_t dkjr_start_coordinates(uint8_t stage)
     return 0xf018u;
 }
 
-/* $40AA..40F3. Each half is eight pixels from the center. The program
- * tests bit 7 of the derived code after adding $64, including byte wrap. */
+/* $40AA..40F3. Each half sits eight pixels from center. Adding $64 to
+ * the full pose keeps the low seven bits of the sum. OR restores the
+ * original flip bit while preserving a carry into bit 7 from the index. */
 void dkjr_player_sprites(void)
 {
-    uint8_t pose = dkjr_game.player.pose;
-    uint8_t code = (uint8_t)(((pose & 0x7fu) + 0x64u) | (pose & 0x80u));
-    uint8_t offset = 8u;
-    if ((code & 0x80u) != 0u) offset = 0xf8u;
+    uint8_t pose = dkjr_player.pose;
+    uint8_t code = (uint8_t)((pose + 0x64u) | (pose & 0x80u));
+    uint8_t offset = (code & 0x80u) != 0u ? 0xf8u : 8u;
     DKJR_PLAYER_PAIR(pose, code, offset);
 }
 
@@ -392,16 +417,127 @@ uint16_t dkjr_setup_player(void)
     --dkjr_game.wait;
     if (dkjr_game.wait != 0u) return 0u;
     coordinates = dkjr_start_coordinates(dkjr_game.stage);
-    dkjr_game.player.active = 1u;
-    dkjr_game.player.x = (uint8_t)coordinates;
-    dkjr_game.player.y = (uint8_t)(coordinates >> 8);
-    dkjr_game.player.pose = 5u;
-    dkjr_game.player.palette = 7u;
-    dkjr_game.player.timer = 1u;
+    dkjr_player.active = 1u;
+    dkjr_player.x = (uint8_t)coordinates;
+    dkjr_player.y = (uint8_t)(coordinates >> 8);
+    dkjr_player.pose = 5u;
+    dkjr_player.palette = 7u;
+    dkjr_player.timer = 1u;
     dkjr_player_sprites();
     ++dkjr_game.phase;
     dkjr_enqueue(DKJR_SHOW_LIVES, 1u);
     return 0x0601u;
+}
+
+/* $1B6E..1BB1, $3A59, $5812. Right wins on a simultaneous press.
+ * Horizontal speed is half a pixel per tick in either direction. Lift
+ * starts at 1 + 72/256 pixels. The first position change is next tick. */
+static void dkjr_launch_jump(void)
+{
+    dkjr_player.grip_blocked = 0u;
+    dkjr_player.airborne = 1u;
+    dkjr_player.jump_grip = 1u;
+    dkjr_player.riding_platform = 0u;
+    dkjr_player.horizontal.whole = 0u;
+    dkjr_player.horizontal.fraction = 0u;
+    if ((dkjr_game.input & (DKJR_RIGHT | DKJR_LEFT)) != 0u) {
+        dkjr_player.horizontal.fraction = 0x80u;
+        if ((dkjr_game.input & DKJR_RIGHT) == 0u) dkjr_player.horizontal.whole = 0xffu;
+    }
+    dkjr_player.lift.whole = 1u;
+    dkjr_player.lift.fraction = 0x48u;
+    dkjr_player.flight_ticks = 0u;
+    dkjr_player.x_fraction = 0u;
+    dkjr_player.y_fraction = 0u;
+    dkjr_player.pose = (uint8_t)((dkjr_player.pose & 0x80u) | 0x0eu);
+    dkjr_player.takeoff_y = dkjr_player.y;
+    dkjr_game.effect_ticks[1] = 3u;
+}
+
+/* $3009..3049 rotates packed two-bit poses. The stored fourth position is
+ * 4, displayed as pose zero. Reversing direction retraces the same cycle.
+ * The two rows decode the original $B4 (left) and $1E (right) rotations. */
+static const uint8_t dkjr_left_stride[5] = {1u, 4u, 0u, 2u, 2u};
+static const uint8_t dkjr_right_stride[5] = {2u, 0u, 4u, 1u, 1u};
+
+/* $1C8F..1CF1, $11FA. Three ticks move one pixel each. The fourth
+ * changes the pose in place. The upper ledge clamps X only on this tick. */
+static void dkjr_walk(uint8_t right)
+{
+    if (dkjr_player.timer) {
+        if (right) ++dkjr_player.x;
+        else --dkjr_player.x;
+        --dkjr_player.timer;
+    } else {
+        uint8_t stride = dkjr_player.stride;
+        if (stride > 4u) return;
+        /*@ prove(stride < 5u); @*/
+        if (right) stride = dkjr_right_stride[stride];
+        else stride = dkjr_left_stride[stride];
+        dkjr_player.stride = stride;
+        dkjr_player.pose = stride & 3u;
+        if (right) dkjr_player.pose |= 0x80u;
+        if ((stride & 1u) != 0u) {
+            /* $1D8F, $2E84 and $0BDA. The voice selector is a direct
+             * sound write. The pulse countdown starts next interrupt. */
+            dkjr_game.music = 0u;
+            dkjr_game.effect_ticks[0] = 3u;
+            dkjr_game.step_voice = dkjr_player.climbing == 0u;
+            EB_HW_AUDIO_COMMAND(DKJR_STEP_VOICE, dkjr_game.step_voice);
+        }
+        dkjr_player.timer = 3u;
+        if (dkjr_player.y == 0x48u && dkjr_player.x < 0xa0u) dkjr_player.x = 0xa0u;
+    }
+    dkjr_player_sprites();
+}
+
+/* $1AC3..1B03, $1B55, $598F and $241F. Handle walking, recovery and
+ * takeoff on fixed ground. Airborne and vine motion require the separate
+ * collision paths. A blocked right press can still fall back to left. */
+void dkjr_move_player(void)
+{
+    if (dkjr_player.airborne == 1u) return;
+    if (dkjr_player.recovery_ticks) {
+        if (--dkjr_player.recovery_ticks) return;
+        dkjr_player.jump_locked = dkjr_player.saved_lock;
+        if (!dkjr_player.climbing) {
+            dkjr_player.pose &= 0x80u;
+            dkjr_player.stride = 0u;
+        }
+        dkjr_player_sprites();
+        return;
+    }
+    if (dkjr_player.jump_locked != 1u) {
+        if (dkjr_player.climbing == 1u) return;
+        if ((dkjr_game.input & DKJR_JUMP_EDGE) != 0u) {
+            dkjr_launch_jump();
+            return;
+        }
+    }
+    if ((dkjr_game.input & DKJR_RIGHT) != 0u && dkjr_player.x < 0xecu) {
+        dkjr_walk(1u);
+    } else if ((dkjr_game.input & DKJR_LEFT) != 0u && dkjr_player.x >= 0x13u) {
+        /* Stage three has no upper-left exclusion ($4049). */
+        if (dkjr_game.stage != 3u && dkjr_player.y < 0x58u && dkjr_player.x < 0x50u)
+            return;
+        dkjr_walk(0u);
+    }
+}
+
+/* $197A..1982. The blink runs before checking for a frozen playfield.
+ * $1E4A and $18DD hide the two point indicators when the award expires.
+ * Creating a new award and animating a paused enemy are still pending. */
+static void dkjr_play(void)
+{
+    if (!(dkjr_game.frame & 15u)) dkjr_game.blink_palette ^= 2u;
+    if (dkjr_game.popup_phase == 1u) return;
+    if (dkjr_game.popup_phase == 2u && --dkjr_game.popup_ticks == 0u) {
+        dkjr_game.popup_x = 0u;
+        dkjr_game.idle_x = 0u;
+        dkjr_game.popup_phase = 0u;
+        if ((dkjr_player.pose & 0x7fu) == 4u) dkjr_player.timer = 10u;
+    }
+    if (!dkjr_game.paused) dkjr_move_player();
 }
 
 /* $0080..00AE. Directions stay held. Jump is a rising edge, shared by
@@ -463,14 +599,13 @@ static void dkjr_sound(void)
     if (on) --dkjr_game.tune_gate;
     EB_HW_AUDIO_COMMAND(DKJR_TUNE_GATE, on);
     EB_HW_AUDIO_COMMAND(DKJR_MUSIC, dkjr_game.music);
-    EB_HW_AUDIO_COMMIT();
 }
 
 /* $0066..00DF and $06FE. One gameplay vertical blank. Present the
  * previously staged sprites before calling this. The foreground can run
  * several times between calls, and its idle count feeds the random byte.
- * Phase 11 finishes on the spawn frame. The next tick reaches $197A
- * (phase 12), where the active-play translation still needs to continue. */
+ * Spawn and active play are distinct ticks. Publish buffered sound after
+ * any direct footstep command emitted by the movement routine. */
 void dkjr_frame(uint8_t first, uint8_t second, uint8_t system)
 {
     if (dkjr_game.no_credit == 0u) {
@@ -482,6 +617,8 @@ void dkjr_frame(uint8_t first, uint8_t second, uint8_t system)
     dkjr_coin(system);
     if (dkjr_game.no_credit == 0u) dkjr_sound();
     if (dkjr_game.phase == DKJR_SPAWN) dkjr_setup_player();
+    else if (dkjr_game.phase == DKJR_PLAY) dkjr_play();
+    if (!dkjr_game.no_credit) EB_HW_AUDIO_COMMIT();
 }
 
 #if defined(EB_HW_ACTIONS) != defined(EB_HW_SYSTEM)

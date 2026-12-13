@@ -4,7 +4,7 @@
 
 static uint8_t cells[1024];
 static uint8_t next_half;
-static uint8_t expected_pose, expected_x;
+static uint8_t expected_pose, expected_x, expected_y;
 static uint8_t inputs[3], reads;
 
 static uint8_t sample(uint8_t port)
@@ -28,7 +28,7 @@ static void place(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint8_t col
     assert(slot == (next_half == 0u ? 19u : 21u));
     assert(image == (next_half == 0u ? expected_pose : partner));
     assert(x == (uint8_t)(expected_x + (next_half == 0u ? delta : -delta)));
-    assert(y == 71u && color == 7u);
+    assert(y == expected_y && color == 7u);
     ++next_half;
 }
 
@@ -64,11 +64,11 @@ int main(void)
     dkjr_labels();
     assert(cells[0x340u] == 0x10u && cells[0x300u] == 0x10u);
     assert(cells[0xe0u] == 2u && cells[0xc0u] == 0x25u && cells[0xa0u] == 0x20u);
-    dkjr_game.player.y = 71u;
+    expected_y = dkjr_player.y = 71u;
     for (i = 0; i < 256u; ++i) {
-        expected_pose = dkjr_game.player.pose = (uint8_t)i;
+        expected_pose = dkjr_player.pose = (uint8_t)i;
         for (j = 0; j < 256u; ++j) {
-            expected_x = dkjr_game.player.x = (uint8_t)j;
+            expected_x = dkjr_player.x = (uint8_t)j;
             next_half = 0u;
             dkjr_player_sprites();
             assert(next_half == 2u);
@@ -103,5 +103,37 @@ int main(void)
     inputs[2] = EB_SYSTEM_COIN1;
     frame();
     assert(dkjr_game.credits == 0x93u && dkjr_game.write_offset == 2u);
+    /* Start the same prepared turn twice, preserving credits across the
+     * driver's round reset. Verify the pair on movement and pose ticks.
+     * Takeoff updates the logical player but leaves both sprites staged. */
+    for (i = 0; i < 2u; ++i) {
+        dkjr_player_t fresh = {0};
+        dkjr_player = fresh;
+        dkjr_reset_queue();
+        dkjr_game.stage = 1u;
+        dkjr_game.phase = DKJR_SPAWN;
+        dkjr_game.wait = 1u;
+        inputs[0] = inputs[2] = 0u;
+        next_half = 0u;
+        expected_pose = 5u;
+        expected_x = 24u;
+        expected_y = 224u;
+        frame();
+        assert(next_half == 2u && dkjr_game.credits == 0x93u);
+        inputs[0] = EB_ACTION_RIGHT;
+        expected_x = 25u;
+        next_half = 0u;
+        frame();
+        assert(next_half == 2u && !dkjr_player.timer);
+        next_half = 0u;
+        expected_pose = 0x82u;
+        frame();
+        assert(next_half == 2u && dkjr_player.timer == 3u);
+        next_half = 0u;
+        inputs[0] |= EB_ACTION_PRIMARY;
+        frame();
+        assert(!next_half && dkjr_player.airborne && dkjr_player.pose == 0x8eu);
+        assert(dkjr_player.horizontal.fraction == 0x80u);
+    }
     return 0;
 }

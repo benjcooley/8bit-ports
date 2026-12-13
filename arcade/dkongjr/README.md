@@ -1,19 +1,23 @@
-# Donkey Kong Jr. spawn frames and foreground tasks
+# Donkey Kong Jr. movement and foreground tasks
 
 **[Unfinished · Current progress and next checkpoint](UNFINISHED.md)**
 
 [dkongjr_arcade.c](dkongjr_arcade.c) advances a prepared turn through the
-spawn countdown, draws the player and processes the lives request. The
-following vertical blank reaches the active-play call at `$197A`. Movement
-and collisions remain unfinished. The code runs independently of the program
-archive and assembly listings.
+spawn countdown, draws both player halves and handles walking, turning and
+jump takeoff. On ordinary ground the vertical blank now runs through player
+movement to the first enemy update at `$1983`. Airborne motion and collisions
+remain unfinished. Only the tests use the archive and local listings.
 
 | Main CPU address | Translated behavior |
 | --- | --- |
-| `$0066..00DF`, `$0057`, `$06FE` | Sample the selected stick, detect a jump press, decrement the frame, mix the idle count into the random byte and dispatch the gameplay spawn phase. |
+| `$0066..00DF`, `$0057`, `$06FE` | Sample the selected stick, detect a jump press, decrement the frame, mix the idle count into the random byte and dispatch spawn or active play. |
 | `$017B..01B9` | Accept a coin after release, count complete groups and queue a packed credit update during gameplay. |
 | `$00E0..011B`, `$3831`, `$0C2F` | Step the effect timers and publish eleven ordered sound commands. |
 | `$1247..127B`, `$4F24..4F39` | Count down the spawn timer, choose coordinates by stage, initialize the player, advance phase and enqueue task 6 with parameter 1. |
+| `$197A..1982`, `$1E0F`, `$1E4A`, `$18DD` | Toggle the palette every sixteen frames, expire an existing points display and gate movement during a pause. |
+| `$1AC3..1B03`, `$1B55`, `$598F`, `$241F` | Count down recovery, restore the jump lock, test the sides and apply the upper-left wall outside stage three. |
+| `$1C8F..1CF1`, `$3009`, `$11FA` | Advance the walking cycle, select the footstep sound and clamp X on the upper ledge. |
+| `$1B6E..1BB1`, `$3A59`, `$5812` | Set jump direction, fractional velocity, takeoff height, pose and jump effect. |
 | `$4095..409B`, `$40AA..40F3` | Refresh the two sprite halves at `$694C` and `$6954`, exchanging X positions when bit 7 of the second code is set. |
 | `$0291..02A3`, `$309F..30BC` | Initialize the 32-slot queue and drop a request when its writer points to a busy slot. |
 | `$02BD..0314` | Consume one request, release its slot before dispatch and wrap offsets. Run idle work when the queue is empty. |
@@ -43,12 +47,16 @@ player two's turn. Both coin inputs feed the same latch.
 the current tune 8, its gate 9 and music selector 10 in that order.
 The values are levels or selections. Holding a gate high does not restart
 the sound. A temporary selection overrides the tune through its final
-tick. The adapter receives one `EB_HW_AUDIO_COMMIT()` per enabled frame.
-With `no_credit` set, the sound timers and input latch stay unchanged.
+tick. A footstep also writes command 11 to select walking or climbing
+sound at `$7D07`. Its three-tick effect begins on the next interrupt. The
+adapter receives one `EB_HW_AUDIO_COMMIT()` after the commands on each
+enabled frame. With `no_credit` set, the regular sound and input scans
+are skipped.
 
 ## Calling the C code
 
-A driver can include the C file, call `dkjr_reset_queue()` once and set
+A driver can include the C file, zero the two state records on cold boot,
+call `dkjr_reset_queue()` once and set
 `dkjr_game.stage`, `phase = DKJR_SPAWN`, `wait`, `lives` and `level`. Set
 `coins_needed` and `credits_given` to 1 for one credit per coin. Set the bonus
 threshold in packed thousands, for example `0x10` for 10,000. Keep
@@ -60,7 +68,18 @@ Call `dkjr_frame(first, second, system)` once per vertical blank with
 portable action and system bits, or use `dkjr_hw_frame()`. Run the
 foreground between vertical blanks. Its idle count affects the next random
 byte. The tick that sets `phase` to `DKJR_PLAY` finishes the spawn. The next
-tick runs the common frame work up to the active-play dispatch boundary.
+tick runs `dkjr_move_player()` on unpaused ground. The driver must clear
+`dkjr_player` when preparing a fresh attempt. The original spawn routine
+sets only selected fields. Keep credits and scores in `dkjr_game` across
+attempts.
+
+Holding a direction advances one pixel on each of three ticks and changes
+the pose in place on the fourth. The first step after spawn has only one
+movement tick left. Right takes priority when both directions are held,
+unless the right wall blocks it. Jumping sets a horizontal velocity of
+−½, 0 or +½ pixel per tick and upward lift of 1 + 72/256. The jump tick
+keeps the previously staged sprites. Stop the replay at takeoff until the
+airborne path is available.
 
 The spawn phase calls `dkjr_setup_player()`. A zero timer wraps to
 255. While waiting it returns zero. On expiry it requests `0x0601` and
@@ -89,7 +108,7 @@ the speed and sprite updates occur only once per distinct frame.
 
 ## Reproduce the comparison
 
-Run from the repository root with a local copy of the program archive.
+Run from the enclosing tools checkout with a local copy of the program archive.
 
 ```sh
 python3 -B ports/arcade/dkongjr/tests/run.py ~/Downloads/dkongjr.zip --cc clang
@@ -109,33 +128,77 @@ make cc8b as8b
 python3 -B ports/arcade/dkongjr/tests/run.py ~/Downloads/dkongjr.zip --listings --native
 ```
 
-The 637,314 comparisons include 65,536 frame/idle pairs and 6,200 calls
-in sequences spanning all four stages and starting timers 0, 1, 2 and
-255. Each sequence checks the queued lives task, repeated idle polls and
-the next interrupt through the entry to `$197A`. The host checks all eleven
-sound values against the original output ports and the order of the C
-commands. Native replays check the resulting 167 bytes of modeled state
-and applicable return values for each call.
+The host compares **842,890 snapshots** with instructions from the local
+program. Each linked run replays all of them, checking 167 game bytes,
+23 player bytes and the applicable return value. The builds cover both
+CPUs at `-O0` and `-O1` plus a 6502 `-O1 --debug-contracts` build with
+`-DDKJR_PLAYER_IN_RAM`. The host also checks the order of the sound
+commands and compares the footstep selector writes with the board.
 
-The remaining 565,578 comparisons include every stage/timer pair, pose/X pair,
-queue payload word, producer offset and marker pair, packed thousands byte
-and threshold pair for both players, level and period pair, and idle sprite
-mode and remaining-time pair. Other checks include queue overflow, seven
-life counts, every blink phase, both credit states, the active-player and
-stage gates, and repeated polls within one frame. The scoring checks cover
-all 256 award indices on both players with and without credit, decimal
-rollover, ties, each possible byte at each score position with zero or
-nine-filled neighbors, all redraw parameters and all four valid clear
-parameters. A queue-wrap case crosses 10,000 points and checks that two
-idle polls award exactly one life. Each comparison covers
-the modeled state and return value. The input domains are tested separately.
-Timing, bus-write order, interrupt interleaving and all possible combinations
-of live state remain unverified.
+- 565,578 cases cover the earlier queue, score, bonus, spawn and sprite
+  routines. They include every stage/timer pair, pose/X pair, queue payload
+  word, producer offset and marker pair, packed thousands and bonus threshold
+  for both players, level and period pair, and idle sprite mode and timer.
+  Score tests include malformed decimal digits, ties, rollover, all award
+  indices and an extra life awarded once after crossing 10,000.
+- 65,536 frame/idle pairs and 6,200 calls across sixteen countdown sequences
+  exercise the input latch, coins, audio timers, spawn request and foreground
+  work. The sequences start on each stage with waits of 0, 1, 2 or 255.
+- 203,772 direct movement calls cover the groups below. The two wall cases
+  use every X/Y pair on stages one and three with left held. Another 65,536
+  cases combine every input byte and pose, split by the jump edge. Stride
+  tests vary every timer, both directions, five stride values and two lock
+  settings. Direction tests include every X with neither, either or both
+  directions. Recovery covers all nonzero timers, both climb states and
+  both saved lock values.
+- 768 active interrupts exercise popup expiration with poses 4, 132 and 5.
+  Four further sequences start with an injected stage and spawn timer.
+  Each checks 130 interrupts and 129 foreground polls, walking right for
+  64 ticks, reversing for 64 and jumping left. From spawn through takeoff
+  the host retains live state. The native runners restore each checked
+  snapshot independently.
 
-For this slice the optimized whole-program builds measured 1,729 Z80 code
-bytes and 1,797 6502 code bytes with 23 bytes of constant data each. BSS
-used 225 and 167 bytes respectively. The 6502 build used 92 zero-page
-bytes. These sizes exclude any platform adapter.
+## Matched instruction costs
 
-Startup, service and reset handling, remaining task handlers, stage
-progression, movement, collisions, sound synthesis and rendering remain open.
+The second Z80 runner executes both the verified board code and generated
+code for the same movement and sprite snapshots. Each cell gives mean
+executed instructions and mean T-states or 6502 cycles, including the
+return and any helpers. The sprite row measures that helper independently.
+Its work is already included in the movement rows where reached.
+
+| Input group | Calls | Original Z80 | cc8b Z80 | cc8b 6502 |
+| --- | ---: | ---: | ---: | ---: |
+| Left wall | 131,072 | 104.66 / 879.49 | 72.88 / 657.79 | 66.69 / 206.36 |
+| Takeoff | 32,768 | 65.75 / 615.50 | 48.25 / 449.75 | 49.25 / 141.75 |
+| Input without jump | 32,768 | 140.75 / 1,152.00 | 79.25 / 721.25 | 74.50 / 222.00 |
+| Stride | 5,120 | 103.21 / 873.10 | 74.11 / 664.58 | 67.61 / 210.29 |
+| Directions | 1,024 | 87.57 / 753.95 | 58.27 / 518.46 | 53.75 / 166.80 |
+| Recovery | 1,020 | 14.21 / 143.74 | 9.16 / 79.48 | 11.15 / 31.48 |
+| Sprite pair | 65,536 | 41.34 / 329.56 | 33.11 / 296.22 | 31.89 / 96.78 |
+
+The movement cases reached 481 distinct board instruction bytes and 74
+shared sprite bytes. The optimized Z80 build reached 354 and 71 bytes
+respectively. The runner decodes executed PCs and counts each byte once.
+The C uses ten bytes of stride tables to replace the original rotation
+search. It omits the checks for scripted input and special objects that
+the board performs even for ordinary movement. These measurements apply
+only to the tested paths. The maximum observed stride call took 1,475
+original T-states, 1,063 compiled T-states or 320 compiled 6502 cycles.
+
+Testing each action mask explicitly against zero saved 32 Z80 code bytes
+by avoiding promotion of the condition to a word. Keeping the sprite offset
+in one conditional expression and restoring the flip bit after adding the
+partner index reduced the Z80 sprite routine from 84 to 71 bytes. Both
+changes passed the enumerated input and sprite domains.
+
+| Optimized build | Code | Constants | Ordinary BSS | Zero page |
+| --- | ---: | ---: | ---: | ---: |
+| Z80 | 2,153 | 33 | 248 | 0 |
+| 6502 | 2,198 | 33 | 167 | 112 |
+| 6502 with player in ordinary RAM | 2,261 | 33 | 190 | 92 |
+
+The 6502 fast build places the 23 player bytes at `$55..$6B`. Zero-page
+totals include compiler temporaries. Moving the player into ordinary RAM
+increases average stride cost from 210.29 to 225.81 cycles. All sizes
+exclude platform adapters. See [UNFINISHED.md](UNFINISHED.md) for the
+untested paths and the next milestone.
