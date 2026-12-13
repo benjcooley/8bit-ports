@@ -41,6 +41,7 @@ static void im_host_gate(uint8_t ch, uint8_t on);
  * and ESS speech ROM ($E000..$FBFF). */
 static uint8_t vic_bank1[16384];
 static uint8_t host_sprites[16384];
+static uint8_t room_charset[2048];
 static uint8_t pocket_charset[2048];
 static uint8_t minimap_border_tiles[48];
 static uint8_t ess_tables[0x1c00u];
@@ -100,6 +101,7 @@ static int load_game_assets(const char *path)
     }
     c64_chargen_patch_im_bank1(vic_bank1);
     memcpy(host_sprites, vic_bank1, sizeof(host_sprites));
+    memcpy(room_charset, &vic_bank1[0x1000u], sizeof(room_charset));
     memcpy(pocket_charset, &vic_bank1[0x1800u], sizeof(pocket_charset));
     free(buf);
     return 1;
@@ -243,7 +245,17 @@ static void im_host_sync_vic(c64_vic_view_t *view)
 
     view->screen = im_screen;
     view->color = im_color;
-    view->charset = (im_state.charset_sel == 1u) ? &vic_bank1[0x1000u] : &vic_bank1[0x0800u];
+    if (im_state.charset_sel == 1u) {
+        if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu) {
+            /* $A500..$A550: Simon-Says music rooms overlay tiles $00..$11 ($5000..$508F). */
+            memcpy(room_charset, im_simon_buf, sizeof(im_simon_buf));
+            view->charset = room_charset;
+        } else {
+            view->charset = &vic_bank1[0x1000u];
+        }
+    } else {
+        view->charset = &vic_bank1[0x0800u];
+    }
     view->sprites = host_sprites;        /* $4000 + ptr * 64 */
     view->sprite_count = 255u;
     view->spr_ptr = host_spr_ptrs;

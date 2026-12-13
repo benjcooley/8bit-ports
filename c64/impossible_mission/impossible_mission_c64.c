@@ -159,6 +159,12 @@ typedef struct {
     uint8_t fall_timer;     /* $41: nonzero while falling, drives gravity */
     uint8_t fall_wall_hit;  /* $42: nonzero if wall hit while falling */
     uint8_t lift_debounce;  /* $83: lift up/down trigger debounce */
+    uint8_t lift_anim_dir;  /* Active smooth lift move: 0=idle, 1=up, 2=down */
+    uint8_t lift_anim_row;  /* Current bottom-bar tile row during lift animation */
+    uint8_t lift_anim_col;  /* Lift shaft column during animation */
+    uint8_t lift_anim_cnt;  /* Stacked bar count minus 1 during animation */
+    uint8_t lift_anim_rem;  /* Remaining tile rows to travel */
+    uint8_t lift_anim_phase;/* 0=half-row split step, 1=full-row snap step */
     uint8_t pieces_found;   /* $D6: collected puzzle pieces count */
     uint8_t codes_found;    /* $D7: collected snooze/lift codes count */
     uint8_t search_idx;     /* Active im_room_furn index ($FF if not searching) */
@@ -2404,6 +2410,79 @@ static void im_draw_lift_stack(uint8_t *dst_scr, uint16_t off, uint8_t count, ui
     }
 }
 
+static void im_agent_sub_y(uint8_t dy);
+static void im_agent_add_y(uint8_t dy);
+
+/* $AC61..$AC80: Draw a half-row split lift stack (lower split tiles $4F..$51
+ * at lower_off and upper split tiles $4C..$4E at lower_off - 40). */
+static void im_draw_lift_split(uint16_t lower_off, uint8_t count)
+{
+    uint8_t *sp = im_screen + lower_off;
+    uint8_t *cp = im_color + lower_off;
+    uint8_t c = im_state.lift_color;
+    uint8_t k;
+    for (k = 0u; k <= count; ++k) {
+        uint8_t *up_s = sp - IM_SCREEN_STRIDE;
+        uint8_t *up_c = cp - IM_SCREEN_STRIDE;
+        sp[0] = im_lift_tiles[6];
+        sp[1] = im_lift_tiles[7];
+        sp[2] = im_lift_tiles[8];
+        cp[0] = c;
+        cp[1] = c;
+        cp[2] = c;
+        up_s[0] = im_lift_tiles[3];
+        up_s[1] = im_lift_tiles[4];
+        up_s[2] = im_lift_tiles[5];
+        up_c[0] = c;
+        up_c[1] = c;
+        up_c[2] = c;
+        sp -= 240u;
+        cp -= 240u;
+    }
+}
+
+/* $AD23..$AE1B: Advance smooth 4px/tick in-room lift animation by one step. */
+static void im_lift_anim_tick(void)
+{
+    uint16_t off = im_rowcol_off(im_state.lift_anim_row, im_state.lift_anim_col);
+    uint8_t cnt = im_state.lift_anim_cnt;
+
+    if (im_state.lift_anim_dir == 1u) {
+        if (im_state.lift_anim_phase == 0u) {
+            im_draw_lift_split(off, cnt);
+            im_agent_sub_y(4u);
+            im_state.lift_anim_phase = 1u;
+        } else {
+            im_draw_lift_stack(im_screen, off, cnt, 1u);
+            im_state.lift_anim_row = (uint8_t)(im_state.lift_anim_row - 1u);
+            im_draw_lift_stack(im_screen, (uint16_t)(off - IM_SCREEN_STRIDE), cnt, 0u);
+            im_agent_sub_y(4u);
+            im_state.lift_anim_phase = 0u;
+            im_state.lift_anim_rem = (uint8_t)(im_state.lift_anim_rem - 1u);
+            if (im_state.lift_anim_rem == 0u) {
+                im_state.lift_anim_dir = 0u;
+            }
+        }
+    } else if (im_state.lift_anim_dir == 2u) {
+        if (im_state.lift_anim_phase == 0u) {
+            im_draw_lift_split((uint16_t)(off + IM_SCREEN_STRIDE), cnt);
+            im_agent_add_y(4u);
+            im_state.lift_anim_phase = 1u;
+        } else {
+            im_draw_lift_stack(im_screen, off, cnt, 1u);
+            im_state.lift_anim_row = (uint8_t)(im_state.lift_anim_row + 1u);
+            im_draw_lift_stack(im_screen, (uint16_t)(off + IM_SCREEN_STRIDE), cnt, 0u);
+            im_agent_add_y(4u);
+            im_state.lift_anim_phase = 0u;
+            im_state.lift_anim_rem = (uint8_t)(im_state.lift_anim_rem - 1u);
+            if (im_state.lift_anim_rem == 0u) {
+                im_state.lift_anim_dir = 0u;
+                im_state.invuln = 0u;
+            }
+        }
+    }
+}
+
 /* Shared helper: draw or erase every lift shaft in the current room descriptor.
  * Advances im_heap_p past the $FF terminator of the lift section. */
 static void im_draw_all_lifts(uint8_t *dst_scr, uint8_t erase)
@@ -2581,6 +2660,7 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
     im_state.entry_side = entry_side;
     im_state.jump_state = 0x00u;
     im_state.footstep_sfx = 0u;
+    im_state.lift_anim_dir = 0u;
     for (r = 0u; r < IM_SPRITE_COUNT; ++r) {
         im_sprites.y[r] = 0u;
     }
@@ -2861,6 +2941,7 @@ void im_return_to_elevator(uint8_t raster)
     im_state.robot_plasma = 0u;
     im_state.robot_turn_sfx = 0u;
     im_state.footstep_sfx = 0u;
+    im_state.lift_anim_dir = 0u;
 }
 
 /* $85B3..$85C7: Ramp logical elevator motor pitch parameters ($25, $26). */
@@ -3674,6 +3755,18 @@ void im_agent_respawn(void)
     if (im_state.timeout == 0x02u && im_state.death_timer == 0u) {
         im_request_speech(7u); /* Falling scream */
     }
+    if (im_state.lift_anim_dir != 0u) {
+        uint16_t loff = im_rowcol_off(im_state.lift_anim_row, im_state.lift_anim_col);
+        im_draw_lift_stack(im_screen, loff, im_state.lift_anim_cnt, 1u);
+        if (im_state.lift_anim_phase != 0u) {
+            uint16_t aoff = (im_state.lift_anim_dir == 1u)
+                ? (uint16_t)(loff - IM_SCREEN_STRIDE)
+                : (uint16_t)(loff + IM_SCREEN_STRIDE);
+            im_draw_lift_stack(im_screen, aoff, im_state.lift_anim_cnt, 1u);
+        }
+        im_state.lift_anim_dir = 0u;
+        im_state.invuln = 0u;
+    }
     im_reset_room_lifts(im_screen);
 
     /* Re-locate entry coords, robots, and orb in the current room descriptor */
@@ -3747,7 +3840,7 @@ void im_agent_step(uint8_t joy_mask, uint8_t raster)
         im_agent_check_floor();
         if (im_state.fall_timer != 0u) {
             im_agent_sync_pos();
-            if (im_agent_bottom() >= 0xf8u) {
+            if (im_agent_top() >= 0xf6u) {
                 im_state.timeout = 0x02u;
                 im_state.fall_timer = 0u;
             }
@@ -3882,8 +3975,6 @@ uint8_t im_lift_step(uint8_t joy_mask)
             uint8_t up = (uint8_t)((joy_mask & IM_JOY_UP) != 0u);
             uint8_t dn = (uint8_t)((joy_mask & IM_JOY_DOWN) != 0u);
             uint8_t delta;
-            uint16_t off;
-            uint8_t s;
             if (!up && !dn) {
                 im_state.lift_debounce = 0u;
                 im_state.invuln = 0u;
@@ -3899,25 +3990,22 @@ uint8_t im_lift_step(uint8_t joy_mask)
                 }
                 p[3] = (uint8_t)(stop_idx + 1u);
                 p[0] = (uint8_t)(lrow - delta);
+                im_state.lift_anim_dir = 1u;
             } else {
                 if (stop_idx == 0u) return 0u;
                 --stop_idx;
                 delta = p[4u + stop_idx];
                 p[3] = stop_idx;
                 p[0] = (uint8_t)(lrow + delta);
+                im_state.lift_anim_dir = 2u;
+                im_state.invuln = 0xffu;
             }
-            off = im_rowcol_off(lrow, lcol);
-            for (s = 0u; s < delta; ++s) {
-                im_draw_lift_stack(im_screen, off, lcnt, 1u);
-                if (up) {
-                    off = (uint16_t)(off - IM_SCREEN_STRIDE);
-                    im_agent_sub_y(8u);
-                } else {
-                    off = (uint16_t)(off + IM_SCREEN_STRIDE);
-                    im_agent_add_y(8u);
-                }
-                im_draw_lift_stack(im_screen, off, lcnt, 0u);
-            }
+            im_state.lift_anim_row = lrow;
+            im_state.lift_anim_col = lcol;
+            im_state.lift_anim_cnt = lcnt;
+            im_state.lift_anim_rem = delta;
+            im_state.lift_anim_phase = 0u;
+            im_lift_anim_tick();
             return 1u;
         }
         p += 2u;
@@ -4046,6 +4134,10 @@ uint8_t im_search_step(uint8_t joy_mask)
 /* $7249..$7291: Complete per-frame in-room loop step. */
 void im_room_step(uint8_t joy_mask, uint8_t raster)
 {
+    if (im_state.lift_anim_dir != 0u) {
+        im_lift_anim_tick();
+        return;
+    }
     if (im_state.fall_timer == 0u && im_state.agent_pose < 0x10u) {
         if ((joy_mask & IM_JOY_UP) != 0u && im_state.agent_pose == 0x0eu) {
             if (im_search_step(joy_mask) != 0u) {
@@ -5074,7 +5166,7 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
                 if (im_state.timeout == IM_DEATH_FALL) {
                     im_sprites.enabled &= 0xf1u;
                     im_request_speech(7u);
-                    im_state.death_timer = 150u;
+                    im_state.death_timer = 220u;
                 } else {
                     im_state.death_timer = 56u;
                 }

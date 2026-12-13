@@ -91,13 +91,13 @@ c64_entry:
     lda CIA2_ICR
 
     ; Bank out BASIC, KERNAL, and I/O ($01 = $34) to copy 15,360 B ($3C pages)
-    ; of VIC Bank 3 assets top-down from $9000..$CBFF -> $C400..$FFFF.
+    ; of VIC Bank 3 assets top-down from $9600..$D1FF -> $C400..$FFFF.
     lda #$34
     sta CPU_PORT
 
     lda #$00
     sta c_src
-    lda #$CB
+    lda #$D1
     sta c_src+1
     lda #$00
     sta c_dst

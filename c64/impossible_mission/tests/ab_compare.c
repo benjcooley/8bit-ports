@@ -40,6 +40,7 @@ static void ab_gate(uint8_t ch, uint8_t on);
 static uint8_t orig_image[62464];
 static uint8_t vic_bank1[16384];
 static uint8_t port_sprites[16384];
+static uint8_t port_room_charset[2048];
 static uint8_t port_pocket_charset[2048];
 static uint8_t minimap_border_tiles[48];
 static uint8_t ess_tables[0x1c00u];
@@ -103,6 +104,7 @@ static int load_prg(const char *path)
     memcpy(ess_tables, orig_image + (0xe000u - 0x0800u), sizeof(ess_tables));
     c64_chargen_patch_im_bank1(vic_bank1);
     memcpy(port_sprites, vic_bank1, sizeof(port_sprites));
+    memcpy(port_room_charset, &vic_bank1[0x1000u], sizeof(port_room_charset));
     free(buf);
     return 1;
 }
@@ -261,7 +263,16 @@ static void render_port_rgba(uint8_t *rgba)
 
     view.screen = im_screen;
     view.color = im_color;
-    view.charset = (im_state.charset_sel == 1u) ? &vic_bank1[0x1000u] : &vic_bank1[0x0800u];
+    if (im_state.charset_sel == 1u) {
+        if (im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu) {
+            memcpy(port_room_charset, im_simon_buf, sizeof(im_simon_buf));
+            view.charset = port_room_charset;
+        } else {
+            view.charset = &vic_bank1[0x1000u];
+        }
+    } else {
+        view.charset = &vic_bank1[0x0800u];
+    }
     view.sprites = port_sprites;
     view.sprite_count = 255u;
     view.spr_ptr = spr_ptrs;
@@ -499,6 +510,61 @@ int main(int argc, char **argv)
         assert(im_state.charset_sel == 1u);
         assert(memcmp(im_screen, saved_scr, IM_SCREEN_BYTES) == 0);
         printf("Scene 5 (Security Terminal UI): opened, navigated, banner shown, logged off & restored room!\n");
+    }
+
+    /* 5c. Scene 6: A/B Keyboard / Simon-Says Music Room ($11) vs 1984 6502 binary */
+    {
+        cpu.mem[0x7eu] = 0x11u;
+        cpu.mem[0x7fu] = 0x00u;
+        cpu.mem[0x1au] = 0x00u;
+        cpu.mem[0x3fu] = 0x0eu;
+        cpu.mem[0x50u] = 0x80u;
+        mos_call(&cpu, 0xa39cu, 5000000u);
+        mos_call(&cpu, 0x8731u, 100000u);
+        memcpy(&cpu.mem[0x4000u], &cpu.mem[0xc100u], 1000u);
+        cpu.vic_d021 = cpu.mem[0x8du];
+        cpu.mem[0xd015u] = cpu.mem[0x8eu];
+
+        im_state.agent_pose = 0x0eu;
+        im_state.elev_dir = 0x80u;
+        im_build_room(0x11u, 0u);
+        im_room_curtain_finish();
+        im_agent_sync_sprites();
+
+        render_orig_rgba(orig_rgba, 1u);
+        render_port_rgba(port_rgba);
+        snprintf(path, sizeof(path), "%s/06_ab_keyboard_room.ppm", out_dir);
+        diffs = write_ab_ppm(path, orig_rgba, port_rgba, 200, &agent_diffs);
+        printf("Scene 6 (Keyboard Room $11 A/B): total_diffs=%d -> %s\n", diffs, path);
+        assert(diffs == 0);
+    }
+
+    /* 5d. Scene 7: Smooth pixel-by-pixel in-room lift animation (Room 20) */
+    {
+        uint8_t y_start;
+        im_build_room(20u, 0u);
+        im_room_curtain_finish();
+        im_state.jump_state = 0xffu;
+        /* Place agent standing on Room 20's top lift (row 6, col 18) */
+        im_state.agent_x_lo[0] = im_state.agent_x_lo[1] = im_state.agent_x_lo[2] = 166u;
+        im_state.agent_x_msb = 0u;
+        im_state.agent_y[1] = 58u;
+        im_state.agent_y[0] = 70u;
+        im_state.agent_y[2] = 79u;
+        im_state.agent_pose = 0x0eu;
+        im_agent_sync_pos();
+        y_start = im_sprites.y[1];
+        /* Press DOWN -> starts multi-frame smooth lift animation (NOT instant teleport!) */
+        im_state.frame = 1u; /* next tick even -> im_room_step runs */
+        im_step_frame(IM_JOY_DOWN, 0u, 0x37u);
+        assert(im_state.lift_anim_dir == 2u);
+        assert(im_sprites.y[1] == (uint8_t)(y_start + 4u)); /* half-row 4px step! */
+        while (im_state.lift_anim_dir != 0u) {
+            im_step_frame(0u, 0u, 0x37u);
+        }
+        assert(im_sprites.y[1] > (uint8_t)(y_start + 16u));
+        printf("Scene 7 (Smooth in-room lift animation): y %u -> %u across multiple frames!\n",
+               y_start, im_sprites.y[1]);
     }
 
     /* 6. Verify ESS speech phrases 2, 3, 1, 7 synthesize to audible PCM */
