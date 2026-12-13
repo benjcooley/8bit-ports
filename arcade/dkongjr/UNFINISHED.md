@@ -1,22 +1,23 @@
 # Donkey Kong Jr.
 
-**Player setup and foreground tasks work in isolation. There is no playable loop yet.**
+**The spawn sequence reaches active-play dispatch at `$197A`. Movement is still missing.**
 
-In [the C source](dkongjr_arcade.c), start at `dkjr_setup_player` for spawn
-and sprite placement. Follow `dkjr_run_task` for queue dispatch, score
-updates, lives, the bonus check and the idle animation. A driver still
-supplies the frame counter and initial stage state.
+In [the C source](dkongjr_arcade.c), start at `dkjr_frame` with a
+prepared stage in phase 11. It samples input, advances frame and random
+state, counts coins, publishes sound levels and calls `dkjr_setup_player`.
+Between frames, `dkjr_run_task` handles queue dispatch, scores, lives, the
+bonus check and idle animation. The next interrupt after spawn reaches
+phase 12. A driver still supplies the stage and initial turn state.
 
 [tests/test_hw.c](tests/test_hw.c) checks the sprite binding over 65,536
-pose and X combinations. The default native builds passed 565,578 checks
-per CPU for the translated routines.
+pose and X combinations, controller selection, jump edges and coin inputs.
 
 ## Next checkpoint
 
-Connect the interrupt schedule to the foreground loop and check the
-transition from spawn to the first live frame. Tasks 3 through 5 stop
-at their handler boundaries. Stage progression, movement, input, graphics
-and sound remain open.
+Continue at `$197A`. Trace the animation and pause checks at `$1DBD` and
+`$1E8C` before implementing player movement at `$1AC3`. Tasks 3 through 5
+stop at their handler boundaries. Startup, stage progression, collisions,
+graphics and sound synthesis remain open.
 
 ## Verification
 
@@ -27,6 +28,7 @@ python3 -B ports/arcade/dkongjr/tests/run.py ~/Downloads/dkongjr.zip --native
 ```
 
 The host and both optimized and unoptimized Z80 and 6502 builds passed
-565,578 comparisons of return values and state. The tests exercise each
-input domain separately. Both local assembly listings also round-trip to
+637,314 comparisons of return values and state, including the 16 sequences
+from countdown through the following vertical blank. The tests exercise
+input domains separately. Both local assembly listings also round-trip to
 the original 24,576 program bytes with `--listings`.

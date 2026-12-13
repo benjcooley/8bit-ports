@@ -1,14 +1,18 @@
-# Donkey Kong Jr. player setup and foreground tasks
+# Donkey Kong Jr. spawn frames and foreground tasks
 
 **[Unfinished · Current progress and next checkpoint](UNFINISHED.md)**
 
-[dkongjr_arcade.c](dkongjr_arcade.c) implements player spawn, sprite
-placement, scoring and one iteration of the main CPU's foreground loop. The code
-runs independently of the program archive and the assembly listings.
-There is no playable game loop yet.
+[dkongjr_arcade.c](dkongjr_arcade.c) advances a prepared turn through the
+spawn countdown, draws the player and processes the lives request. The
+following vertical blank reaches the active-play call at `$197A`. Movement
+and collisions remain unfinished. The code runs independently of the program
+archive and assembly listings.
 
 | Main CPU address | Translated behavior |
 | --- | --- |
+| `$0066..00DF`, `$0057`, `$06FE` | Sample the selected stick, detect a jump press, decrement the frame, mix the idle count into the random byte and dispatch the gameplay spawn phase. |
+| `$017B..01B9` | Accept a coin after release, count complete groups and queue a packed credit update during gameplay. |
+| `$00E0..011B`, `$3831`, `$0C2F` | Step the effect timers and publish eleven ordered sound commands. |
 | `$1247..127B`, `$4F24..4F39` | Count down the spawn timer, choose coordinates by stage, initialize the player, advance phase and enqueue task 6 with parameter 1. |
 | `$4095..409B`, `$40AA..40F3` | Refresh the two sprite halves at `$694C` and `$6954`, exchanging X positions when bit 7 of the second code is set. |
 | `$0291..02A3`, `$309F..30BC` | Initialize the 32-slot queue and drop a request when its writer points to a busy slot. |
@@ -25,19 +29,40 @@ The default record holds sparse outputs for comparison with the original.
 Bind `EB_HW_TILE_WRITE` to receive zero-based tile offsets for scores, labels
 and remaining lives. Bind `EB_HW_SPRITE_WRITE` for the two player halves in
 slots 19 and 21. Each override removes the corresponding output fields.
-The [adapter test](tests/test_hw.c) checks tile locations and all 65,536
-pose and horizontal position pairs.
+Stage sprite writes for presentation at the start of the next vertical
+blank. The original transfers the previous sprite buffer before polling
+the controls. The [adapter test](tests/test_hw.c) checks tile locations,
+all 65,536 pose and horizontal position pairs, control sampling and coins.
+
+Binding both `EB_HW_ACTIONS` and `EB_HW_SYSTEM` enables `dkjr_hw_frame()`.
+It samples both players and then the system once. The upright cabinet
+shares the first stick. A table cabinet selects the second stick on
+player two's turn. Both coin inputs feed the same latch.
+
+`EB_HW_AUDIO_COMMAND` receives effect levels 0 through 6, auxiliary gate 7,
+the current tune 8, its gate 9 and music selector 10 in that order.
+The values are levels or selections. Holding a gate high does not restart
+the sound. A temporary selection overrides the tune through its final
+tick. The adapter receives one `EB_HW_AUDIO_COMMIT()` per enabled frame.
+With `no_credit` set, the sound timers and input latch stay unchanged.
 
 ## Calling the C code
 
 A driver can include the C file, call `dkjr_reset_queue()` once and set
-`dkjr_game.stage`, `phase`, `wait`, `lives` and `level`. Set the bonus
+`dkjr_game.stage`, `phase = DKJR_SPAWN`, `wait`, `lives` and `level`. Set
+`coins_needed` and `credits_given` to 1 for one credit per coin. Set the bonus
 threshold in packed thousands, for example `0x10` for 10,000. Keep
 `scores` in little-endian packed decimal, three bytes each for P1, P2 and the
 high score, in that order. The `score_tiles` array follows the same row
 order with the most significant digit first. For a turn in progress set `awarded` to one if the bonus has already been paid.
 
-Call `dkjr_setup_player()` once per setup frame. A zero timer wraps to
+Call `dkjr_frame(first, second, system)` once per vertical blank with
+portable action and system bits, or use `dkjr_hw_frame()`. Run the
+foreground between vertical blanks. Its idle count affects the next random
+byte. The tick that sets `phase` to `DKJR_PLAY` finishes the spawn. The next
+tick runs the common frame work up to the active-play dispatch boundary.
+
+The spawn phase calls `dkjr_setup_player()`. A zero timer wraps to
 255. While waiting it returns zero. On expiry it requests `0x0601` and
 returns that word even if the busy queue drops it. The queue uses byte
 offsets relative to `$60C0`. Reset and enqueue maintain the even offsets.
@@ -58,8 +83,8 @@ A clear request outside this range is treated as a single clear of all
 scores, avoiding the original's nested, repeated clears. Task 6
 updates the seven modeled life-tile positions in the range supported by
 the original cabinet settings and one extra life. Tasks 3 through 5
-currently stop at the handler boundary. The driver must supply the frame
-counter. Idle work increments `idle_counter` on every empty pass while
+currently stop at the handler boundary. Idle work increments
+`idle_counter` on every empty pass while
 the speed and sprite updates occur only once per distinct frame.
 
 ## Reproduce the comparison
@@ -84,7 +109,15 @@ make cc8b as8b
 python3 -B ports/arcade/dkongjr/tests/run.py ~/Downloads/dkongjr.zip --listings --native
 ```
 
-The 565,578 comparisons include every stage/timer pair, pose/X pair,
+The 637,314 comparisons include 65,536 frame/idle pairs and 6,200 calls
+in sequences spanning all four stages and starting timers 0, 1, 2 and
+255. Each sequence checks the queued lives task, repeated idle polls and
+the next interrupt through the entry to `$197A`. The host checks all eleven
+sound values against the original output ports and the order of the C
+commands. Native replays check the resulting 167 bytes of modeled state
+and applicable return values for each call.
+
+The remaining 565,578 comparisons include every stage/timer pair, pose/X pair,
 queue payload word, producer offset and marker pair, packed thousands byte
 and threshold pair for both players, level and period pair, and idle sprite
 mode and remaining-time pair. Other checks include queue overflow, seven
@@ -99,10 +132,10 @@ the modeled state and return value. The input domains are tested separately.
 Timing, bus-write order, interrupt interleaving and all possible combinations
 of live state remain unverified.
 
-For this slice the optimized whole-program builds measured 1,417 Z80 code
-bytes and 1,503 6502 code bytes with 23 bytes of constant data each. BSS
-used 202 and 144 bytes respectively. The 6502 build used 92 zero-page
+For this slice the optimized whole-program builds measured 1,729 Z80 code
+bytes and 1,797 6502 code bytes with 23 bytes of constant data each. BSS
+used 225 and 167 bytes respectively. The 6502 build used 92 zero-page
 bytes. These sizes exclude any platform adapter.
 
-The interrupt scheduler, remaining task handlers, stage and movement logic,
-input, sound and rendering the tile and sprite graphics remain open.
+Startup, service and reset handling, remaining task handlers, stage
+progression, movement, collisions, sound synthesis and rendering remain open.

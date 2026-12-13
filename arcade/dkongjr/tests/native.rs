@@ -62,22 +62,28 @@ fn main() {
         })
         .collect();
     let addr = |name: &str| usize::from(symbols[name]);
-    const SIZE: usize = 144; // byte-only struct, checked by the host
+    const SIZE: usize = 167; // byte-only struct, checked by the host
     let state = addr("dkjr_game")..addr("dkjr_game") + SIZE;
     let mut cases = Vec::new();
     std::io::stdin().read_to_end(&mut cases).unwrap();
-    let records = cases.chunks_exact(6 + 2 * SIZE);
+    let records = cases.chunks_exact(7 + 2 * SIZE);
     assert!(records.remainder().is_empty() && !cases.is_empty());
     let count = records.len();
-    assert_eq!(count, 565_578, "incomplete set of source snapshots");
+    assert_eq!(count, 637_314, "incomplete set of source snapshots");
     for (index, record) in records.enumerate() {
-        let (header, body) = record.split_at(6);
+        let (header, body) = record.split_at(7);
         let (before, expected) = body.split_at(SIZE);
         // Vary unused bytes to catch accidental dependence on a previous call.
         cpu.memory()[usize::from(ram)..usize::from(ram) + length].fill(index as u8);
         cpu.memory()[state.clone()].copy_from_slice(before);
         let original = u16::from_le_bytes([header[0], header[1]]);
         let (name, has_result) = match original {
+            0x0066 => {
+                cpu.memory()[addr("dkjr_frame__arg0")] = header[2];
+                cpu.memory()[addr("dkjr_frame__arg1")] = header[3];
+                cpu.memory()[addr("dkjr_frame__arg2")] = header[4];
+                ("dkjr_frame", false)
+            }
             0x0291 => ("dkjr_reset_queue", false),
             0x02bd => ("dkjr_run_task", true),
             0x0350 => ("dkjr_check_bonus", false),
@@ -99,7 +105,7 @@ fn main() {
             let result = addr(&format!("{name}__result"));
             assert_eq!(
                 &cpu.memory()[result..result + 2],
-                &header[4..],
+                &header[5..],
                 "{name} case {index}"
             );
         }

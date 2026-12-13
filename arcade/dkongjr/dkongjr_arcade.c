@@ -1,9 +1,19 @@
-/* Donkey Kong Jr. (Nintendo, 1982), main CPU player setup and foreground loop.
+/* Donkey Kong Jr. (Nintendo, 1982), main CPU spawn frames and foreground loop.
  * Addresses mark the original operations for comparison with local listings.
  */
 #include <stdint.h>
 #include <cc8b.h>
 #include <cc8b_hw.h>
+#include <cc8b_hw_audio.h>
+
+enum {
+    DKJR_SPAWN = 11, DKJR_PLAY = 12,
+    DKJR_RIGHT = 1, DKJR_LEFT = 2, DKJR_UP = 4, DKJR_DOWN = 8,
+    DKJR_JUMP = 16, DKJR_JUMP_EDGE = 128,
+    DKJR_SHOW_CREDITS = 4, DKJR_SHOW_LIVES = 6,
+    DKJR_EFFECTS = 7, DKJR_AUX_GATE = 7, DKJR_TUNE = 8,
+    DKJR_TUNE_GATE = 9, DKJR_MUSIC = 10
+};
 
 /* Display bindings and state layout. The default sparse outputs keep their
  * original positions for comparison. A target writer owns its output instead,
@@ -41,6 +51,13 @@ typedef struct {
     uint8_t divider, period, speed;            /* $6384, $6381, $6380 */
     uint8_t paused, delay, mode, remaining;    /* $6350, $62B8..BA */
     uint8_t signal, step_x, step_y, code;      /* $63A0, $66A9..AA, $6A29 */
+    uint8_t random, input, held;                /* $6018, $6010..11 */
+    uint8_t turn, upright;                     /* $600E, $6026 */
+    uint8_t credits, coins, coin_armed;         /* $6001..03 */
+    uint8_t coins_needed, credits_given;        /* $6024..25 */
+    uint8_t effect_ticks[DKJR_EFFECTS];         /* $6080..86 */
+    uint8_t tune_gate, tune, accent;            /* $6088..8A */
+    uint8_t accent_ticks, music, aux_ticks;     /* $608B..8D */
 } dkjr_game_t;
 
 static dkjr_game_t dkjr_game;
@@ -383,6 +400,99 @@ uint16_t dkjr_setup_player(void)
     dkjr_game.player.timer = 1u;
     dkjr_player_sprites();
     ++dkjr_game.phase;
-    dkjr_enqueue(6u, 1u);
+    dkjr_enqueue(DKJR_SHOW_LIVES, 1u);
     return 0x0601u;
 }
+
+/* $0080..00AE. Directions stay held. Jump is a rising edge, shared by
+ * both players on an upright cabinet. The latch survives a skipped read. */
+static void dkjr_read_controls(uint8_t actions)
+{
+    uint8_t held = 0u;
+    if (actions & EB_ACTION_RIGHT) held |= DKJR_RIGHT;
+    if (actions & EB_ACTION_LEFT) held |= DKJR_LEFT;
+    if (actions & EB_ACTION_UP) held |= DKJR_UP;
+    if (actions & EB_ACTION_DOWN) held |= DKJR_DOWN;
+    dkjr_game.input = held;
+    if (actions & EB_ACTION_PRIMARY) {
+        held |= DKJR_JUMP;
+        if ((dkjr_game.held & DKJR_JUMP) == 0u) dkjr_game.input |= DKJR_JUMP_EDGE;
+    }
+    dkjr_game.held = held;
+}
+
+/* $017B..01B9, in-game path. A released switch arms the next coin.
+ * Only complete groups count. Check the packed limit before adding. */
+static void dkjr_coin(uint8_t system)
+{
+    if ((system & (EB_SYSTEM_COIN1 | EB_SYSTEM_COIN2)) == 0u) {
+        dkjr_game.coin_armed = 1u;
+        return;
+    }
+    if (!dkjr_game.coin_armed) return;
+    dkjr_game.coin_armed = 0u;
+    ++dkjr_game.coins;
+    if (dkjr_game.coins != dkjr_game.coins_needed) return;
+    dkjr_game.coins = 0u;
+    if (dkjr_game.credits >= 0x90u) return;
+    dkjr_game.credits = eb_bcd_add8(dkjr_game.credits, dkjr_game.credits_given);
+    dkjr_enqueue(DKJR_SHOW_CREDITS, 0u);
+}
+
+/* $00E0..011B, $3831, $0C2F. Publish levels, including unchanged zeros.
+ * A one-tick pulse is high on its last frame. The accent temporarily
+ * replaces the regular tune and leaves the underlying selection intact. */
+static void dkjr_sound(void)
+{
+    uint8_t i, on;
+    for (i = 0u; i < DKJR_EFFECTS; ++i) {
+        on = dkjr_game.effect_ticks[i] != 0u;
+        if (on) --dkjr_game.effect_ticks[i];
+        EB_HW_AUDIO_COMMAND(i, on);
+    }
+    on = dkjr_game.aux_ticks != 0u;
+    if (on) --dkjr_game.aux_ticks;
+    EB_HW_AUDIO_COMMAND(DKJR_AUX_GATE, on);
+    if (dkjr_game.accent_ticks) {
+        --dkjr_game.accent_ticks;
+        EB_HW_AUDIO_COMMAND(DKJR_TUNE, dkjr_game.accent);
+    } else {
+        EB_HW_AUDIO_COMMAND(DKJR_TUNE, dkjr_game.tune);
+    }
+    on = dkjr_game.tune_gate != 0u;
+    if (on) --dkjr_game.tune_gate;
+    EB_HW_AUDIO_COMMAND(DKJR_TUNE_GATE, on);
+    EB_HW_AUDIO_COMMAND(DKJR_MUSIC, dkjr_game.music);
+    EB_HW_AUDIO_COMMIT();
+}
+
+/* $0066..00DF and $06FE. One gameplay vertical blank. Present the
+ * previously staged sprites before calling this. The foreground can run
+ * several times between calls, and its idle count feeds the random byte.
+ * Phase 11 finishes on the spawn frame. The next tick reaches $197A
+ * (phase 12), where the active-play translation still needs to continue. */
+void dkjr_frame(uint8_t first, uint8_t second, uint8_t system)
+{
+    if (dkjr_game.no_credit == 0u) {
+        if (!dkjr_game.upright && dkjr_game.turn) first = second;
+        dkjr_read_controls(first);
+    }
+    --dkjr_game.frame;
+    dkjr_game.random = (uint8_t)(dkjr_game.random + dkjr_game.frame + dkjr_game.idle_counter);
+    dkjr_coin(system);
+    if (dkjr_game.no_credit == 0u) dkjr_sound();
+    if (dkjr_game.phase == DKJR_SPAWN) dkjr_setup_player();
+}
+
+#if defined(EB_HW_ACTIONS) != defined(EB_HW_SYSTEM)
+#error "Provide both EB_HW_ACTIONS and EB_HW_SYSTEM"
+#endif
+#ifdef EB_HW_ACTIONS
+void dkjr_hw_frame(void)
+{
+    uint8_t first = EB_HW_ACTIONS(0u);
+    uint8_t second = EB_HW_ACTIONS(1u);
+    uint8_t system = EB_HW_SYSTEM();
+    dkjr_frame(first, second, system);
+}
+#endif

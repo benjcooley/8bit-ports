@@ -5,6 +5,14 @@
 static uint8_t cells[1024];
 static uint8_t next_half;
 static uint8_t expected_pose, expected_x;
+static uint8_t inputs[3], reads;
+
+static uint8_t sample(uint8_t port)
+{
+    assert(port == reads && reads < 3u);
+    ++reads;
+    return inputs[port];
+}
 
 static void draw(uint16_t cell, uint8_t value)
 {
@@ -26,7 +34,16 @@ static void place(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint8_t col
 
 #define EB_HW_TILE_WRITE draw
 #define EB_HW_SPRITE_WRITE place
+#define EB_HW_ACTIONS(player) sample(player)
+#define EB_HW_SYSTEM() sample(2u)
 #include "../dkongjr_arcade.c"
+
+static void frame(void)
+{
+    reads = 0u;
+    dkjr_hw_frame();
+    assert(reads == 3u);
+}
 
 int main(void)
 {
@@ -57,5 +74,34 @@ int main(void)
             assert(next_half == 2u);
         }
     }
+    /* Player two has a separate stick on a table cabinet. Changing
+     * cabinets switches the stick, while held jump remains latched. */
+    dkjr_reset_queue();
+    dkjr_game.phase = DKJR_SPAWN;
+    dkjr_game.wait = 8u;
+    dkjr_game.turn = 1u;
+    dkjr_game.coins_needed = 1u;
+    dkjr_game.credits_given = 4u;
+    dkjr_game.credits = 0x89u;
+    inputs[0] = EB_ACTION_RIGHT | EB_ACTION_UP | EB_ACTION_PRIMARY;
+    inputs[1] = EB_ACTION_LEFT | EB_ACTION_DOWN | EB_ACTION_PRIMARY;
+    frame();
+    assert(dkjr_game.input == 0x8au);
+    dkjr_game.upright = 1u;
+    inputs[2] = EB_SYSTEM_COIN2;
+    frame();
+    assert(dkjr_game.input == 5u && dkjr_game.credits == 0x93u);
+    assert(dkjr_run_task() == 0x0400u);
+    inputs[0] = 0u;
+    inputs[2] = EB_SYSTEM_COIN1;
+    frame();
+    assert(!dkjr_game.coin_armed && !dkjr_game.input);
+    inputs[0] = EB_ACTION_PRIMARY;
+    inputs[2] = 0u;
+    frame();
+    assert(dkjr_game.coin_armed && dkjr_game.input == 0x80u);
+    inputs[2] = EB_SYSTEM_COIN1;
+    frame();
+    assert(dkjr_game.credits == 0x93u && dkjr_game.write_offset == 2u);
     return 0;
 }
