@@ -20,6 +20,7 @@ static void bit_step(uint8_t op)
     case 3: *r |= mask; return;
     }
     switch (op >> 3) {
+    case 0: *r = (value << 1) | (value >> 7); break;
     case 1: *r = (value >> 1) | (value << 7); break;
     case 2: *r = (value << 1) | (cpu.f & Z80_C); break;
     case 4: *r = value << 1; break;
@@ -42,11 +43,17 @@ static void step(void)
         cpu.a = (a >> 1) | ((flags & Z80_C) << 7);
         cpu.f = (flags & (Z80_S | Z80_Z)) | (a & 1u);
         break;
+    case 0xed:
+        if (second != 0x44u) { z80_step(&cpu); return; }
+        cpu.a = 0u; /* NEG */
+        z80_sub_a(&cpu, a, 0u);
+        ++cpu.pc;
+        break;
     case 0xb0:
         cpu.a |= cpu.b;
         z80_flags(&cpu, cpu.a, 0u);
         break;
-    case 0xa8: case 0xae:
+    case 0xa8: case 0xa9: case 0xae:
         cpu.a ^= *z80_reg(&cpu, op);
         z80_flags(&cpu, cpu.a, 0u);
         break;
@@ -191,6 +198,40 @@ static void seed_objects(void)
     }
 }
 
+/* A handoff scroll calls both object parities on every tick. Check
+ * the upright six-row displacement, wrapping ninth bit and wing pose
+ * against $1d38, including a parked red fighter in the top row. */
+static void turn_scroll(void)
+{
+    for (uint8_t direction = 0; direction < 2; ++direction) {
+        galaga_reset();
+        galaga_formation(0, direction ? 63 : 0);
+        galaga_prompt.display_phase = 3;
+        galaga_session.phase = direction ? GALAGA_RETURN : GALAGA_LEAVE;
+        galaga_scroll = 126;
+        cpu.memory[0x9215] = 0;
+        cpu.memory[0x99b4] = direction << 7;
+        for (unsigned i = 0; i < 96; i += 2) {
+            galaga_prompt.enabled[i] = i % 6 ? 1 : 0x80;
+            galaga_prompt.code_color[i] = i & 0x78;
+            galaga_prompt.code_color[i + 1] = i == 2 ? 7 : 2;
+        }
+        for (tick = 0; tick < 126; ++tick) {
+            galaga_clock.timer_phase = tick >> 3;
+            cpu.memory[0x92a0] = galaga_clock.frame = tick;
+            snapshot(0, 0);
+            run(0x1d38);
+            galaga_scroll_turn(NULL);
+            /* The two extra scans update the CPU's partial count. The
+             * portable core freezes that scratch count until play resumes. */
+            cpu.memory[0x92a6] = galaga_swarm.counting;
+            snapshot(1, 0);
+            assert(galaga_scroll == 125 - tick);
+        }
+    }
+    fprintf(stderr, "ROM agreement for 252 outgoing and incoming formation scroll ticks\n");
+}
+
 int main(void)
 {
     (void)z80_call;
@@ -225,5 +266,6 @@ int main(void)
         scan();
     }
     fprintf(stderr, "Formation agreement: %u ticks\n", tick);
+    turn_scroll();
     return 0;
 }

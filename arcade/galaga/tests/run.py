@@ -49,7 +49,7 @@ def main():
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--mapped-video", action="store_true",
-                        help="redirect native tile and color writes to $a000 and $a400")
+                        help="redirect tile and color writes to a separate 2 KiB video region")
     parser.add_argument("--debug-contracts", action="store_true")
     parser.add_argument("--unoptimized", action="store_true")
     parser.add_argument("--cc8b", type=Path, default=ROOT / "compiler/target/release/cc8b")
@@ -114,7 +114,7 @@ def main():
         video = []
         if args.mapped_video:
             # Move both planes away from the board addresses and the relocated table.
-            base = 0xa000
+            base = 0xf400 if args.unoptimized else 0xa000
             options.extend([f"-DEB_HW_TILE_BASE={base}", f"-DEB_HW_COLOR_BASE={base + 1024}"])
             video.append(str(base))
         if args.debug_contracts:

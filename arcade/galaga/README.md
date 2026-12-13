@@ -11,7 +11,10 @@ Another challenge follows every fourth stage.
 Once the formation assembles, enemies peel off and fire at the fighter.
 Bosses can bring two escorts. The last few attackers can dive repeatedly.
 On a hit, surviving enemies return to the grid before the next fighter
-spawns. Alternating turns remain open.
+spawns. In a two-player game, the next pilot takes over after an ordinary
+loss. Each keeps their stage, surviving enemies, score, reserves, shot
+counts and any captured fighter. Losing a ship to the beam while a spare
+remains keeps the same pilot at the controls.
 
 To fly a pair, let a boss take your ship in its tractor beam while you
 still have a spare. On your next life, wait until the boss dives with the
@@ -30,7 +33,13 @@ python3 -B ports/arcade/galaga/preview/run.py ~/Downloads/galaga.zip
 
 Press **5** then **1**. Steer with **Left** and **Right** and tap **Space**
 once per shot. Press **R** to reset or **Esc** to exit. Two credits and
-**2** select the two-player score display and start the first fighter.
+**2** start alternating play on the same controls. Each pilot gets a
+results screen after their last fighter. A top-five score earns three
+initials. Use **Left** and **Right** to select a letter, space or period,
+then **Space** to confirm each one. The table starts at 20,000 points.
+Ties follow existing entries. New credits retain the rankings. Reset
+clears them.
+
 See the [preview guide](preview/README.md) for controller mappings.
 
 The launcher verifies nine chips and supplies messages, graphics, color
@@ -55,7 +64,7 @@ for the default destination or a board tile address. Continuation strings
 | --- | --- |
 | Main `$0977`, `$039D`, `$03D8`, `$0414` | `galaga_credit_task`, `galaga_start_prompt`, `galaga_begin_game`, `galaga_finish_start` |
 | Sub `$051F`, main `$1DD8` | `galaga_advance_clock` and `galaga_count_down` share a 32-frame divider |
-| Main `$1700`, `$17B2`, `$3214` | Scripted steering and shots, attract sequence and factory rankings |
+| Main `$1700`, `$17B2`, `$3214` | Scripted steering and shots, attract sequence and current rankings |
 | Main `$0185`, `$117F`, `$137E` | Stage heading, timed badges and reserve fighters |
 | Main `$2896`, `$25A2`, `$2916` | Enemy images, wave stream and launch into twelve flight records |
 | Sub `$08D3`, `$06F5`, `$0749` | Flight paths, shot movement and contact scan |
@@ -67,6 +76,9 @@ for the default destination or a board tile address. Continuation strings
 | Sub `$034F`, `$03A9`, `$0411` | Bee, butterfly and boss dives, including repeated approaches |
 | Sub `$0D63`, main `$1EAA` | Release, aim and move eight enemy shots |
 | Sub `$05EE`, main `$081B`, `$04E2` | Fighter collision, explosion, loss and respawn |
+| Main `$058E`, `$110C`, `$1D38` | Change pilots, swap player state and scroll the returning formation |
+| Main `$0514`, `$0A53`, `$0A72` | Display shots, hits and the board’s rounded hit ratio |
+| Main `$0310`, `$3000–$3344` | Seed and update the top five, edit initials and redraw the rankings |
 | Main `$1F8F`, `$1F0E`, `$0728` | Steering, fire and scoring |
 | Main `$080B`, `$049F`, `$04DC`, `$0632` | Wait for the final effects, announce the next stage and open its entry stream |
 | Main `$0650–$06DB` | Challenge hit count, bonus, perfect result and return to play |
@@ -77,6 +89,13 @@ use the previous active flight count. The clipping pass at `$254D` reads
 the board's sprite copies from before movement. The C version saves only
 32 visibility flags on odd frames. When a hit clears a shot's Y coordinate,
 its X still occupies the firing slot until the next tick.
+
+The active player always occupies the first 64-byte bank. Switching
+exchanges the pilot records and uses one byte for each of 48 parked
+slots. The live bit, sprite family and color retain a damaged boss and
+its captive independently. The two score fields stay in tile RAM.
+If the switch interrupts an entry wave, the core reconstructs the wave
+from its original frame seed and resumes at the saved launch cursor.
 
 ## Hardware bindings
 
@@ -123,6 +142,7 @@ cargo build --release --manifest-path compiler/Cargo.toml --bin cc8b
 python3 -B "$game/tests/run.py" "$archive" --cc clang --native
 python3 -B "$game/tests/run.py" "$archive" --cc gcc-16 --native --mapped-video
 python3 -B "$game/tests/run.py" "$archive" --cc clang --native --unoptimized --debug-contracts
+python3 -B "$game/tests/run.py" "$archive" --cc gcc-16 --native --unoptimized --mapped-video
 ```
 
 The instruction comparisons execute selected original routines from
@@ -141,7 +161,7 @@ specified input states. Highlights from the full archive run follow.
 | Formation ticks including clipping | 16,384 | 1,024 |
 | Score and bonus cases | 4,096 | 4,096 |
 
-[Session tests](tests/test_session.c) separately compare complete C
+[Session tests](tests/test_session.c) separately compare game state and video
 snapshots with both linked programs. Each of two runs covers 1,800 frames.
 The first leaves the fighter stationary. A butterfly dives on tick 1,360
 and fires on ticks 1,390 and 1,410. The fighter explodes on tick 1,466 and
@@ -152,14 +172,31 @@ checks a simultaneous hit and fire press. A 5,569-frame run covers the
 score card, both demos, the factory rankings and the first line of the
 next cycle. A separate 4,288-frame session buys one credit and uses
 steering and fire alone to exercise abduction, rescue, paired fire, a
-one-sided loss and the destruction of the survivor. Host tests buy a credit in each of the 15 attract steps and
-check for a clean paid start.
+one-sided loss and the destruction of the survivor.
+
+A [two-player replay](tests/routes.h) uses only inputs. The first pilot
+returns to seven occupied slots, including a captive. The second returns
+to fifteen enemies.
+They finish with 3,900 and 2,520 points. The 7,522 ticks include both
+results and another paid start. The solo ranking run takes 12,560 ticks.
+All seven sessions compare 33,542 ticks plus seven initial snapshots
+on each compiler target. Only the three-tick shot test seeds live slots.
+
+The [original CPU tests](tests/turns_rom.h) compare 1,024 bank exchanges
+covering all 256 packed values in each slot and 98,176 statistics screens.
+[Formation tests](tests/test_formation.c) cover 252 turn scroll ticks. [Ranking checks](tests/initials.h) exercise 32
+decisions, 22 insertions and 18,484 editor ticks, supplying the interrupt
+clock and input at each original wait loop. Host tests also interrupt
+every one of 192 ordinary entry waves and each of the 15 attract steps.
+A separate test seeds two tied scores at elimination, confirms the first
+name, inserts a coin during the second and spends the credit.
 
 The [desktop replay](preview/check.h) clears two formations with player
 inputs alone, rescues a captured fighter, scores 21 challenge hits and
-enters stage 4 with 14,200
-points. Separate host tests seed each hit count from 0 through 40 and
-check that the award is paid once. The stage sweep starts each byte value
+enters stage 4 with 14,200 points. It then advances to stage 5, earns
+an extra ship, stops firing, enters `CB.` at 20,260 points and waits for
+the first-place tune to finish. Separate host tests seed each hit count
+from 0 through 40 and check that the award is paid once. The stage sweep starts each byte value
 at READY with the fighter hidden to avoid collisions. It checks 192 full
 formations and 64 challenge transitions, including the wrap from 255 to 0.
 The mixed groups use a reproducible stage and frame seed. The reference
@@ -176,18 +213,19 @@ positions and 5,376 tests of the open aperture. [Motion checks](tests/test_fligh
 compare another 195,708 updates for the abduction path, miss, return and
 orphaned captive. They feed the motion CPU individual handoffs with the
 main CPU timer overrides disabled. The flight tests seed motion records
-and the
-fighter contact tests vary one threat at a time. A separate hands-off
+and the fighter contact tests vary one threat at a time. A separate hands-off
 session loses all three fighters and starts another game with a credit.
 
 The [sound check](tests/test_sound.c) runs the original sound interrupt
-for 900 updates per isolated cue. It compares three voices over 20 cues
-(54,000 comparisons), checking volume, pitch while gated and waveform
+for 900 updates per isolated cue. It compares three voices over 22 cues
+(59,400 comparisons), checking volume, pitch while gated and waveform
 while audible. It also compares all three voices from the credit cue
 through the opening music and stage badge for 64 coin-to-start delays
 (173,760 comparisons). Another 54,090 comparisons cover extra coins,
 shots during the challenge music and an extra fighter awarded during
-regular and perfect challenge results.
+regular and perfect challenge results. Ranking music adds 1,930,983
+voice comparisons for all five ranks and all 641 exit phases of the
+first-place phrase. The final chord begins on the terminating interrupt.
 
 With `sdl2-config` installed, the [SDL callback check](tests/test_audio_callback.c)
 verifies silent demo effects, a partial-buffer reset and 368,280 samples
@@ -211,9 +249,9 @@ done
 
 | CPU | Code bytes | Constant bytes | Image bytes | BSS bytes | Zero page bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 | 19,855 | 1,992 | 21,847 | 3,575 | — |
-| 6502 | 22,444 | 2,066 | 24,510 | 3,439 | 168 |
-| 65816 | 22,204 | 2,066 | 24,270 | 3,439 | 168 |
+| Z80 | 23,059 | 2,044 | 25,103 | 3,632 | — |
+| 6502 | 26,240 | 2,128 | 28,368 | 3,496 | 168 |
+| 65816 | 25,884 | 2,128 | 28,012 | 3,496 | 168 |
 
 These sizes include the RAM video planes in BSS. The image excludes the
 caller-supplied message table, graphics, color PROMs, audio and drivers.
@@ -225,10 +263,10 @@ each session, excluding input polling, display transfer and sound output.
 
 | CPU and input | Mean instructions | Mean clocks | Peak clocks |
 | --- | ---: | ---: | ---: |
-| Z80, idle | 6,238.5 | 53,973.6 | 94,025 |
-| Z80, moving and firing | 8,714.6 | 72,778.5 | 124,093 |
-| 6502, idle | 6,053.5 | 17,264.1 | 29,819 |
-| 6502, moving and firing | 7,470.1 | 21,103.9 | 35,741 |
+| Z80, idle | 6,246.3 | 54,028.4 | 94,081 |
+| Z80, moving and firing | 8,718.3 | 72,855.7 | 124,149 |
+| 6502, idle | 6,065.2 | 17,215.4 | 29,786 |
+| 6502, moving and firing | 7,500.8 | 21,109.2 | 35,713 |
 
 At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
 room to investigate an X16 adapter. These two timing windows end before

@@ -52,6 +52,15 @@ int main(void)
             render_frame(actions(keys));
         } else if (!strcmp(command, "save")) {
             if (!write_rgb()) return 1;
+        } else if (!strcmp(command, "turns")) {
+            for (unsigned frame = 4; frame <= 7520; ++frame) {
+                record_tick(turn_action(frame));
+                if (frame == 2944 && (galaga_front.active_player || !galaga_start.player_one[GALAGA_CAPTURE_ACTIVE])) return 1;
+                if (frame == 3680 && (!galaga_front.active_player || !galaga_swarm.entry)) return 1;
+                if (frame == 5184 && (galaga_front.active_player || galaga_prompt.enabled[2] != 1u)) return 1;
+                if (frame == 6272 && (!galaga_front.active_player || galaga_swarm.alive != 15u)) return 1;
+            }
+            return galaga_session.phase != GALAGA_INSERT_COIN || fflush(stdout) != 0;
         } else if (!strcmp(command, "clear")) {
             return !check_progression(record_tick, 0) || fflush(stdout) != 0;
         } else {

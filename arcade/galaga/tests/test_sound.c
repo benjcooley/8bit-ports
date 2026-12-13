@@ -154,9 +154,49 @@ static void challenge_award(const uint8_t *messages, uint8_t hits)
     assert(galaga_front.requests[10] && galaga_front.requests[cue]);
 }
 
+/* $3040,$3047 and $054b..0562. The editor writes the rank to one of
+ * two request bytes. All five places may be interrupted by another coin.
+ * The credit chord masks the tune without altering its completion time. */
+static void ranking_music(void)
+{
+    for (unsigned rank = 2; rank <= 5; ++rank) {
+        reset_game();
+        game_request(16, rank);
+        unsigned stop = 768 + rank - 2;
+        for (unsigned tick = 0; tick < stop + 40; ++tick) {
+            if (tick == 480) game_request(24, 1);
+            if (tick == stop) game_request(16, 0);
+            sound_nmi();
+            sound_tick();
+            compare(16, tick);
+        }
+        assert(!audio_volume[0] && !audio_volume[1] && !audio_volume[2]);
+    }
+    /* Two NMIs per refresh and a 641-NMI period visit every possible
+     * exit phase in 641 refreshes. Include the same-interrupt flourish
+     * at the end of the second pass and its overlap with the next tune. */
+    for (unsigned frame = 0; frame <= 642; ++frame) {
+        reset_game();
+        game_request(12, 255);
+        unsigned release = 2 * frame;
+        unsigned end = release + 641 - release % 641 + 30;
+        for (unsigned tick = 0; tick < end + 2; ++tick) {
+            if (tick == release) game_request(12, 1);
+            if (frame == 642 && tick == 1260) game_request(24, 1);
+            sound_nmi();
+            sound_tick();
+            compare(12, tick);
+            assert(chip.memory[0x9aac] == first_place_loops);
+            assert(!!chip.memory[0x9ab6] == (audio_cue[0] == 22));
+            assert(!!(chip.memory[0x9aac] | chip.memory[0x9ab6]) == (tick + 1 < end));
+        }
+        assert(!audio_volume[0] && !audio_volume[1] && !audio_volume[2]);
+    }
+}
+
 int main(void)
 {
-    static const uint8_t requests[] = {1, 2, 3, 4, 5, 6, 7, 9, 24, 10, 11, 13, 14, 15, 17, 19, 20, 21, 22, 0};
+    static const uint8_t requests[] = {1, 2, 3, 4, 5, 6, 7, 9, 24, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 0};
     (void)z80_call;
     assert(fread(chip.memory, 4096, 1, stdin) == 1);
     assert(fread(sound_data, sizeof sound_data, 1, stdin) == 1);
@@ -182,6 +222,9 @@ int main(void)
         }
     }
     printf("%u isolated sound voice comparisons passed\n", comparisons);
+    comparisons = 0;
+    ranking_music();
+    printf("%u ranking voice comparisons passed for five places and all exit phases\n", comparisons);
     uint8_t messages[GALAGA_MESSAGE_BYTES];
     assert(fread(messages, sizeof messages, 1, stdin) == 1);
     comparisons = 0;

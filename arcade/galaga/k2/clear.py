@@ -1,4 +1,4 @@
-"""Record the first three clears as a keyboard-only replay."""
+"""Record a top-five finish as a keyboard-only replay."""
 import subprocess
 
 from reference import commands, executable
@@ -9,15 +9,19 @@ BEFORE_ATTACK = 1350
 KEY = {"L": "Left", "R": "Right", "F": "Space", ".": None}
 
 
-def replay(data, build, cc="cc"):
-    """Return (key script, completed tick count), through stage four entry."""
+def replay(data, build, cc="cc", turns=False):
+    """Replay a qualifying score or a full alternating game from a cold start."""
     # Begin just before the first dive. The controller chooses
     # at most one control per tick, including a neutral tick to release fire.
-    program = data + b"".join(commands(OPENING, BEFORE_ATTACK)) + b"clear\n"
+    opening, first, command = OPENING, BEFORE_ATTACK, b"clear\n"
+    if turns:
+        opening = "0 5 down\n0 5 up\n1 5 down\n1 5 up\n2 2 down\n2 2 up\n"
+        first, command = 3, b"turns\n"
+    program = data + b"".join(commands(opening, first)) + command
     route = subprocess.check_output([executable(build, cc)], input=program).decode("ascii")
-    events = [OPENING]
+    events = [opening]
     held = None
-    for frame, action in enumerate(route, BEFORE_ATTACK):
+    for frame, action in enumerate(route, first):
         key = KEY[action]
         if held == key:
             continue
@@ -26,4 +30,4 @@ def replay(data, build, cc="cc"):
         if key:
             events.append(f"{frame} {key} down\n")
         held = key
-    return "".join(events), BEFORE_ATTACK + len(route)
+    return "".join(events), first + len(route)

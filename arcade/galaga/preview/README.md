@@ -36,11 +36,18 @@ once per shot. Two shots can be on screen at a time.
 | Exit | Esc | |
 
 After each challenge, wait about three seconds for the next stage.
-After GAME OVER, the score card, two demonstration runs and the rankings
+In two-player mode, share the controls. Each pilot gets their own
+formation, reserves and score. An ordinary loss passes the controls.
+A capture lets you stay in play if you have a spare ship. Destroy the
+captor during its next dive to rescue your fighter. The pair moves and
+fires together.
+
+After GAME OVER each pilot sees shot statistics. For a top-five score,
+use steering to choose a letter, space or period and fire to accept it.
+A coin or timeout accepts the remaining letters. After the last pilot
+finishes, the score card, two demonstrations and the updated rankings
 repeat. Press **5** at any point in that loop to insert another coin.
-Both starts play one pilot. Alternating turns remain
-[unfinished](../UNFINISHED.md). To rescue a captured fighter, destroy
-its boss during a dive. The linked pair moves and fires together.
+Reset restores the five factory entries.
 
 ## Display and timing
 
@@ -106,6 +113,8 @@ and scoring. Another waits until just before the first dive, lets a boss capture
 a fighter, rescues it on a later dive and clears both formations with 88
 hits for **10,000 points**.
 The challenge replay checks 21 hits and 14,200 points, waits through the
-results and checks the score again as stage 4 enemies enter. A separate
-run buys a game during the second score-card demo after a complete loop.
+results and reaches stage 5 at 19,580 points. It earns the extra ship,
+finishes at 20,260 and enters `CB.`. A two-player replay parks a captive
+during the second pilot’s turn and plays through both results screens.
+A separate run buys a game during the second score-card demo after a complete loop.
 Controller tests exercise button mappings without a physical gamepad.

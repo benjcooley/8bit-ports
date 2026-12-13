@@ -36,8 +36,12 @@ def soundtrack(data, waves):
     buffer[256:512] = waves
     pitches = {0: 0}
     tracks = {}
+    # K2 reserves 4608 bytes. Reuse the gap between the last cue's
+    # pointers and the waveforms for short tracks before growing the tail.
+    next_short = 23 * 6
 
     def store(cue, channel, events):
+        nonlocal next_short
         stream = bytearray()
         for length, pitch, wave, attack, decay in events:
             if not stream:
@@ -49,12 +53,17 @@ def soundtrack(data, waves):
         stream.append(0)
         key = bytes(stream)
         if key not in tracks:
-            tracks[key] = len(buffer)
-            buffer.extend(stream)
+            if next_short + len(stream) <= 256:
+                tracks[key] = next_short
+                buffer[next_short:next_short + len(stream)] = stream
+                next_short += len(stream)
+            else:
+                tracks[key] = len(buffer)
+                buffer.extend(stream)
         pack_into("<H", buffer, cue * 6 + channel * 2, tracks[key])
 
     store(0, 0, pulse(data))
-    for cue in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19, 20, 21, 22):
+    for cue in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22):
         start = 0x734 + cue * 3
         first, count, channel = data[start:start+3]
         for i in range(count):

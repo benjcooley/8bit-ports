@@ -7,8 +7,9 @@ mod z80;
 
 use std::{collections::BTreeMap, fs, io::Read, path::PathBuf};
 
-// Leave room for the unoptimized image and both mapped video planes.
-const MESSAGES: u16 = 0xd000;
+// The unoptimized Z80 image now reaches $F4D1 with RAM video.
+// The relocated 539-byte message table must also end below the $FF00 stack.
+const MESSAGES: u16 = 0xfc00;
 const PROMPT: usize = 1 + 4 * 128;
 const START_DELAY: usize = 3 * 31 + 2 * 48 + 16;
 const START: usize = START_DELAY + 6;
@@ -82,6 +83,7 @@ fn main() {
             !symbols.contains_key("galaga_video"),
             "unexpected RAM mirror"
         );
+        assert!(usize::from(origin) + image.len() <= usize::from(base));
         match &mut cpu {
             Cpu::Mos(cpu) => cpu.allow_user_memory(base, 2048).unwrap(),
             Cpu::Z80(cpu) => cpu.allow_memory(base, 2048),
@@ -97,6 +99,7 @@ fn main() {
     let table_start = usize::from(MESSAGES);
     assert!(usize::from(origin) + image.len() <= table_start);
     assert!(video + 2048 <= table_start);
+    assert!(table_start + table.len() <= 0xff00);
     cpu.memory()[table_start..table_start + table.len()].copy_from_slice(table);
     let step_result = addr("galaga_step_screen__result");
     for x in 0..=u16::MAX {

@@ -38,7 +38,8 @@ def check_audio(path, count, name):
                    ("hit", 497, 510), ("formation", 1400, 1800))
         if name == "clear":
             windows = (("opening beam", 2390, 2450), ("tractor lift", 2540, 2590),
-                       ("capture music", 2750, 2800), ("rescue", 4250, 4340))
+                       ("capture music", 2750, 2800), ("rescue", 4250, 4340),
+                       ("first place", 11940, 12010), ("final chord", 12545, 12559))
         for cue, first, end in windows:
             pcm.setpos(first * 800)
             if not any(pcm.readframes((end - first) * 800)):
@@ -83,7 +84,14 @@ def compare(data, build, emu, pgz, name, keys, count, save):
         check_audio(build / f"{name}.wav", count, name)
 
 
+def verify_turns(data, build, emu, pgz):
+    keys, count = replay(data, build, turns=True)
+    compare(data, build, emu, pgz, "turns", keys, count,
+            {2944, 3450, 3584, 4682, 5080, 5184, 5440, 5634, 6208, 6576, 7074, count})
+
+
 def verify(data, build, emu, pgz):
+    verify_turns(data, build, emu, pgz)
     # Run a full attract cycle, then buy a game during the next card demo.
     compare(data, build, emu, pgz, "cold",
             "6100 5 down\n6101 5 up\n6104 1 down\n6105 1 up\n", 6650,
@@ -98,8 +106,9 @@ def verify(data, build, emu, pgz):
     # Let enemy fire hit all three fighters, then play another credit.
     compare(data, build, emu, pgz, "idle",
             "0 5 down\n1 5 up\n1 1 down\n2 1 up\n"
-            "2540 5 down\n2541 5 up\n2544 1 down\n2545 1 up\n",
-            3100, {1361, 1391, 1430, 1467, 1483, 1499, 1515, 1631, 1819, 2337, 2541, 3100})
+            "3000 5 down\n3001 5 up\n3004 1 down\n3005 1 up\n",
+            3550, {1361, 1391, 1430, 1467, 1483, 1499, 1515, 1631, 1819, 2337, 2541, 3001, 3550})
     keys, count = replay(data, build)
     compare(data, build, emu, pgz, "clear", keys, count,
-            {1800, 2520, 2580, 2720, 2963, 4219, 4300, 4438, 4470, 5000, 5891, 6112, 8160, 8352, count})
+            {1800, 2520, 2580, 2720, 2963, 4219, 4300, 4438, 4470, 5000, 5891, 6112, 8160, 8352, 8534,
+             10688, 11456, 11904, 12062, 12559, count})

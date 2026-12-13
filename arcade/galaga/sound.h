@@ -23,6 +23,7 @@ static uint8_t audio_wave[SOUND_PARTS], audio_attack[SOUND_PARTS], audio_decay[S
 static uint8_t audio_age[SOUND_PARTS], audio_duration[SOUND_PARTS], audio_note[SOUND_PARTS];
 static uint8_t audio_cue[SOUND_PARTS];
 static uint8_t audio_pulse_on, audio_end, audio_repeat, audio_credits;
+static uint8_t first_place_loops;  /* $9aac counts down once per 641 sound ticks. */
 
 /* Published chip registers and the cue that last wrote each voice. */
 static uint8_t audio_instrument[3], audio_pitch[3], audio_volume[3], audio_playing[3];
@@ -35,6 +36,7 @@ static void sound_reset(void)
 {
     uint8_t i;
     beam_age = beam_gain = lift_age = lift_wave = 0u;
+    first_place_loops = 0u;
     audio_blast = audio_end = audio_repeat = audio_pulse_on = audio_credits = 0u;
     for (i = 0u; i < SOUND_PARTS; ++i) {
         audio_cursor[i] = 0u;
@@ -49,7 +51,7 @@ static void sound_part(uint8_t cue, uint8_t i)
     uint16_t track = sound_word(cue * 6u + i * 2u);
     if (!track) return;
     if (cue == 8u) i += CREDIT_PARTS;
-    else if (cue == 11u || cue == 13u || cue == 14u || cue == 20u) i += MUSIC_PARTS;
+    else if (cue == 11u || cue == 12u || cue == 13u || cue == 14u || cue == 20u) i += MUSIC_PARTS;
     audio_wave[i] = SOUND_TABLE[track];
     audio_attack[i] = SOUND_TABLE[track + 1u];
     audio_decay[i] = SOUND_TABLE[track + 2u];
@@ -75,8 +77,17 @@ static void sound_request(uint8_t cue, uint8_t value)
         if (!value && !audio_cue[0]) audio_cursor[0] = 0u;
         return;
     }
+    /* $054d..055f. Leaving the editor changes the count to one.
+     * Finish the tune already in progress before the closing chord. */
+    if (cue == 12u) {
+        first_place_loops = value;
+        if (value) return;
+        for (i = MUSIC_PARTS; i < CREDIT_PARTS; ++i)
+            if (audio_cue[i] == 12u) audio_cursor[i] = 0u;
+        return;
+    }
     /* These requests stay high while the main CPU owns the effect. */
-    if (cue == 5u || cue == 6u || cue == 9u || cue == 17u) {
+    if (cue == 5u || cue == 6u || cue == 9u || cue == 16u || cue == 17u) {
         if (value) audio_repeat = cue;
         else if (audio_repeat == cue) {
             audio_repeat = 0u;
@@ -113,7 +124,7 @@ static void sound_voice(uint8_t i, uint8_t voice)
         if (!audio_duration[i]) {
             if (audio_cue[i] == 5u || audio_cue[i] == 6u || audio_cue[i] == 9u ||
                 audio_cue[i] == 13u || audio_cue[i] == 14u ||
-                audio_cue[i] == 17u || audio_cue[i] == 20u)
+                audio_cue[i] == 16u || audio_cue[i] == 17u || audio_cue[i] == 20u)
                 audio_end = audio_cue[i];
             /* A terminator writes silence for this tick. Lower priority
              * parts can use the voice again on the next interrupt. */
@@ -159,6 +170,19 @@ static void sound_tick(void)
     if (audio_pulse_on && (!audio_cursor[0] ||
         (!audio_cue[0] && !SOUND_TABLE[audio_cursor[0]]))) sound_part(0u, 0u);
 
+    /* Sound CPU $0320..033b and $054f. Cue 22 starts in the same
+     * interrupt as the terminator of every other pass and the last pass.
+     * It masks the next phrase without pausing that phrase's clock. */
+    if (first_place_loops) {
+        uint16_t at = audio_cursor[MUSIC_PARTS];
+        if (!at || audio_cue[MUSIC_PARTS] != 12u) {
+            for (i = 0u; i < 3u; ++i) sound_part(12u, i);
+        } else if (!audio_duration[MUSIC_PARTS] && !SOUND_TABLE[at]) {
+            --first_place_loops;
+            if (!first_place_loops || (first_place_loops & 1u))
+                for (i = 0u; i < 3u; ++i) sound_part(22u, i);
+        }
+    }
     if (audio_credits && !audio_cursor[CREDIT_PARTS]) {
         for (i = 0u; i < 3u; ++i) sound_part(8u, i);
     }
@@ -166,7 +190,8 @@ static void sound_tick(void)
         audio_volume[i] = audio_pitch[i] = audio_playing[i] = 0u;
         /* $02af..$030c. The badge and extra fighter are above the
          * challenge tunes, but below the opening chord. */
-        if ((audio_cue[i] == 21u || audio_cue[i] == 10u) && audio_cue[MUSIC_PARTS + i] != 11u) {
+        if (audio_cue[i] == 22u || audio_cue[i] == 16u ||
+            ((audio_cue[i] == 21u || audio_cue[i] == 10u) && audio_cue[MUSIC_PARTS + i] != 11u)) {
             sound_voice(MUSIC_PARTS + i, i);
             sound_voice(i, i);
         } else {

@@ -109,6 +109,8 @@ static void compare(uint8_t id, uint16_t address, uint8_t seed, uint16_t result)
 #include "wave.h"
 #include "hits.h"
 #include "points.h"
+#include "initials.h"
+#include "turns_rom.h"
 
 int main(void)
 {
@@ -158,6 +160,9 @@ int main(void)
     test_grid();
     test_wave();
     test_points();
+    test_initials();
+    test_player_exchange();
+    test_statistics(table);
     uint8_t sub[4096];
     uint8_t has_sub = fread(sub, 1, sizeof sub, stdin) == sizeof sub;
     putchar(has_sub);

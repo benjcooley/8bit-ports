@@ -166,21 +166,7 @@ static int check_flight(void)
     return 1;
 }
 
-/* A repeatable controller for the first two formations. Sweep between
- * the outer columns, pausing to shoot when a slot is free. The clock
- * keeps running through a loss. Never write to the game's sprite RAM. */
-static uint8_t sweep(unsigned tick_number)
-{
-    if (!galaga_start.player_one[GALAGA_STAGE_PHASE])
-        return tick_number % 5 == 0 && galaga_swarm.entry ? EB_ACTION_PRIMARY : 0;
-    if (galaga_session.phase != GALAGA_FLYING) return 0;
-    if (!(tick_number & 1) && (!galaga_prompt.position[GALAGA_FIRST_SHOT] ||
-                               !galaga_prompt.position[GALAGA_SECOND_SHOT]))
-        return EB_ACTION_PRIMARY;
-    int target = (tick_number + 104) % 274 < 137 ? 34 : 199;
-    int x = galaga_prompt.position[GALAGA_FIGHTER];
-    return x < target ? EB_ACTION_RIGHT : x > target ? EB_ACTION_LEFT : 0;
-}
+#include "../tests/routes.h"
 
 static unsigned displayed_score(void)
 {
@@ -271,18 +257,56 @@ static int check_progression(void (*advance)(uint8_t), int save)
     CHECK(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
     CHECK(galaga_hits.airborne == 21 && displayed_score() == 14200);
     if (save) CHECK(capture("challenge-results.bmp"));
-    for (int i = 0; i < 192; ++i) {
+    for (; frame < 8352; ++frame) {
         CHECK(galaga_session.phase == GALAGA_RESULTS);
         advance(0);
     }
     CHECK(galaga_session.phase == GALAGA_NEXT_STAGE && displayed_score() == 14200);
     CHECK(galaga_start.player_one[GALAGA_STAGE_NUMBER] == 4);
     if (save) CHECK(capture("stage-four.bmp"));
-    for (int i = 0; i < 96; ++i) advance(0);
+    for (; frame < 8448; ++frame) advance(0);
     CHECK(galaga_session.phase == GALAGA_FLYING && galaga_swarm.entry);
-    for (int i = 0; i < 86; ++i) advance(0);
+    for (; frame < 8534; ++frame) advance(0);
     CHECK(galaga_flying && galaga_swarm.alive && displayed_score() == 14200);
     if (save) CHECK(capture("stage-four-entry.bmp"));
+    for (++frame; frame <= 12560; ++frame) {
+        advance(rank_action(frame));
+        if (frame == 10466) CHECK(galaga_session.phase == GALAGA_STAGE_CLEAR);
+        if (frame == 10688) CHECK(galaga_start.player_one[GALAGA_STAGE_NUMBER] == 5);
+        if (frame == 10837) CHECK(galaga_front.reserves[0] && displayed_score() == 20260);
+        if (frame == 11456) {
+            CHECK(galaga_session.phase == GALAGA_STATISTICS);
+            if (save) CHECK(capture("statistics.bmp"));
+        }
+        if (frame == 11904) CHECK(galaga_session.phase == GALAGA_INITIALS && !galaga_honors.row);
+        if (frame == 12062) {
+            CHECK(galaga_honors.names[0] == 12 && galaga_honors.names[1] == 11 &&
+                  galaga_honors.names[2] == 42);
+            if (save) CHECK(capture("initials.bmp"));
+        }
+        if (frame == 12559) CHECK(galaga_session.phase == GALAGA_FANFARE);
+    }
+    CHECK(galaga_session.phase == GALAGA_INSERT_COIN && displayed_score() == 20260);
+    return 1;
+}
+
+/* Buy two credits using the physical input queue, including short taps. */
+static int check_turns(void)
+{
+    reset();
+    key_down(SDLK_5);
+    key_down(SDLK_5);
+    key_down(SDLK_2);
+    for (unsigned frame = 1; frame <= 7520; ++frame) {
+        tick(turn_action(frame));
+        if (frame == 3680) CHECK(galaga_front.active_player && galaga_swarm.entry);
+        if (frame == 5184) {
+            CHECK(!galaga_front.active_player && galaga_prompt.enabled[2] == 1);
+            CHECK(capture("return.bmp"));
+        }
+        if (frame == 6272) CHECK(galaga_front.active_player && galaga_swarm.alive == 15);
+    }
+    CHECK(galaga_session.phase == GALAGA_INSERT_COIN && displayed_score() == 3900);
     return 1;
 }
 
@@ -500,8 +524,9 @@ static int check(void)
     key_down(SDLK_c);
     tick(0);
     CHECK(credits == 99 && galaga_front.last_credits == 0x99);
+    CHECK(check_turns());
     CHECK(check_waves(0));
     CHECK(check_waves(1));
-    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, attract loop, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, enemy attacks, capture, rescue, dual controls, challenge results and stage four entry at 14,200 points.");
+    puts("Preview passed 1,008 visible cells, 2,048 sprite cases, stars, mixed audio, attract loop, bonus fighters, 8 action masks, 0–99 credits, both starts, steering, firing, enemy attacks, capture, rescue, dual controls, alternating turns, challenge results, stage five, 20,260 points and initials.");
     return 1;
 }

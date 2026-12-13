@@ -4,6 +4,9 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
     let addr = |name: &str| usize::from(symbols[name]);
     let regions = [
         ("galaga_session", 3),
+        ("galaga_scroll", 1),
+        ("galaga_fanfare", 2),
+        ("galaga_honors", 52),
         ("galaga_clock", 5),
         ("galaga_front", FRONT),
         ("galaga_start", START),
@@ -21,7 +24,7 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
     ];
     let address = |name: &str| if name == "video" { video } else { addr(name) };
     let length = 2 + regions.iter().map(|r| r.1).sum::<usize>();
-    let counts = [1801, 1801, 4, 4289, 5570];
+    let counts = [1801, 1801, 4, 4289, 5570, 7523, 12561];
     assert_eq!(data.len(), counts.iter().sum::<usize>() * length);
     for (name, bytes) in regions {
         let start = address(name);
@@ -86,6 +89,14 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
         }
         if pass == 4 {
             println!("Full attract cycle matches on all 5,569 frames");
+            continue;
+        }
+        if pass == 5 {
+            println!("Two seats, parked captive, both results and next credit match on 7,522 frames");
+            continue;
+        }
+        if pass == 6 {
+            println!("Stage five, initials and first-place fanfare match on 12,560 frames");
             continue;
         }
         println!("{}P start, 1800 frames match. Active mean {:.1} instructions, {:.1} clocks, peak {} on frame {}",
