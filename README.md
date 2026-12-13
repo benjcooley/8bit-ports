@@ -14,6 +14,7 @@ its own graphics, sound, input and timing code.
 | [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop](arcade/galaga/preview/README.md) and [Wildbits K2](arcade/galaga/k2/README.md) builds loop through attract mode, accept coins during demos and continue after challenges. Capture and alternating turns remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
 | [Street Fighter](arcade/street_fighter/UNFINISHED.md) | Unfinished. Cabinet inputs, task timers, sound queue and FM reset verified on 6502, Z80 and 65816. No playable build yet. | [Source](arcade/street_fighter/street_fighter_arcade.c) · [Tests](arcade/street_fighter/README.md#reproduce-the-checks) |
 | [Asteroids](arcade/asteroids/UNFINISHED.md) | Unfinished. [Desktop](arcade/asteroids/preview/README.md) one-player preview with vector graphics, shooting, hyperspace, rock splitting, waves and sound. Saucers and attract mode remain open. | [Source](arcade/asteroids/asteroids_arcade.c) · [Tests](arcade/asteroids/README.md#checks) |
+| [Space Invaders](arcade/space_invaders/UNFINISHED.md) | Unfinished. [Desktop](arcade/space_invaders/preview/README.md) one-player preview with destructible shields, enemy shots, saucers and successive waves. | [Source](arcade/space_invaders/space_invaders_arcade.c) · [Tests](arcade/space_invaders/README.md#checks) |
 
 ## Pac-Man · Arcade to Commander X16
 
@@ -46,6 +47,7 @@ supports the operations implemented at its current checkpoint.
 | [Galaga](arcade/galaga/README.md#hardware-bindings) | Tile readback and writes, colors, sprite planes, score-card and bonus illustrations, sprite clear and sound commands |
 | [Street Fighter](arcade/street_fighter/README.md#what-runs) | Pressure pads, coin switches, stick input, sound latch and FM command output |
 | [Asteroids](arcade/asteroids/README.md#source-and-data) | Beam movement, intensity, cabinet buttons and sound events |
+| [Space Invaders](arcade/space_invaders/README.md#hardware-bindings) | Bitmap columns, individual pixels, shape data, cabinet buttons and sound events |
 
 Keep the logical cell offset, sprite slot and control semantics of the
 original. The target owns the physical layout. Check individual title notes
