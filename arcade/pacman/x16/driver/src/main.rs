@@ -33,6 +33,14 @@ fn layout(source: &str) -> Result<String, String> {
         ("X16_RUNTIME_FAULT", "runtime_fault"),
         ("X16_GAME_INPUT0", "input0"),
         ("X16_GAME_INPUT1", "input1"),
+        // Let native tests drive both collision paths through the linked
+        // target layout, including overlapping ghosts with different states.
+        ("X16_FRIGHTENED", "frightened"),
+        ("X16_GHOST_FRIGHTENED", "ghost_frightened"),
+        ("X16_GHOST_INACTIVE", "ghost_inactive"),
+        ("X16_SELECTED", "selected"),
+        ("X16_LETHAL", "lethal"),
+        ("X16_COMBO", "combo"),
     ];
     let mut probe = format!("{source}\n#include <stddef.h>\n");
     let mut roots = Vec::new();
@@ -71,25 +79,36 @@ fn layout(source: &str) -> Result<String, String> {
 fn build() -> Result<(), String> {
     // Resolve the adapter and core relative to this crate, independent of cwd.
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut args = std::env::args().skip(1);
-    let mut first = args.next();
-    let no_profile = first.as_deref() == Some("--no-profile");
-    if no_profile {
-        first = args.next();
+    let mut no_profile = false;
+    let mut invincible = false;
+    let mut package_only = false;
+    let mut directory = None;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--no-profile" => no_profile = true,
+            "--invincible" => invincible = true,
+            "--package-only" => package_only = true,
+            _ if directory.is_none() && !arg.starts_with('-') => directory = Some(arg),
+            _ => return Err("usage: arcade_x16 [--no-profile] [--invincible] [--package-only] [build-directory]".into()),
+        }
     }
-    let package_only = first.as_deref() == Some("--package-only");
-    let directory = if package_only {
-        Some(
-            args.next()
-                .ok_or("--package-only requires a build directory")?,
-        )
-    } else {
-        first
-    };
-    if args.next().is_some() {
-        return Err("usage: arcade_x16 [--no-profile] [--package-only] [build-directory]".into());
+    if package_only && (directory.is_none() || invincible) {
+        return Err(
+            "--package-only needs an existing build directory and cannot change its game rules"
+                .into(),
+        );
     }
-    let output = directory.map_or_else(|| target.join("../../../../build/arcade-x16"), Into::into);
+    let output = directory.map_or_else(
+        || {
+            let base = target.join("../../../../build/arcade-x16");
+            if invincible {
+                base.join("practice")
+            } else {
+                base
+            }
+        },
+        Into::into,
+    );
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     let output = output.canonicalize().map_err(|e| e.to_string())?;
     if package_only {
@@ -108,7 +127,11 @@ fn build() -> Result<(), String> {
     let source =
         fs::read_to_string(target.join("../pacman_arcade.c")).map_err(|e| e.to_string())?;
     let roots = ["arcade_boot", "arcade_start_one_player", "arcade_frame"].map(String::from);
-    let program = c99::compile(&source, &[], &roots, true)?;
+    let mut defines = Vec::new();
+    if invincible {
+        defines.push(("ARCADE_INVINCIBLE".into(), "1".into()));
+    }
+    let program = c99::compile(&source, &defines, &roots, true)?;
     // Keep the size build when the core has no guidance for this CPU.
     let profile = if no_profile {
         None

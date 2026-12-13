@@ -1882,21 +1882,35 @@ static uint8_t arcade_collision_select(uint8_t id)
     return 1u;
 }
 
+/* Practice filters only dangerous contacts in a live round. Apply the
+ * filter before choosing a winner so a harmless overlap cannot hide an
+ * edible ghost. Keep scripted scenes and the attract demo unmodified. */
+#ifdef ARCADE_INVINCIBLE
+#define ARCADE_CAN_TOUCH(ghost) (!(ARCADE_INVINCIBLE) || arcade_game.game_mode != 3u || \
+    arcade_game.game_state != 3u || arcade_game.ghost_frightened[(ghost)] != 0u)
+#else
+#define ARCADE_CAN_TOUCH(ghost) 1u
+#endif
+
 /* $171D..$1782: equality of stored tiles, Clyde first and Blinky last. */
 uint8_t arcade_collide_tiles(void)
 {
     if (arcade_game.ghost_inactive[ARCADE_CLYDE] == 0u &&
         arcade_game.ghost_pixel_tile[ARCADE_CLYDE].row == arcade_game.player_pixel_tile.row &&
-        arcade_game.ghost_pixel_tile[ARCADE_CLYDE].column == arcade_game.player_pixel_tile.column) return arcade_collision_select(4u);
+        arcade_game.ghost_pixel_tile[ARCADE_CLYDE].column == arcade_game.player_pixel_tile.column &&
+        ARCADE_CAN_TOUCH(ARCADE_CLYDE)) return arcade_collision_select(4u);
     if (arcade_game.ghost_inactive[ARCADE_INKY] == 0u &&
         arcade_game.ghost_pixel_tile[ARCADE_INKY].row == arcade_game.player_pixel_tile.row &&
-        arcade_game.ghost_pixel_tile[ARCADE_INKY].column == arcade_game.player_pixel_tile.column) return arcade_collision_select(3u);
+        arcade_game.ghost_pixel_tile[ARCADE_INKY].column == arcade_game.player_pixel_tile.column &&
+        ARCADE_CAN_TOUCH(ARCADE_INKY)) return arcade_collision_select(3u);
     if (arcade_game.ghost_inactive[ARCADE_PINKY] == 0u &&
         arcade_game.ghost_pixel_tile[ARCADE_PINKY].row == arcade_game.player_pixel_tile.row &&
-        arcade_game.ghost_pixel_tile[ARCADE_PINKY].column == arcade_game.player_pixel_tile.column) return arcade_collision_select(2u);
+        arcade_game.ghost_pixel_tile[ARCADE_PINKY].column == arcade_game.player_pixel_tile.column &&
+        ARCADE_CAN_TOUCH(ARCADE_PINKY)) return arcade_collision_select(2u);
     if (arcade_game.ghost_inactive[ARCADE_BLINKY] == 0u &&
         arcade_game.ghost_pixel_tile[ARCADE_BLINKY].row == arcade_game.player_pixel_tile.row &&
-        arcade_game.ghost_pixel_tile[ARCADE_BLINKY].column == arcade_game.player_pixel_tile.column) return arcade_collision_select(1u);
+        arcade_game.ghost_pixel_tile[ARCADE_BLINKY].column == arcade_game.player_pixel_tile.column &&
+        ARCADE_CAN_TOUCH(ARCADE_BLINKY)) return arcade_collision_select(1u);
     return arcade_collision_select(0u);
 }
 
@@ -1907,18 +1921,24 @@ uint8_t arcade_collide_pixels(void)
     if (arcade_game.selected != 0u || arcade_game.frightened == 0u) return 0u;
     if (arcade_game.ghost_inactive[ARCADE_CLYDE] == 0u &&
         (uint8_t)(arcade_game.ghost_pixel[ARCADE_CLYDE].row - arcade_game.player_pixel.row) < 4u &&
-        (uint8_t)(arcade_game.ghost_pixel[ARCADE_CLYDE].column - arcade_game.player_pixel.column) < 4u) return arcade_collision_select(4u);
+        (uint8_t)(arcade_game.ghost_pixel[ARCADE_CLYDE].column - arcade_game.player_pixel.column) < 4u &&
+        ARCADE_CAN_TOUCH(ARCADE_CLYDE)) return arcade_collision_select(4u);
     if (arcade_game.ghost_inactive[ARCADE_INKY] == 0u &&
         (uint8_t)(arcade_game.ghost_pixel[ARCADE_INKY].row - arcade_game.player_pixel.row) < 4u &&
-        (uint8_t)(arcade_game.ghost_pixel[ARCADE_INKY].column - arcade_game.player_pixel.column) < 4u) return arcade_collision_select(3u);
+        (uint8_t)(arcade_game.ghost_pixel[ARCADE_INKY].column - arcade_game.player_pixel.column) < 4u &&
+        ARCADE_CAN_TOUCH(ARCADE_INKY)) return arcade_collision_select(3u);
     if (arcade_game.ghost_inactive[ARCADE_PINKY] == 0u &&
         (uint8_t)(arcade_game.ghost_pixel[ARCADE_PINKY].row - arcade_game.player_pixel.row) < 4u &&
-        (uint8_t)(arcade_game.ghost_pixel[ARCADE_PINKY].column - arcade_game.player_pixel.column) < 4u) return arcade_collision_select(2u);
+        (uint8_t)(arcade_game.ghost_pixel[ARCADE_PINKY].column - arcade_game.player_pixel.column) < 4u &&
+        ARCADE_CAN_TOUCH(ARCADE_PINKY)) return arcade_collision_select(2u);
     if (arcade_game.ghost_inactive[ARCADE_BLINKY] == 0u &&
         (uint8_t)(arcade_game.ghost_pixel[ARCADE_BLINKY].row - arcade_game.player_pixel.row) < 4u &&
-        (uint8_t)(arcade_game.ghost_pixel[ARCADE_BLINKY].column - arcade_game.player_pixel.column) < 4u) return arcade_collision_select(1u);
+        (uint8_t)(arcade_game.ghost_pixel[ARCADE_BLINKY].column - arcade_game.player_pixel.column) < 4u &&
+        ARCADE_CAN_TOUCH(ARCADE_BLINKY)) return arcade_collision_select(1u);
     return arcade_collision_select(0u);
 }
+
+#undef ARCADE_CAN_TOUCH
 
 /* $1783..$1788: call only after the requested score handler has returned. */
 void arcade_collision_finish(void)

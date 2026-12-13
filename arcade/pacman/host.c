@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #define ARCADE_INCLUDE_ART
+static uint8_t host_invincible;
+#define ARCADE_INVINCIBLE host_invincible
 #ifndef ARCADE_HOST_CORE
 #define ARCADE_HOST_CORE "pacman_arcade.c"
 #endif
@@ -255,13 +257,14 @@ int main(int argc, char **argv)
     int arg;
     for (arg = 1; arg < argc; ++arg) {
         if (strcmp(argv[arg], "--direct") == 0) direct = 1u;
+        else if (strcmp(argv[arg], "--invincible") == 0) host_invincible = 1u;
         else if (strcmp(argv[arg], "--frames") == 0 && arg + 1 < argc) frames = (unsigned)strtoul(argv[++arg], NULL, 10);
         else if (strcmp(argv[arg], "--capture") == 0 && arg + 1 < argc) capture = argv[++arg];
         else if (strcmp(argv[arg], "--wav") == 0 && arg + 1 < argc) wave_path = argv[++arg];
         else if (strcmp(argv[arg], "--events") == 0 && arg + 1 < argc) event_path = argv[++arg];
         else if (strcmp(argv[arg], "--input") == 0 && arg + 1 < argc) input0 = (uint8_t)strtoul(argv[++arg], NULL, 0);
         else if (strcmp(argv[arg], "--input1") == 0 && arg + 1 < argc) input1 = (uint8_t)strtoul(argv[++arg], NULL, 0);
-        else { fprintf(stderr, "usage: %s [--direct] [--frames N] [--capture path.ppm] [--wav path.wav] [--input port0] [--input1 port1] [--events path]\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s [--direct] [--invincible] [--frames N] [--capture path.ppm] [--wav path.wav] [--input port0] [--input1 port1] [--events path]\n", argv[0]); return 2; }
     }
     if (wave_path != NULL) {
 #ifdef ARCADE_HAS_SOUND
@@ -291,7 +294,8 @@ int main(int argc, char **argv)
         SDL_AudioSpec desired;
 #endif
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER | SDL_INIT_AUDIO) != 0) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-        window = SDL_CreateWindow("Pac-Man — translated arcade routines", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        const char *titles[2] = { "Pac-Man — I for practice", "Pac-Man — INVINCIBLE (I)" };
+        window = SDL_CreateWindow(titles[host_invincible], SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
             ARCADE_WIDTH * 3, ARCADE_HEIGHT * 3, SDL_WINDOW_SHOWN);
         renderer = window != NULL ? SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED) : NULL;
         if (renderer == NULL && window != NULL) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
@@ -312,6 +316,10 @@ int main(int argc, char **argv)
             SDL_Event event;
             while (SDL_PollEvent(&event)) {
                 if (event.type == SDL_QUIT) running = 0;
+                if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_i && !event.key.repeat) {
+                    host_invincible ^= 1u;
+                    SDL_SetWindowTitle(window, titles[host_invincible]);
+                }
                 if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_r && event.key.repeat == 0) arcade_host_boot(direct);
             }
             keys = SDL_GetKeyboardState(NULL);

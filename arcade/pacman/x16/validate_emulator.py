@@ -175,7 +175,7 @@ def packed_game_size():
     return size - 24 - 2048
 
 
-def fixture(output):
+def fixture(output, invincible=False):
     """Independent host compilers agree before the emulator is compared."""
     sys.path.insert(0, str(HERE.parent / 'tests'))
     from make_playable_fixture import probe, compilers
@@ -213,7 +213,8 @@ int main(void){
 }
 '''
     path = output / 'host-fixture.c'
-    path.write_text(source + extra + driver)
+    rules = '#define ARCADE_INVINCIBLE 1\n' if invincible else ''
+    path.write_text(rules + source + extra + driver)
     streams = []
     compiler_names = compilers()
     for i, cc in enumerate(compiler_names):
@@ -242,7 +243,7 @@ def canonical(bench, names, game_bytes):
 
 def replay(args, executable):
     names = labels(args.build / 'pacman.lbl')
-    expected, snapshot_size, hosts = fixture(args.output)
+    expected, snapshot_size, hosts = fixture(args.output, args.invincible)
     game_bytes = packed_game_size()
     bench = Testbench(executable, args.rom, args.output)
     count = snapshots = frames = 0
@@ -480,6 +481,8 @@ def main():
     parser.add_argument('--emulator', type=Path, default=ROOT/'emulator/x16emu')
     parser.add_argument('--rom', type=Path, default=ROOT/'emulator/rom.bin')
     parser.add_argument('--boot-wait', type=float, default=4)
+    parser.add_argument('--invincible', action='store_true',
+                        help='Compare a practice build with the same host collision rules')
     parser.add_argument('--players', type=int, choices=[1,2], default=1,
                         help='Smoke-test a paid one- or two-player start')
     parser.add_argument('--irq', action='store_true',

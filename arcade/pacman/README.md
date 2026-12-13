@@ -19,14 +19,32 @@ make -C ports/arcade/pacman run
 
 Press **5** to insert a coin, **1** to start one player, or **2** to start two
 players after inserting two coins. Use arrows or WASD on each turn. **R** reboots
-to attract mode; **Escape** quits. SDL2 and an ordinary C99 compiler are required
-for the windowed runner. The earlier direct one-player entry remains available:
+to attract mode and **Escape** quits. SDL2 and an ordinary C99 compiler are
+required for the windowed runner. Use `--direct` to skip the coin prompt.
 
 ```sh
 make -C ports/arcade/pacman run ARGS=--direct
 make -C ports/arcade/pacman capture FRAMES=600
 make -C ports/arcade/pacman core
 ```
+
+## Practice with invincibility
+
+On desktop, press **I** to toggle invincibility. The window title shows
+when it is on. **R** keeps the setting. To begin with invincibility enabled,
+use the command for your platform.
+
+```sh
+make -C ports/arcade/pacman run INVINCIBLE=1
+make -C ports/arcade/pacman x16-run INVINCIBLE=1
+```
+
+Both players can pass through dangerous ghosts and still eat blue ones.
+The demo and intermissions run normally. The [X16 version](X16.md) selects
+the rules at build time and keeps the practice PRG separate. Omit
+`INVINCIBLE=1` to launch a normal game.
+
+## Running the core
 
 The platform API is `arcade_boot()` and `arcade_frame(input0, input1)`.
 `arcade_start_one_player()` bypasses the front end and holds GAME OVER until a
@@ -45,7 +63,7 @@ the actor registers. Default DIP byte C9 selects one coin per credit, three
 lives, a 10,000-point bonus, normal difficulty and familiar character names.
 
 Headless captures default to `build/arcade/arcade.ppm` and `arcade.wav`.
-Override `CAPTURE`, `WAV`, or `ARGS`. The binary accepts `--direct`, `--frames`,
+Override `CAPTURE`, `WAV`, or `ARGS`. The binary accepts `--direct`, `--invincible`, `--frames`,
 `--capture`, `--wav`, `--input`, `--input1`, and `--events`. Event files contain
 ascending, zero-based `frame port0 port1` rows; port values are hexadecimal bytes
 and stay active until the next event. SDL `--frames 0` runs until quit.
