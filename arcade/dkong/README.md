@@ -9,6 +9,16 @@ accounting, the opening climb and jumps, the height screen and setup of
 the first barrel board through player spawn. It stops before the first
 active-play frame. There is no playable stage yet.
 
+## Hardware bindings
+
+Use the [direct adapter test](tests/test_hw.c) as an example. Override
+`EB_HW_TILE_READ` and `EB_HW_TILE_WRITE` together to preserve background reads.
+Bind `EB_HW_SPRITE_WRITE` and `EB_HW_SPRITES_CLEAR` together to replace the
+384-byte sprite plane with 48 bytes of live pose state. Both pairs together
+release 1,360 bytes of presentation storage. Supply `EB_HW_ACTIONS` and
+`EB_HW_SYSTEM` for `dk_hw_frame(dip)`. The raw `dk_frame` entry remains
+available for original-board input traces.
+
 ## Build and check
 
 Run from the repository root. The first command needs Python 3 and a C99
@@ -131,6 +141,6 @@ These checks cover observable state at the frame boundary. They leave CPU
 timing and intermediate bus-write order unverified. The ROM-free self-test
 also checks the board, spawn and level-22 bonus behavior.
 
-For the four roots above, the optimized core measured 5,245 code bytes and
-564 constant bytes on Z80, and 7,574 code bytes and 604 constant bytes on
+For the four roots above, the optimized core measured 5,213 code bytes and
+564 constant bytes on Z80, and 6,632 code bytes and 604 constant bytes on
 6502. These measurements exclude the native self-test and any target adapter.

@@ -67,7 +67,7 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
     ];
     let program = c99::compile(&source, &[], &roots, true).unwrap();
     let (outline, profile) = build_profile::select(&source, "6502", &program, true);
-    let mut assembly = c99::backend::emit_with_profile(
+    let mut assembly = c99::backend::emit_flat_with_profile(
         &program,
         c99::backend::EmitOptions {
             outline,
@@ -85,6 +85,7 @@ fn intermissions_match_clang_and_gcc_on_native_6502() {
     let mut cpu = Cpu::new(&fs::read(&binary).unwrap(), origin as u16);
     cpu.allow_user_memory(0x200, origin - 0x200).unwrap();
     cpu.memory[0x200..origin].fill(0);
+    cpu.clear_zero_page_bss(&labels);
     let initialized = fs::read(directory.join("intermission.data.bin")).unwrap();
     cpu.memory[0x200..0x200 + initialized.len()].copy_from_slice(&initialized);
     let expected = fs::read(directory.join("expected.bin")).unwrap();

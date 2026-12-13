@@ -144,6 +144,7 @@ impl Native {
         let mut cpu = Cpu::new(&fs::read(&binary).unwrap(), origin as u16);
         cpu.allow_user_memory(0x200, origin - 0x200).unwrap();
         cpu.memory[0x200..origin].fill(0);
+        cpu.clear_zero_page_bss(&symbols);
         let data = fs::read(binary.with_extension("data.bin")).unwrap();
         cpu.memory[0x200..0x200 + data.len()].copy_from_slice(&data);
         let start = symbols["arcade_game"] as usize;

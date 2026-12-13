@@ -69,7 +69,20 @@ fn main() {
         })
         .collect();
     let addr = |name: &str| usize::from(symbols[name]);
-    let video = addr("galaga_video");
+    let video = if let Some(base) = args.next() {
+        let base = base.parse::<u16>().unwrap();
+        assert!(
+            !symbols.contains_key("galaga_video"),
+            "unexpected RAM mirror"
+        );
+        match &mut cpu {
+            Cpu::Mos(cpu) => cpu.allow_user_memory(base, 2048).unwrap(),
+            Cpu::Z80(cpu) => cpu.allow_memory(base, 2048),
+        }
+        usize::from(base)
+    } else {
+        addr("galaga_video")
+    };
     let mut data = Vec::new();
     std::io::stdin().read_to_end(&mut data).unwrap();
     let (table, cases) = data.split_at(0x160c - 0x13f1);
@@ -140,13 +153,13 @@ fn main() {
         );
     }
     let (starts, front) = front.split_at(3070 * START_RECORD);
-    test_start(&mut cpu, &symbols, starts);
-    test_front(&mut cpu, &symbols, front);
+    test_start(&mut cpu, &symbols, video, starts);
+    test_front(&mut cpu, &symbols, video, front);
     println!("{target} matches 65536 address steps, 1242 display, 65536 prompt, 3070 start and 266752 foreground cases");
 }
 
 // Compare the complete sprite, player and tile banks at each foreground poll.
-fn test_start(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
+fn test_start(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, data: &[u8]) {
     let addr = |name: &str| usize::from(symbols[name]);
     let front = addr("galaga_front");
     let start = addr("galaga_start");
@@ -155,7 +168,7 @@ fn test_start(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
         (front, FRONT),
         (addr("galaga_prompt"), PROMPT),
         (start, START),
-        (addr("galaga_video"), 2048),
+        (video, 2048),
     ];
     for row in data.chunks_exact(START_RECORD) {
         let (head, mut expected) = row.split_at(7);
@@ -197,9 +210,8 @@ fn test_start(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
 
 // The host oracle sends complete before and after state from original RAM.
 // Video is losslessly encoded as a uniform seed plus the affected range.
-fn test_front(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, mut data: &[u8]) {
+fn test_front(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, mut data: &[u8]) {
     let state = usize::from(symbols["galaga_front"]);
-    let video = usize::from(symbols["galaga_video"]);
     let entry = [
         "galaga_credit_task",
         "galaga_flash_players",

@@ -57,7 +57,10 @@ pub fn write_profile(
         .iter()
         .filter_map(|(name, &address)| Some((usize::from(address), name.strip_prefix(PREFIX)?)))
         .collect();
-    entries.sort_unstable();
+    // Tail sharing can give several entries the same PC. Attribute that
+    // range once, preferring a named C function to an internal helper.
+    entries.sort_unstable_by_key(|&(pc, name)| (pc, !name.starts_with("__eb_fn_"), name));
+    entries.dedup_by_key(|entry| entry.0);
     assert_eq!(entries.first().unwrap().0, origin);
     let mut rows = Vec::new();
     for (index, &(start, symbol)) in entries.iter().enumerate() {

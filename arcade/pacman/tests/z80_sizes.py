@@ -40,6 +40,7 @@ def linked(image):
         raise ValueError(f'Linker bounds disagree with {image}')
     entries = sorted((addr, name) for name, addr in labels.items() if
                      name.startswith(('__eb_fn_', '__eb_z80_switch_table_', '__eb_z80_outline_'))
+                     or name == '__eb_z80_rotate_left32_at'
                      or re.fullmatch('__eb_z80_[mdw][124][su]|__eb_contract_fail', name))
     functions, tables = {}, []
     for (addr, name), (after, _) in zip(entries, entries[1:] + [(end, '')]):

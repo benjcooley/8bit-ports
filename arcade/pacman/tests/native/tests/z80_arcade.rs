@@ -402,6 +402,7 @@ fn write_profile(
                 || name.starts_with("__eb_z80_switch_table_")
                 || name.starts_with("__eb_z80_outline_")
                 || helper
+                || name == "__eb_z80_rotate_left32_at"
                 || name == "__eb_contract_fail")
                 .then_some((usize::from(address), name.clone()))
         })

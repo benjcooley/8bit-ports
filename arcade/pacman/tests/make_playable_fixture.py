@@ -13,8 +13,14 @@ HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[3]
 
 def probe(source):
-    clean=re.sub(r'/\*.*?\*/','',source,flags=re.S)
-    structs=dict((name,body) for body,name in re.findall(r'typedef\s+struct\s*\{(.*?)\}\s*(\w+)\s*;',clean,re.S))
+    # Select the same default output fields as the replay build. Hardware
+    # adapters can omit mirrors, so raw conditional declarations are ambiguous.
+    clean = subprocess.run(
+        ["clang", "-std=c99", "-E", "-P", "-I", ROOT / "compiler/include", "-x", "c", "-"],
+        input=source, text=True, stdout=subprocess.PIPE, check=True,
+    ).stdout
+    structs = {name: body for body, name in re.findall(
+        r'typedef\s+struct\s*\{([^{}]*)\}\s*(\w+)\s*;', clean)}
     expressions=[]
     def expand(kind,expression):
         if kind in ('uint8_t','uint16_t','uint32_t'):

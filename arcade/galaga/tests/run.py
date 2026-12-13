@@ -41,18 +41,24 @@ def main():
     parser.add_argument("rom", type=Path)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--native", action="store_true")
+    parser.add_argument("--mapped-video", action="store_true",
+                        help="redirect native tile and color writes to $a000 and $a400")
     parser.add_argument("--debug-contracts", action="store_true")
     parser.add_argument("--unoptimized", action="store_true")
     parser.add_argument("--cc8b", type=Path, default=ROOT / "compiler/target/release/cc8b")
     args = parser.parse_args()
-    if not args.native and (args.debug_contracts or args.unoptimized):
+    if not args.native and (args.debug_contracts or args.unoptimized or args.mapped_video):
         parser.error("native compiler options require --native")
     image = main_image(args.rom)
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
+        host = [args.cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-I", ROOT / "compiler/include"]
+        recorder = temp / "recorder"
+        subprocess.run([*host, HERE / "test_video.c", "-o", recorder], check=True)
+        subprocess.run([recorder], check=True)
         oracle = temp / "oracle"
-        subprocess.run([args.cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", ROOT / "compiler/include", HERE / "test_rom.c", "-o", oracle], check=True)
+        subprocess.run([*host, HERE / "test_rom.c", "-o", oracle], check=True)
         cases = temp / "cases"
         with cases.open("wb") as out:
             subprocess.run([oracle], input=image, stdout=out if args.native else subprocess.DEVNULL,
@@ -63,6 +69,12 @@ def main():
         subprocess.run(["rustc", "--edition=2021", "-O", HERE / "native.rs",
                         "-o", runner], check=True)
         options = ["-O0" if args.unoptimized else "-O1"]
+        video = []
+        if args.mapped_video:
+            # Move both planes away from the board addresses and the relocated table.
+            base = 0xa000
+            options.extend([f"-DEB_HW_TILE_BASE={base}", f"-DEB_HW_COLOR_BASE={base + 1024}"])
+            video.append(str(base))
         if args.debug_contracts:
             options.append("--debug-contracts")
         for root in ROOTS:
@@ -76,7 +88,7 @@ def main():
                 raise ValueError("Unexpected RAM initializer")
             with cases.open("rb") as data:
                 subprocess.run([runner, cpu, binary, str(layout["rom_origin"]),
-                                str(layout["ram_origin"]), str(layout["ram_bytes"])],
+                                str(layout["ram_origin"]), str(layout["ram_bytes"]), *video],
                                stdin=data, check=True)
 
 

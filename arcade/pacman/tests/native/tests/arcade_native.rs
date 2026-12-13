@@ -2613,7 +2613,7 @@ fn run_native(
             .retain(|function| reachable.contains(&function.name));
     }
     let (outline, profile) = build_profile::select(source, "6502", &program, optimized);
-    let assembly = c99::backend::emit_with_profile(
+    let assembly = c99::backend::emit_flat_with_profile(
         &program,
         c99::backend::EmitOptions {
             outline,
@@ -2636,6 +2636,7 @@ fn run_native(
     let mut cpu = Cpu::new(&fs::read(&binary).unwrap(), origin as u16);
     cpu.allow_user_memory(0x200, origin - 0x200).unwrap();
     cpu.memory[0x200..origin].fill(0);
+    cpu.clear_zero_page_bss(&symbols);
     let data = fs::read(directory.join(format!("{variant}.data.bin"))).unwrap();
     cpu.memory[0x200..0x200 + data.len()].copy_from_slice(&data);
     let input = usize::from(symbols[&format!("{boundary}_input")]);

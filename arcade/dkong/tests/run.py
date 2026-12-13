@@ -88,6 +88,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
         host(args.cc, temp, "test_arcade")
+        host(args.cc, temp, "test_hw")
         print(f"{args.cc} self-test passed", flush=True)
         trace = temp / "intro.trace" if args.native and args.rom else None
         if args.rom:

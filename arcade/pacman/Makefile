@@ -15,7 +15,7 @@ BUILD ?= ../../../build/arcade
 COMPILER = ../../../compiler
 INCLUDES = -I$(COMPILER)/include
 SOURCE = pacman_arcade.c
-HEADER = $(COMPILER)/include/cc8b.h
+HEADER = $(COMPILER)/include/cc8b.h $(COMPILER)/include/cc8b_hw.h
 BUILD6502 ?= ../../../build/arcade-6502
 BUILDZ80 ?= ../../../build/arcade-z80
 BUILDX16 ?= ../../../build/arcade-x16
@@ -51,10 +51,13 @@ $(BUILD)/test-score-points: tests/test_score_points.c $(SOURCE) $(HEADER) | $(BU
 	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $< -o $@
 $(BUILD)/test-pcm: tests/test_pcm.c host.c $(SOURCE) $(HEADER) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $< -o $@
-check test: $(BUILD)/test-render $(BUILD)/test-score-points $(BUILD)/test-pcm
+$(BUILD)/test-hw: tests/test_hw.c $(SOURCE) $(HEADER) $(COMPILER)/runtime/memory.c $(COMPILER)/include/eightbit.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $< $(COMPILER)/runtime/memory.c -o $@
+check test: $(BUILD)/test-hw $(BUILD)/test-render $(BUILD)/test-score-points $(BUILD)/test-pcm
 	$(PYTHON) -B tests/test_z80_sizes.py
 	$(PYTHON) -B tests/test_verified_reference.py
 	$(PYTHON) -B tests/check_assets.py
+	$(BUILD)/test-hw
 	$(BUILD)/test-render
 	$(BUILD)/test-score-points
 	$(BUILD)/test-pcm

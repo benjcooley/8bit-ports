@@ -29,6 +29,25 @@ upward-targeting quirk for Pinky and Inky. The desktop and X16 builds share
 [Game guide](arcade/pacman/README.md) · [X16 hardware guide](arcade/pacman/X16.md) ·
 [Original routines](arcade/pacman/ARCADE.md) · [Accuracy and limits](arcade/pacman/README.md#arcade-quirks)
 
+## Bind a target to an arcade core
+
+All four arcade sources use the compile-time interface in cc8b's
+`<cc8b_hw.h>`. Default builds keep their existing host and test interfaces.
+Choose bindings for the target device independently of the CPU. Each source
+supports the operations implemented at its current checkpoint.
+
+| Core | Configurable operations |
+| --- | --- |
+| [Pac-Man](arcade/pacman/README.md#hardware-bindings) | Two players, system switches, tile/color readback, sprites and three sound voices |
+| [Donkey Kong](arcade/dkong/README.md#hardware-bindings) | Two players, system switches, tiles and sprites |
+| [Donkey Kong Jr.](arcade/dkongjr/README.md#hardware-bindings) | Sparse status tiles and two player sprite halves |
+| [Galaga](arcade/galaga/README.md) | Tiles, colors, bonus illustrations and sprite clear |
+
+Keep the logical cell offset, sprite slot and control semantics of the
+original. The target owns the physical layout. Check individual title notes
+before overriding operations. A new binding still needs target-specific
+timing, display, audio and input verification.
+
 ## Build a port
 
 Start with [cc8b](https://github.com/benjcooley/cc8b) and clone this

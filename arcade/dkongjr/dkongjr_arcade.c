@@ -3,6 +3,7 @@
  */
 #include <stdint.h>
 #include <cc8b.h>
+#include <cc8b_hw.h>
 
 typedef struct {
     uint8_t x, code, palette, y;
@@ -15,15 +16,24 @@ typedef struct {
 typedef struct {
     uint8_t wait, phase, stage;                 /* $6009, $600A, $6227 */
     dkjr_player_t player;
+#ifndef EB_HW_SPRITE_WRITE
     dkjr_sprite_t first, second;                /* $694C, $6954 */
+#endif
     uint8_t write_offset, read_offset;          /* $60B0..B1 minus $C0 */
     uint8_t tasks[64];                          /* $60C0..FF, kind then parameter */
     uint8_t no_credit, lives, level;            /* $6007, $6228..29 */
+#ifndef EB_HW_TILE_WRITE
     uint8_t life_tiles[7];                      /* $74E2, $74C2, ... $7422 */
+#endif
     uint8_t score_player, bonus, awarded;       /* $600D, $6021, $622D */
     uint8_t scores[9];                         /* $60B2..BA, P1/P2/high BCD */
+#ifndef EB_HW_TILE_WRITE
     uint8_t score_tiles[18];                   /* $7781/$7521/$7641 down by $20 */
-    uint8_t two_player, labels[6];             /* $600F, $7740/$74E0 down by $20 */
+#endif
+    uint8_t two_player;                         /* $600F */
+#ifndef EB_HW_TILE_WRITE
+    uint8_t labels[6];                          /* $7740/$74E0 down by $20 */
+#endif
     uint8_t idle_counter, frame, last_frame;   /* $6019..1A, $6383 */
     uint8_t divider, period, speed;            /* $6384, $6381, $6380 */
     uint8_t paused, delay, mode, remaining;    /* $6350, $62B8..BA */
@@ -31,6 +41,22 @@ typedef struct {
 } dkjr_game_t;
 
 static dkjr_game_t dkjr_game;
+
+/* The display advances by -32 cells per column. Keep sparse output for
+ * reference probes, or send it straight to the target's tile writer. */
+#ifdef EB_HW_TILE_WRITE
+#define DKJR_LIFE(index, tile) EB_HW_TILE_WRITE((uint16_t)(0xe2u - 32u * (index)), (tile))
+static inline void dkjr_label_tile(uint8_t index, uint8_t tile)
+{
+    uint16_t cell = index < 3u ? 0x340u : 0xe0u;
+    if (index >= 3u) index = (uint8_t)(index - 3u);
+    EB_HW_TILE_WRITE((uint16_t)(cell - 32u * index), tile);
+}
+#define DKJR_LABEL(index, tile) dkjr_label_tile((index), (tile))
+#else
+#define DKJR_LIFE(index, tile) (dkjr_game.life_tiles[(index)] = (tile))
+#define DKJR_LABEL(index, tile) (dkjr_game.labels[(index)] = (tile))
+#endif
 
 /* $0291..02A3. An empty slot has bit 7 set in its first byte. Keep the
  * offsets relative to the queue so that $FE wraps back to $C0 as 62 -> 0. */
@@ -56,12 +82,22 @@ void dkjr_enqueue(uint8_t kind, uint8_t parameter)
  * Draw the high digit first, starting with the most significant byte. */
 static void dkjr_draw_score(uint8_t base)
 {
+#ifdef EB_HW_TILE_WRITE
+    uint16_t cell = base == 0u ? 0x381u : (base == 3u ? 0x121u : 0x241u);
+#else
     uint8_t tile = (uint8_t)(base + base);
+#endif
     uint8_t i = (uint8_t)(base + 3u);
     do {
         uint8_t digits = dkjr_game.scores[--i];
+#ifdef EB_HW_TILE_WRITE
+        EB_HW_TILE_WRITE(cell, (uint8_t)(digits >> 4));
+        EB_HW_TILE_WRITE((uint16_t)(cell - 32u), (uint8_t)(digits & 15u));
+        cell = (uint16_t)(cell - 64u);
+#else
         dkjr_game.score_tiles[tile++] = digits >> 4;
         dkjr_game.score_tiles[tile++] = digits & 15u;
+#endif
     } while (i != base);
 }
 
@@ -136,18 +172,18 @@ static void dkjr_show_lives(uint8_t in_use)
     uint8_t i, count;
     if ((dkjr_game.no_credit & 1u) != 0u) return;
     /* Fixed tile addresses avoid a second indexed loop on both CPUs. */
-    dkjr_game.life_tiles[0] = 0x10u;
-    dkjr_game.life_tiles[1] = 0x10u;
-    dkjr_game.life_tiles[2] = 0x10u;
-    dkjr_game.life_tiles[3] = 0x10u;
-    dkjr_game.life_tiles[4] = 0x10u;
-    dkjr_game.life_tiles[5] = 0x10u;
+    DKJR_LIFE(0, 0x10u);
+    DKJR_LIFE(1, 0x10u);
+    DKJR_LIFE(2, 0x10u);
+    DKJR_LIFE(3, 0x10u);
+    DKJR_LIFE(4, 0x10u);
+    DKJR_LIFE(5, 0x10u);
     count = (uint8_t)(dkjr_game.lives - in_use);
     /* A real turn has at most six starting lives and one award. Keep an
      * invalid driver input from indexing beyond the modeled display. */
     if (count <= 7u) {
         /*@ prove(count < 8u); @*/
-        for (i = 0u; i < count; ++i) dkjr_game.life_tiles[i] = 0xffu;
+        for (i = 0u; i < count; ++i) DKJR_LIFE(i, 0xffu);
     }
     if (dkjr_game.level >= 44u) dkjr_game.level = 43u;
 }
@@ -180,25 +216,25 @@ static void dkjr_labels(void)
     if ((dkjr_game.frame & 15u) != 0u || (dkjr_game.no_credit & 1u) != 0u) return;
     if ((dkjr_game.frame & 16u) != 0u) {
         if (player == 0u) {
-            dkjr_game.labels[0] = 0x10u;
-            dkjr_game.labels[1] = 0x10u;
-            dkjr_game.labels[2] = 0x10u;
+            DKJR_LABEL(0, 0x10u);
+            DKJR_LABEL(1, 0x10u);
+            DKJR_LABEL(2, 0x10u);
         } else {
-            dkjr_game.labels[3] = 0x10u;
-            dkjr_game.labels[4] = 0x10u;
-            dkjr_game.labels[5] = 0x10u;
+            DKJR_LABEL(3, 0x10u);
+            DKJR_LABEL(4, 0x10u);
+            DKJR_LABEL(5, 0x10u);
         }
         if (dkjr_game.two_player == 0u) return;
         player ^= 1u;
     }
     if (player == 0u) {
-        dkjr_game.labels[0] = 1u;
-        dkjr_game.labels[1] = 0x25u;
-        dkjr_game.labels[2] = 0x20u;
+        DKJR_LABEL(0, 1u);
+        DKJR_LABEL(1, 0x25u);
+        DKJR_LABEL(2, 0x20u);
     } else {
-        dkjr_game.labels[3] = (uint8_t)(player + 1u);
-        dkjr_game.labels[4] = 0x25u;
-        dkjr_game.labels[5] = 0x20u;
+        DKJR_LABEL(3, (uint8_t)(player + 1u));
+        DKJR_LABEL(4, 0x25u);
+        DKJR_LABEL(5, 0x20u);
     }
 }
 
@@ -298,6 +334,13 @@ void dkjr_player_sprites(void)
     uint8_t code = (uint8_t)(((pose & 0x7fu) + 0x64u) | (pose & 0x80u));
     uint8_t offset = 8u;
     if ((code & 0x80u) != 0u) offset = 0xf8u;
+#ifdef EB_HW_SPRITE_WRITE
+    /* Four bytes per original slot, starting at $6900. */
+    EB_HW_SPRITE_WRITE(19u, (uint8_t)(dkjr_game.player.x + offset),
+        dkjr_game.player.y, pose, 7u);
+    EB_HW_SPRITE_WRITE(21u, (uint8_t)(dkjr_game.player.x - offset),
+        dkjr_game.player.y, code, 7u);
+#else
     dkjr_game.first.x = (uint8_t)(dkjr_game.player.x + offset);
     dkjr_game.second.x = (uint8_t)(dkjr_game.player.x - offset);
     dkjr_game.first.code = pose;
@@ -306,6 +349,7 @@ void dkjr_player_sprites(void)
     dkjr_game.second.palette = 7u;
     dkjr_game.first.y = dkjr_game.player.y;
     dkjr_game.second.y = dkjr_game.player.y;
+#endif
 }
 
 /* $1247..127B. Return the requested task in DE order on expiry, even

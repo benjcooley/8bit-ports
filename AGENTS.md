@@ -14,6 +14,22 @@ agents. Read the cc8b C and platform port skills in the tools checkout.
   generic numbered variables, address-based names and anonymous RAM offsets
   out of the port. Give actual hardware locations symbolic names and explain
   layout dependencies. Keep the address map in reference notes or comments.
+- Follow the portable layout and example file prefix in
+  `skills/cc8b-c/SKILL.md` in the tools checkout. Separate hot state, bulk
+  RAM, constants and short-lived locals. Treat fast storage as optional.
+  Test cold boot and warm restart with ordinary RAM.
+- Use `<stdint.h>` and only the cc8b headers the core needs. Include
+  `<stddef.h>` for an actual dependency such as `offsetof`. Leave host
+  libraries and platform SDK headers in adapters or tests.
+- Select device operations at build time. Keep keyboard and pad encoding,
+  video layout, hardware sprite records and audio registers in the adapter.
+  Model original device behavior explicitly wherever game logic observes it.
+  Use custom setup for graphics, audio and interrupt configuration. Keep
+  full coordinates, palette and sprite flags separate. Compare hits and
+  misses with both default and replacement sprite bindings.
+- Follow the replay procedure in `skills/cc8b-c/references/verification.md`.
+  Record original-instruction checks separately from compiler comparisons.
+  Count snapshots as well as ticks and disclose injected state and exclusions.
 - Build the shared core with cc8b. For supported source CPUs, compare each
   translated routine with its original assembly on matching inputs. Verify
   state changes, observable writes and timing. Compare code bytes, instruction

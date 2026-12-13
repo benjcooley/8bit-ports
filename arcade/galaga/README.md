@@ -68,6 +68,13 @@ next 1,024 bytes represent colors at $8400 through $87FF. The first color
 band starts at $87BF, the last byte copied by the second LDIR. The final
 cell at $87FF stays unchanged.
 
+To send writes directly to a device, define `EB_HW_TILE_WRITE(cell, value)`
+and `EB_HW_COLOR_WRITE(cell, value)` before including the C file. Each
+operation receives a cell from 0 through 1023 in its own plane. Alternatively,
+define `EB_HW_TILE_BASE` and `EB_HW_COLOR_BASE` for contiguous mapped planes.
+Overriding both writers removes the 2 KiB `galaga_video` array. A single
+override keeps the original layout for the other plane.
+
 Supply 539 bytes from $13F1 through $160B inclusive as `table`. IDs 1 through
 30 index little-endian pointers to a color byte followed by slash-terminated
 text. Pass a tile address or zero for the default position. IDs 5, 23, 26
@@ -88,7 +95,13 @@ read the chip bytes directly and require no mapping tools.
 python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --cc clang
 cargo build --release --manifest-path compiler/Cargo.toml --bin cc8b
 python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --native
+python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --native --mapped-video
 ```
+
+The [write recorder](tests/test_video.c) checks the order of overlapping
+color fills and the offsets of one- and two-digit credits. The mapped run
+repeats the native comparisons with tile and color output at $A000 and
+$A400 and checks that the linked programs omit the RAM mirror.
 
 Use `--cc gcc-16` for GNU C or `--cc8b PATH` to select a compiler build.
 Native checks require stable Rust, Pasmo, ca65 and ld65. Add `--unoptimized`
@@ -122,3 +135,10 @@ persistent state and checks 6,000 successive clock and label updates for each.
 These scripted calls include the transition into the start prompt, spending
 credits, initializing scores and polling the countdown through release. The original scheduler and device timing
 between those routines remain unmodeled.
+
+### Sprite bindings
+
+Supply `EB_HW_SPRITE_WRITE` and `EB_HW_SPRITES_CLEAR` together for the
+bonus illustrations and the transition to a new game. The original object
+planes remain shared processor state. The [adapter test](tests/test_video.c)
+checks illustration order, clear timing and tile/color write order.

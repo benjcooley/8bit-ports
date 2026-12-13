@@ -5,6 +5,7 @@
  */
 #include <stdint.h>
 #include <cc8b.h>
+#include <cc8b_hw.h>
 
 enum {
     DK_STARTUP = 0, DK_ATTRACT = 1, DK_WAIT_START = 2, DK_PLAYING = 3,
@@ -69,14 +70,72 @@ typedef struct {
 
 static dk_stage_t dk_stage;
 static dk_game_t dk_game;
+/* Tile offsets retain the original column order. Ladder removal reads
+ * the same tile store that receives the drawing commands. */
+#if defined(EB_HW_TILE_WRITE) != defined(EB_HW_TILE_READ)
+#error "Provide both EB_HW_TILE_WRITE and EB_HW_TILE_READ"
+#endif
+#ifndef EB_HW_TILE_WRITE
 static uint8_t dk_tiles[1024]; /* $7400..77FF */
-static uint8_t dk_sprites[384]; /* $6900..6A7F, 96 four-byte sprites */
+#define EB_HW_TILE_WRITE(index, value) (dk_tiles[(index)] = (value))
+#define EB_HW_TILE_READ(index) (dk_tiles[(index)])
+#endif
 
-static void dk_clear_sprites(void)
+/* Sprite records are x, image, palette, y in the original buffer.
+ * Only the first twelve records participate in motion and pose changes.
+ * A direct adapter needs those 48 bytes of state, but no output buffer. */
+#if defined(EB_HW_SPRITE_WRITE) != defined(EB_HW_SPRITES_CLEAR)
+#error "Provide both EB_HW_SPRITE_WRITE and EB_HW_SPRITES_CLEAR"
+#endif
+#ifndef EB_HW_SPRITE_WRITE
+static uint8_t dk_sprites[384]; /* $6900..6A7F, 96 four-byte sprites */
+#define dk_pose dk_sprites
+#define DK_COMMIT_POSE(slot)
+#define DK_COMMIT_GROUP()
+#define EB_HW_SPRITE_WRITE(slot, x, y, image, palette) dk_buffer_sprite(slot, x, y, image, palette)
+#define EB_HW_SPRITES_CLEAR() dk_clear_sprite_buffer()
+#define dk_clear_sprites() EB_HW_SPRITES_CLEAR()
+
+static void dk_buffer_sprite(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint8_t palette)
+{
+    uint16_t at = (uint16_t)slot * 4u;
+    dk_sprites[at] = x;
+    dk_sprites[at + 1u] = image;
+    dk_sprites[at + 2u] = palette;
+    dk_sprites[at + 3u] = y;
+}
+
+static void dk_clear_sprite_buffer(void)
 {
     uint16_t i;
     for (i = 0u; i < 384u; ++i) dk_sprites[i] = 0u;
 }
+
+#else
+static uint8_t dk_pose[48];
+#define DK_COMMIT_POSE(slot) dk_commit_pose(slot)
+#define DK_COMMIT_GROUP() dk_commit_group()
+
+static void dk_commit_pose(uint8_t slot)
+{
+    uint8_t at = (uint8_t)(slot * 4u);
+    EB_HW_SPRITE_WRITE(slot, dk_pose[at], dk_pose[at + 3u],
+                       dk_pose[at + 1u], dk_pose[at + 2u]);
+}
+
+static void dk_commit_group(void)
+{
+    uint8_t slot;
+    for (slot = 2u; slot < 12u; ++slot) dk_commit_pose(slot);
+}
+
+static void dk_clear_sprites(void)
+{
+    uint8_t i;
+    for (i = 0u; i < 48u; ++i) dk_pose[i] = 0u;
+    EB_HW_SPRITES_CLEAR();
+}
+#endif
 
 static void dk_clear_stage(void)
 {
@@ -90,7 +149,7 @@ static void dk_clear_stage(void)
 static void dk_clear_screen(void)
 {
     uint16_t i;
-    for (i = 0u; i < 1024u; ++i) dk_tiles[i] = 0x10u;
+    for (i = 0u; i < 1024u; ++i) EB_HW_TILE_WRITE(i, 0x10u);
     dk_clear_sprites();
 }
 
@@ -99,11 +158,11 @@ static void dk_clear_field(void)
     uint16_t column;
     uint8_t i;
     for (column = 0u; column < 1024u; column += 32u) {
-        for (i = 4u; i < 32u; ++i) dk_tiles[column + i] = 0x10u;
+        for (i = 4u; i < 32u; ++i) EB_HW_TILE_WRITE(column + i, 0x10u);
     }
     for (column = 0x122u; column <= 0x2c2u; column += 32u) {
-        dk_tiles[column] = 0x10u;
-        dk_tiles[column + 1u] = 0x10u;
+        EB_HW_TILE_WRITE(column, 0x10u);
+        EB_HW_TILE_WRITE(column + 1u, 0x10u);
     }
     dk_clear_sprites();
 }
@@ -391,27 +450,32 @@ static void dk_draw_segments(const uint8_t *list)
         uint16_t end = dk_cell(end_x, end_y);
         list += 5;
         if (kind <= 1u) {
-            dk_tiles[at++] = (uint8_t)(0xf0u + (y & 7u));
-            dk_tiles[at++] = (uint8_t)(0xc0u + (y & 7u));
+            EB_HW_TILE_WRITE(at, (uint8_t)(0xf0u + (y & 7u)));
+            ++at;
+            EB_HW_TILE_WRITE(at, (uint8_t)(0xc0u + (y & 7u)));
+            ++at;
             if (kind == 1u) {
-                dk_tiles[end - 1u] = 0xc0u;
+                EB_HW_TILE_WRITE(end - 1u, 0xc0u);
             } else {
-                while (at < end) dk_tiles[at++] = 0xc0u;
+                while (at < end) {
+                    EB_HW_TILE_WRITE(at, 0xc0u);
+                    ++at;
+                }
             }
-            dk_tiles[end] = (uint8_t)(0xd0u + (end_y & 7u));
+            EB_HW_TILE_WRITE(end, (uint8_t)(0xd0u + (end_y & 7u)));
             if ((end_y & 7u) != 0u)
-                dk_tiles[end + 1u] = (uint8_t)(0xe0u + (end_y & 7u));
+                EB_HW_TILE_WRITE(end + 1u, (uint8_t)(0xe0u + (end_y & 7u)));
         } else {
             uint8_t columns = (uint8_t)(((x - end_x) >> 3) + 1u);
             uint8_t second = 0u;
             do {
                 if (kind == 4u) {
-                    dk_tiles[at] = 0xe0u;
+                    EB_HW_TILE_WRITE(at, 0xe0u);
                 } else {
                     uint8_t tile = (uint8_t)(0xf0u + (y & 7u));
-                    dk_tiles[at] = tile;
+                    EB_HW_TILE_WRITE(at, tile);
                     if ((at & 31u) != 31u && (tile != 0xf0u || second != 0u))
-                        dk_tiles[at + 1u] = (uint8_t)(tile - 0x10u);
+                        EB_HW_TILE_WRITE(at + 1u, (uint8_t)(tile - 0x10u));
                     if (start_y != end_y) {
                         second ^= 1u;
                         if (second == 0u) {
@@ -436,21 +500,26 @@ static void dk_draw_segments(const uint8_t *list)
 static void dk_move_group(uint8_t field, uint8_t delta)
 {
     uint8_t i;
-    for (i = (uint8_t)(8u + field); i < 48u; i += 4u)
-        dk_sprites[i] += delta;
+    for (i = (uint8_t)(8u + field); i < 48u; i += 4u) {
+        dk_pose[i] += delta;
+        DK_COMMIT_POSE(i >> 2);
+    }
 }
 
 static void dk_set_pose(const uint8_t *pose)
 {
     uint8_t i;
-    for (i = 0u; i < 40u; ++i) dk_sprites[8u + i] = pose[i];
+    for (i = 0u; i < 40u; ++i) dk_pose[8u + i] = pose[i];
+    DK_COMMIT_GROUP();
 }
 
 static void dk_stand(void)
 {
     uint8_t i;
     dk_set_pose(dk_standing_pose);
-    for (i = 0u; i < 8u; ++i) dk_sprites[i] = dk_standing_pose[40u + i];
+    for (i = 0u; i < 8u; ++i) dk_pose[i] = dk_standing_pose[40u + i];
+    DK_COMMIT_POSE(0u);
+    DK_COMMIT_POSE(1u);
 }
 
 /* $304A. Replace two ladder columns one row at a time, using the
@@ -458,8 +527,10 @@ static void dk_stand(void)
 static void dk_shorten_ladder(void)
 {
     uint8_t row = dk_game.ladder_row;
-    dk_tiles[0x1e0u + row] = dk_tiles[0x200u + row];
-    dk_tiles[0x1a0u + row] = dk_tiles[0x1c0u + row];
+    uint8_t tile = EB_HW_TILE_READ(0x200u + row);
+    EB_HW_TILE_WRITE(0x1e0u + row, tile);
+    tile = EB_HW_TILE_READ(0x1c0u + row);
+    EB_HW_TILE_WRITE(0x1a0u + row, tile);
     --dk_game.ladder_row;
 }
 
@@ -470,11 +541,16 @@ static void dk_climb(void)
     ++dk_game.climb_tick;
     if ((dk_game.climb_tick & 7u) == 0u) {
         dk_move_group(3u, 0xfcu);
-        dk_sprites[9] ^= 0x81u;
-        dk_sprites[13] ^= 0x81u;
-        dk_sprites[29] ^= 0x81u;
-        dk_sprites[33] ^= 0x81u;
-        dk_sprites[45] ^= (uint8_t)(dk_random() & 0x80u);
+        dk_pose[9] ^= 0x81u;
+        DK_COMMIT_POSE(2u);
+        dk_pose[13] ^= 0x81u;
+        DK_COMMIT_POSE(3u);
+        dk_pose[29] ^= 0x81u;
+        DK_COMMIT_POSE(7u);
+        dk_pose[33] ^= 0x81u;
+        DK_COMMIT_POSE(8u);
+        dk_pose[45] ^= (uint8_t)(dk_random() & 0x80u);
+        DK_COMMIT_POSE(11u);
         if ((dk_game.climb_tick & 15u) == 0u) dk_shorten_ladder();
     }
 }
@@ -488,9 +564,9 @@ static void dk_intro(void)
     case 0:
         dk_game.palette = 2u;
         dk_draw_segments(dk_opening);
-        dk_tiles[0x2a3] = 0x10u;
-        dk_tiles[0x263] = 0x10u;
-        dk_tiles[0x1aa] = 0xd4u;
+        EB_HW_TILE_WRITE(0x2a3, 0x10u);
+        EB_HW_TILE_WRITE(0x263, 0x10u);
+        EB_HW_TILE_WRITE(0x1aa, 0xd4u);
         dk_game.climb_tick = 0u;
         dk_game.leap = 0u;
         dk_game.bounce = 0u;
@@ -502,13 +578,14 @@ static void dk_intro(void)
         dk_move_group(0u, 0x30u);
         dk_move_group(3u, 0x99u);
         dk_game.ladder_row = 31u;
-        dk_sprites[12] = 0u;
+        dk_pose[12] = 0u;
+        DK_COMMIT_POSE(3u);
         dk_game.tune = 1u;
         dk_game.tune_ticks = 3u;
         break;
     case 2:
         dk_climb();
-        if (dk_sprites[11] >= 0x5du) return;
+        if (dk_pose[11] >= 0x5du) return;
         dk_game.wait_high = 32u;
         break;
     case 3:
@@ -529,8 +606,8 @@ static void dk_intro(void)
         do { dk_shorten_ladder(); } while (dk_game.ladder_row != 10u);
         dk_game.impact = 3u;
         dk_draw_segments(dk_landing);
-        dk_tiles[0x0aa] = 0x10u;
-        dk_tiles[0x08a] = 0x10u;
+        EB_HW_TILE_WRITE(0x0aa, 0x10u);
+        EB_HW_TILE_WRITE(0x08a, 0x10u);
         dk_game.jumps = 5u;
         dk_game.wait_high = 32u;
         break;
@@ -554,9 +631,11 @@ static void dk_intro(void)
         if (dk_game.wait_high == 144u) {
             dk_game.tune = 15u;
             dk_game.tune_ticks = 3u;
-            ++dk_sprites[25];
+            ++dk_pose[25];
+            DK_COMMIT_POSE(6u);
         } else if (dk_game.wait_high == 24u) {
-            --dk_sprites[25];
+            --dk_pose[25];
+            DK_COMMIT_POSE(6u);
         }
         if (--dk_game.wait_high != 0u) return;
         dk_game.intro = 0u;
@@ -590,17 +669,17 @@ static void dk_height(void)
     for (row = 0u; row < dk_game.active.height; ++row) {
         uint16_t at = top;
         for (code = 0x50u; code != 0x68u; code += 4u) {
-            dk_tiles[at] = code;
-            dk_tiles[at - 1u] = (uint8_t)(code + 1u);
-            dk_tiles[at - 2u] = (uint8_t)(code + 2u);
-            dk_tiles[at - 3u] = (uint8_t)(code + 3u);
+            EB_HW_TILE_WRITE(at, code);
+            EB_HW_TILE_WRITE(at - 1u, (uint8_t)(code + 1u));
+            EB_HW_TILE_WRITE(at - 2u, (uint8_t)(code + 2u));
+            EB_HW_TILE_WRITE(at - 3u, (uint8_t)(code + 3u));
             at += 32u;
         }
         digits = (uint8_t)(row * 4u);
-        dk_tiles[label + 96u] = dk_heights[digits];
-        dk_tiles[label + 64u] = dk_heights[digits + 1u];
-        dk_tiles[label + 32u] = dk_heights[digits + 2u];
-        dk_tiles[label - 32u] = 0x8bu;
+        EB_HW_TILE_WRITE(label + 96u, dk_heights[digits]);
+        EB_HW_TILE_WRITE(label + 64u, dk_heights[digits + 1u]);
+        EB_HW_TILE_WRITE(label + 32u, dk_heights[digits + 2u]);
+        EB_HW_TILE_WRITE(label - 32u, 0x8bu);
         top -= 4u;
         label -= 4u;
     }
@@ -687,11 +766,8 @@ static void dk_stage_init(void)
     dk_stage.params[0x33] = dk_stage.params[0x34] = speed;
     dk_stage.player.width = 4u;
     dk_stage.player.height = 8u;
-    for (i = 0u; i < 12u; i += 4u) {
-        dk_sprites[0x100u + i] = (uint8_t)(0x4fu + i * 4u);
-        dk_sprites[0x101u + i] = 0x3au;
-        dk_sprites[0x102u + i] = 0x0fu;
-        dk_sprites[0x103u + i] = 0x18u;
+    for (i = 0u; i < 3u; ++i) {
+        EB_HW_SPRITE_WRITE(64u + i, (uint8_t)(0x4fu + i * 16u), 0x18u, 0x3au, 0x0fu);
     }
 }
 
@@ -700,7 +776,10 @@ static void dk_stage_init(void)
 static void dk_girder_objects(void)
 {
     uint8_t i;
-    for (i = 0u; i < 16u; ++i) dk_sprites[0xa8u + i] = dk_pile[i];
+    for (i = 0u; i < 16u; i += 4u) {
+        EB_HW_SPRITE_WRITE(42u + (i >> 2), dk_pile[i], dk_pile[i + 3u],
+                           dk_pile[i + 1u], dk_pile[i + 2u]);
+    }
     for (i = 0u; i < 5u; ++i) {
         dk_stage.fireball[i][0] = 0x3du;
         dk_stage.fireball[i][1] = 1u;
@@ -708,21 +787,21 @@ static void dk_girder_objects(void)
         dk_stage.fireball[i][3] = 2u;
     }
     dk_stage.oil.active = 1u;
-    dk_sprites[0x128] = dk_stage.oil.x = 0x27u;
-    dk_sprites[0x129] = dk_stage.oil.tile = 0x70u;
-    dk_sprites[0x12a] = dk_stage.oil.color = 1u;
-    dk_sprites[0x12b] = dk_stage.oil.y = 0xe0u;
-    dk_sprites[0xfc] = 0x27u;
-    dk_sprites[0xfd] = 0x49u;
-    dk_sprites[0xfe] = 0x0cu;
-    dk_sprites[0xff] = 0xf0u;
+    dk_stage.oil.x = 0x27u;
+    dk_stage.oil.tile = 0x70u;
+    dk_stage.oil.color = 1u;
+    dk_stage.oil.y = 0xe0u;
+    EB_HW_SPRITE_WRITE(74u, dk_stage.oil.x, dk_stage.oil.y,
+                       dk_stage.oil.tile, dk_stage.oil.color);
+    EB_HW_SPRITE_WRITE(63u, 0x27u, 0xf0u, 0x49u, 0x0cu);
     for (i = 0u; i < 2u; ++i) {
-        uint16_t at = (uint16_t)(0x118u + i * 4u);
         dk_stage.hammer[i].active = 1u;
-        dk_sprites[at] = dk_stage.hammer[i].x = i == 0u ? 0x24u : 0xbbu;
-        dk_sprites[at + 1u] = dk_stage.hammer[i].tile = 0x1eu;
-        dk_sprites[at + 2u] = dk_stage.hammer[i].color = 0x07u;
-        dk_sprites[at + 3u] = dk_stage.hammer[i].y = i == 0u ? 0x64u : 0xc0u;
+        dk_stage.hammer[i].x = i == 0u ? 0x24u : 0xbbu;
+        dk_stage.hammer[i].tile = 0x1eu;
+        dk_stage.hammer[i].color = 0x07u;
+        dk_stage.hammer[i].y = i == 0u ? 0x64u : 0xc0u;
+        EB_HW_SPRITE_WRITE(70u + i, dk_stage.hammer[i].x, dk_stage.hammer[i].y,
+                           dk_stage.hammer[i].tile, dk_stage.hammer[i].color);
         dk_stage.hammer[i].width = 3u;
         dk_stage.hammer[i].height = 9u;
     }
@@ -757,10 +836,12 @@ static void dk_spawn(void)
 {
     if (--dk_game.wait_high != 0u) return;
     dk_stage.player.active = 1u;
-    dk_sprites[0x4c] = dk_stage.player.x = 0x3fu;
-    dk_sprites[0x4d] = dk_stage.player.tile = 0x80u;
-    dk_sprites[0x4e] = dk_stage.player.color = 2u;
-    dk_sprites[0x4f] = dk_stage.player.y = 0xf0u;
+    dk_stage.player.x = 0x3fu;
+    dk_stage.player.tile = 0x80u;
+    dk_stage.player.color = 2u;
+    dk_stage.player.y = 0xf0u;
+    EB_HW_SPRITE_WRITE(19u, dk_stage.player.x, dk_stage.player.y,
+                       dk_stage.player.tile, dk_stage.player.color);
     dk_stage.player.facing = 1u;
     dk_game.phase = 12u;
     dk_enqueue(DK_SHOW_LIVES, 1u);
@@ -789,9 +870,9 @@ static void dk_prepare_turn(void)
         break;
     case 2:
     case 4:
-        dk_tiles[0x0e0] = 2u;
-        dk_tiles[0x0c0] = 0x25u;
-        dk_tiles[0x0a0] = 0x20u;
+        EB_HW_TILE_WRITE(0x0e0, 2u);
+        EB_HW_TILE_WRITE(0x0c0, 0x25u);
+        EB_HW_TILE_WRITE(0x0a0, 0x20u);
         dk_enqueue(DK_TEXT, dk_game.phase == 2u ? 2u : 3u);
         dk_enqueue(DK_SHOW_SCORE, 1u);
         dk_game.phase = 5u;
@@ -801,9 +882,9 @@ static void dk_prepare_turn(void)
         dk_enqueue(DK_SHOW_SCORE, 2u);
         dk_enqueue(DK_SHOW_SCORE, 0u);
         dk_enqueue(DK_SHOW_LIVES, 0u);
-        dk_tiles[0x340] = 1u;
-        dk_tiles[0x320] = 0x25u;
-        dk_tiles[0x300] = 0x20u;
+        EB_HW_TILE_WRITE(0x340, 1u);
+        EB_HW_TILE_WRITE(0x320, 0x25u);
+        EB_HW_TILE_WRITE(0x300, 0x20u);
         dk_game.phase = 6u;
         break;
     case 6:
@@ -849,6 +930,36 @@ void dk_frame(uint8_t in0, uint8_t in1, uint8_t in2, uint8_t dip)
     }
 }
 
+#if defined(EB_HW_ACTIONS) != defined(EB_HW_SYSTEM)
+#error "Provide both EB_HW_ACTIONS and EB_HW_SYSTEM"
+#endif
+#ifdef EB_HW_ACTIONS
+static uint8_t dk_controls(uint8_t actions)
+{
+    uint8_t controls = 0u;
+    if ((actions & EB_ACTION_RIGHT) != 0u) controls |= DK_RIGHT;
+    if ((actions & EB_ACTION_LEFT) != 0u) controls |= DK_LEFT;
+    if ((actions & EB_ACTION_UP) != 0u) controls |= DK_UP;
+    if ((actions & EB_ACTION_DOWN) != 0u) controls |= DK_DOWN;
+    if ((actions & EB_ACTION_PRIMARY) != 0u) controls |= DK_JUMP;
+    return controls;
+}
+
+/* Sample each device once, in cabinet port order. Both coin inputs feed
+ * the same switch. The separate service program is outside this core. */
+void dk_hw_frame(uint8_t dip)
+{
+    uint8_t in0 = dk_controls(EB_HW_ACTIONS(0u));
+    uint8_t in1 = dk_controls(EB_HW_ACTIONS(1u));
+    uint8_t system = EB_HW_SYSTEM();
+    uint8_t in2 = 0u;
+    if ((system & EB_SYSTEM_START1) != 0u) in2 |= DK_START_ONE;
+    if ((system & EB_SYSTEM_START2) != 0u) in2 |= DK_START_TWO;
+    if ((system & (EB_SYSTEM_COIN1 | EB_SYSTEM_COIN2)) != 0u) in2 |= DK_COIN;
+    dk_frame(in0, in1, in2, dip);
+}
+#endif
+
 /* $05E9. The first turn needs the two player captions, the high-score
  * heading and the height caption. Values are tile IDs, not ASCII. */
 static void dk_message(uint8_t id)
@@ -868,20 +979,20 @@ static void dk_message(uint8_t id)
     if (id == 2u || id == 3u) {
         at = 0x294u;
         for (i = 0u; i < 10u; ++i) {
-            dk_tiles[at] = player[i];
+            EB_HW_TILE_WRITE(at, player[i]);
             at -= 32u;
         }
-        if (id == 3u) dk_tiles[0x194u] = 0x33u;
+        if (id == 3u) EB_HW_TILE_WRITE(0x194u, 0x33u);
     } else if (id == 4u) {
         at = 0x280u;
         for (i = 0u; i < 10u; ++i) {
-            dk_tiles[at] = heading[i];
+            EB_HW_TILE_WRITE(at, heading[i]);
             at -= 32u;
         }
     } else if (id == 7u) {
         at = 0x35eu;
         for (i = 0u; i < 22u; ++i) {
-            dk_tiles[at] = height[i];
+            EB_HW_TILE_WRITE(at, height[i]);
             at -= 32u;
         }
     }
@@ -895,7 +1006,7 @@ static void dk_draw_score(uint8_t id)
     uint16_t at = id == 0u ? 0x2e1u : (id == 1u ? 0x081u : 0x1a1u);
     uint32_t value = id == 2u ? dk_game.high_score : dk_game.score[id];
     do {
-        dk_tiles[at] = (uint8_t)(value & 15u);
+        EB_HW_TILE_WRITE(at, (uint8_t)(value & 15u));
         at += 32u;
         value >>= 4;
     } while (--count != 0u);
@@ -911,19 +1022,19 @@ static void dk_draw_lives(uint8_t used)
     count = used < dk_game.active.lives ? (uint8_t)(dk_game.active.lives - used) : 0u;
     if (count > 7u) count = 7u;
     for (i = 0u; i < 6u || i < count; ++i) {
-        dk_tiles[at] = i < count ? 0xffu : 0x10u;
+        EB_HW_TILE_WRITE(at, i < count ? 0xffu : 0x10u);
         at -= 32u;
     }
-    dk_tiles[0x103] = 0x1cu;
-    dk_tiles[0x0e3] = 0x34u;
+    EB_HW_TILE_WRITE(0x103, 0x1cu);
+    EB_HW_TILE_WRITE(0x0e3, 0x34u);
     if (dk_game.active.level > 99u) dk_game.active.level = 99u;
     level = dk_game.active.level;
     while (level >= 10u) {
         ++tens;
         level -= 10u;
     }
-    dk_tiles[0x0c3] = tens;
-    dk_tiles[0x0a3] = level;
+    EB_HW_TILE_WRITE(0x0c3, tens);
+    EB_HW_TILE_WRITE(0x0a3, level);
 }
 
 /* $051C..055E. The twenty entries at $3529 encode hundreds for 0..9
@@ -973,21 +1084,25 @@ static void dk_show_bonus(void)
         } while (time != 0u);
         dk_game.bonus = (uint8_t)((tens << 4) | (tens >> 4));
         for (at = 0x65u; at <= 0x105u; at += 32u) {
-            dk_tiles[at] = panel[i++];
-            dk_tiles[at + 1u] = panel[i++];
-            dk_tiles[at + 2u] = panel[i++];
+            EB_HW_TILE_WRITE(at, panel[i]);
+            ++i;
+            EB_HW_TILE_WRITE(at + 1u, panel[i]);
+            ++i;
+            EB_HW_TILE_WRITE(at + 2u, panel[i]);
+            ++i;
         }
     }
     hi = (uint8_t)(dk_game.bonus >> 4);
     lo = (uint8_t)(dk_game.bonus & 15u);
     if (hi == 0u) {
         dk_game.music = 3u;
-        dk_tiles[0x86] = dk_tiles[0xa6] = 0x70u;
+        EB_HW_TILE_WRITE(0xa6, 0x70u);
+        EB_HW_TILE_WRITE(0x86, 0x70u);
         lo += 0x70u;
         hi = 0x10u;
     }
-    dk_tiles[0xe6] = hi;
-    dk_tiles[0xc6] = lo;
+    EB_HW_TILE_WRITE(0xe6, hi);
+    EB_HW_TILE_WRITE(0xc6, lo);
 }
 
 /* $02BD..0306. Process one queued command. Display commands for

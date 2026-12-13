@@ -19,6 +19,15 @@ There is no playable game loop yet.
 | `$0315..034F`, `$0350..037E` | Blink the player labels and award a single extra life using the selected packed score. |
 | `$037F..03A1`, `$563C..5640`, `$03A2..03FA` | Update the frame dividers and speed byte and step the stage-gated idle sprite. |
 
+## Hardware bindings
+
+The default record holds sparse outputs for comparison with the original.
+Bind `EB_HW_TILE_WRITE` to receive zero-based tile offsets for scores, labels
+and remaining lives. Bind `EB_HW_SPRITE_WRITE` for the two player halves in
+slots 19 and 21. Each override removes the corresponding output fields.
+The [adapter test](tests/test_hw.c) checks tile locations and all 65,536
+pose and horizontal position pairs.
+
 ## Calling the C code
 
 A driver can include the C file, call `dkjr_reset_queue()` once and set
@@ -90,12 +99,10 @@ the modeled state and return value. The input domains are tested separately.
 Timing, bus-write order, interrupt interleaving and all possible combinations
 of live state remain unverified.
 
-For this slice the optimized whole-program builds measured 1,456 Z80 code
-bytes and 1,705 6502 code bytes with 23 bytes of constant data each. BSS
-used 202 and 212 bytes respectively. The 6502 build used 21 zero-page
-bytes. Using fixed high-score addresses and keeping the packed result
-bytes available for comparison saved 49 Z80 and 130 6502 code bytes over
-the first scoring implementation. These sizes exclude any platform adapter.
+For this slice the optimized whole-program builds measured 1,417 Z80 code
+bytes and 1,503 6502 code bytes with 23 bytes of constant data each. BSS
+used 202 and 144 bytes respectively. The 6502 build used 92 zero-page
+bytes. These sizes exclude any platform adapter.
 
 The interrupt scheduler, remaining task handlers, stage and movement logic,
 input, sound and rendering the tile and sprite graphics remain open.

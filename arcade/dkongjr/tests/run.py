@@ -54,6 +54,11 @@ def main():
                 if binary.read_bytes() != image:
                     raise ValueError(f"{name} differs from mapped CPU program")
                 print(f"{name} matches all {len(image)} program bytes", flush=True)
+        hardware = temp / "test_hw"
+        subprocess.run([args.cc, "-I", ROOT / "compiler/include", "-std=c99",
+                        "-O2", "-Wall", "-Wextra", "-Werror", HERE / "test_hw.c",
+                        "-o", hardware], check=True)
+        subprocess.run([hardware], check=True)
         exe = temp / "test_rom"
         subprocess.run([args.cc, "-I", ROOT / "compiler/include", "-std=c99",
                         "-O2", "-Wall", "-Wextra", "-Werror", HERE / "test_rom.c",

@@ -58,6 +58,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <cc8b.h>
+#include <cc8b_hw.h>
 
 /* -------------------------------------------------------------------------
  * Types and canonical game state.
@@ -186,8 +187,10 @@ typedef struct {
     arcade_song_t songs[3];
     uint8_t song_commands[3];                   /* $4ECC/$4EDC/$4EEC */
     uint8_t registers[16];                     /* $4E8C..$4E9B */
+#ifndef EB_HW_VOICE_WRITE
     uint8_t presented_registers[16];            /* platform $5050..$505F */
     uint8_t presented_waveform[3];              /* platform $5045/$504A/$504F */
+#endif
 } arcade_audio_t;
 
 /* One field per original state location. Coordinate and flag arrays retain
@@ -266,24 +269,30 @@ typedef struct {
     uint8_t game_over, runtime_fault;          /* Direct-start frontend status. */
 } arcade_game_t;
 
-static arcade_game_t arcade_game;
+static CC8B_BSS arcade_game_t arcade_game;
 
 /* -------------------------------------------------------------------------
  * Platform video and color I/O.
  * ------------------------------------------------------------------------- */
 
-/* Native platform tile-memory boundary. Override before including this file
- * to write hardware directly. The ordinary-C default owns the actual 1 KiB
- * tile window, not a write-command collector or an emulated address space.
- */
+/* Legacy ARCADE_* hooks take board addresses. The common EB_HW_* hooks
+ * take cell offsets after the original address-window checks. The default
+ * implementation stores each plane once for the desktop and X16 readers. */
+#if defined(EB_HW_TILE_READ) != defined(EB_HW_TILE_WRITE)
+#error Supply both TILE operations for coherent readback
+#endif
+#ifndef EB_HW_TILE_WRITE
 #if !defined(ARCADE_VIDEO_READ) || !defined(ARCADE_VIDEO_WRITE)
-static uint8_t arcade_video_tiles[1024];
+static CC8B_BSS uint8_t arcade_video_tiles[1024];
+#define EB_HW_TILE_READ(cell) arcade_video_tiles[(cell)]
+#define EB_HW_TILE_WRITE(cell, value) (arcade_video_tiles[(cell)] = (value))
+#endif
 #endif
 #ifndef ARCADE_VIDEO_WRITE
 static void arcade_platform_video_write(uint16_t address, uint8_t value)
 {
     if (address >= 0x4000u && address < 0x4400u)
-        arcade_video_tiles[(uint16_t)(address - 0x4000u)] = value;
+        EB_HW_TILE_WRITE((uint16_t)(address - 0x4000u), value);
 }
 #define ARCADE_VIDEO_WRITE(address, value) arcade_platform_video_write((address), (value))
 #endif
@@ -291,7 +300,7 @@ static void arcade_platform_video_write(uint16_t address, uint8_t value)
 static uint8_t arcade_platform_video_read(uint16_t address)
 {
     if (address >= 0x4000u && address < 0x4400u)
-        return arcade_video_tiles[(uint16_t)(address - 0x4000u)];
+        return EB_HW_TILE_READ((uint16_t)(address - 0x4000u));
     return 0u;
 }
 #define ARCADE_VIDEO_READ(address) arcade_platform_video_read((address))
@@ -301,14 +310,21 @@ static uint8_t arcade_platform_video_read(uint16_t address)
 
 /* Palette RAM is also sampled by the original movement code: tunnel and
  * no-turn tags are palette values. Preserve its distinct 1 KiB window. */
+#if defined(EB_HW_COLOR_READ) != defined(EB_HW_COLOR_WRITE)
+#error Supply both COLOR operations for coherent readback
+#endif
+#ifndef EB_HW_COLOR_WRITE
 #if !defined(ARCADE_COLOR_READ) || !defined(ARCADE_COLOR_WRITE)
-static uint8_t arcade_video_colors[1024];
+static CC8B_BSS uint8_t arcade_video_colors[1024];
+#define EB_HW_COLOR_READ(cell) arcade_video_colors[(cell)]
+#define EB_HW_COLOR_WRITE(cell, value) (arcade_video_colors[(cell)] = (value))
+#endif
 #endif
 #ifndef ARCADE_COLOR_WRITE
 static void arcade_platform_color_write(uint16_t address, uint8_t value)
 {
     if (address >= 0x4400u && address < 0x4800u)
-        arcade_video_colors[(uint16_t)(address - 0x4400u)] = value;
+        EB_HW_COLOR_WRITE((uint16_t)(address - 0x4400u), value);
 }
 #define ARCADE_COLOR_WRITE(address, value) arcade_platform_color_write((address), (value))
 #endif
@@ -316,7 +332,7 @@ static void arcade_platform_color_write(uint16_t address, uint8_t value)
 static uint8_t arcade_platform_color_read(uint16_t address)
 {
     if (address >= 0x4400u && address < 0x4800u)
-        return arcade_video_colors[(uint16_t)(address - 0x4400u)];
+        return EB_HW_COLOR_READ((uint16_t)(address - 0x4400u));
     return 0u;
 }
 #define ARCADE_COLOR_READ(address) arcade_platform_color_read((address))
@@ -328,9 +344,11 @@ static uint8_t arcade_platform_color_read(uint16_t address)
 
 /* Actual sprite register outputs, not another game-state view. Image bits
  * are now the hardware format: image number in bits7..2, flips in bits1..0. */
-static arcade_sprite_t arcade_sprite_output[6];
+#ifndef EB_HW_SPRITE_WRITE
+static CC8B_HOT arcade_sprite_t arcade_sprite_output[6];
 
-static arcade_coord_t arcade_sprite_output_pixel[6];
+static CC8B_HOT arcade_coord_t arcade_sprite_output_pixel[6];
+#endif
 
 /* -------------------------------------------------------------------------
  * Original constants and tables.
@@ -3431,6 +3449,27 @@ void arcade_sprite_update(void)
  * While eaten_phase==1, selected is the original live-game domain1..4. */
 void arcade_sprite_stage(void)
 {
+#ifdef EB_HW_SPRITE_WRITE
+    /* Resolve the two priority swaps in reverse order for each destination.
+     * Send the logical pose, including flip bits, before board encoding.
+     * The rotated display uses row for horizontal and column for vertical. */
+    uint8_t slot;
+    for (slot = 0u; slot < 6u; ++slot) {
+        uint8_t actor = slot;
+        if (arcade_game.frightened != 0u) {
+            if (slot == 0u) actor = 4u;
+            else if (slot == 4u) actor = 0u;
+        }
+        if (arcade_game.eaten_phase == 1u) {
+            uint8_t picked = (uint8_t)(arcade_game.selected - 1u);
+            if (actor == 1u) actor = picked;
+            else if (actor == picked) actor = 1u;
+        }
+        EB_HW_SPRITE_WRITE(slot, arcade_game.sprite_pixel[actor].row,
+            arcade_game.sprite_pixel[actor].column, arcade_game.sprites[actor].image,
+            arcade_game.sprites[actor].color);
+    }
+#else
     uint8_t i;
     arcade_sprite_t sprite;
     arcade_coord_t pixel;
@@ -3468,6 +3507,7 @@ void arcade_sprite_stage(void)
         arcade_sprite_output_pixel[0] = arcade_sprite_output_pixel[4];
         arcade_sprite_output_pixel[4] = pixel;
     }
+#endif
 }
 
 /* -------------------------------------------------------------------------
@@ -3707,6 +3747,27 @@ void arcade_sound_tick(void)
  * synthesize these three voices or write a native hardware sound device. */
 void arcade_sound_stage(void)
 {
+#ifdef EB_HW_VOICE_WRITE
+    /* 20-bit phase increment per 96 kHz sample. Voices 1 and 2 have a
+     * fixed zero low nibble. Present the previous tick before mixing again. */
+    /* Fixed offsets avoid dynamic record strides. Form bytes before
+     * widening, so a shift by four stays a byte operation on both CPUs. */
+#define ARCADE_VOICE(channel, base, first_nibble) do { \
+        uint8_t wave = arcade_game.audio.song_commands[channel] != 0u \
+            ? arcade_game.audio.songs[channel].waveform : arcade_game.audio.effects[channel].waveform; \
+        uint8_t low = (uint8_t)((arcade_game.audio.registers[(base) + 1u] << 4) | (first_nibble)); \
+        uint8_t middle = (uint8_t)((arcade_game.audio.registers[(base) + 3u] << 4) | \
+            (arcade_game.audio.registers[(base) + 2u] & 15u)); \
+        uint8_t high = (uint8_t)(arcade_game.audio.registers[(base) + 4u] & 15u); \
+        uint32_t step = ((uint32_t)high << 16) | ((uint32_t)middle << 8) | low; \
+        EB_HW_VOICE_WRITE(channel, (uint8_t)(wave & 7u), step, \
+            (uint8_t)(arcade_game.audio.registers[(base) + 5u] & 15u)); \
+    } while (0)
+    ARCADE_VOICE(0u, 0u, arcade_game.audio.registers[0] & 15u);
+    ARCADE_VOICE(1u, 5u, 0u);
+    ARCADE_VOICE(2u, 10u, 0u);
+#undef ARCADE_VOICE
+#else
     uint8_t i;
     for (i = 0u; i < 16u; ++i)
         arcade_game.audio.presented_registers[i] = arcade_game.audio.registers[i];
@@ -3716,6 +3777,7 @@ void arcade_sound_stage(void)
         ? arcade_game.audio.songs[1].waveform : arcade_game.audio.effects[1].waveform;
     arcade_game.audio.presented_waveform[2] = arcade_game.audio.song_commands[2] != 0u
         ? arcade_game.audio.songs[2].waveform : arcade_game.audio.effects[2].waveform;
+#endif
 }
 
 /* -------------------------------------------------------------------------
@@ -4755,6 +4817,35 @@ void arcade_frame(uint8_t input0, uint8_t input1)
     arcade_sound_tick();
     arcade_dispatch_tasks();
 }
+
+#if defined(EB_HW_ACTIONS) != defined(EB_HW_SYSTEM)
+#error Provide both EB_HW_ACTIONS and EB_HW_SYSTEM
+#endif
+#ifdef EB_HW_ACTIONS
+/* Logical input adapter. Retain the raw frame entry for board traces.
+ * Read each player and the cabinet switches exactly once per tick. */
+static uint8_t arcade_direction_pins(uint8_t actions)
+{
+    /* UP and LEFT are already aligned. The board swaps DOWN and RIGHT. */
+    return (uint8_t)((actions & (EB_ACTION_UP | EB_ACTION_LEFT)) |
+        ((actions & EB_ACTION_RIGHT) >> 1) | ((actions & EB_ACTION_DOWN) << 1));
+}
+
+void arcade_hw_frame(uint8_t cocktail)
+{
+    uint8_t first = arcade_direction_pins(EB_HW_ACTIONS(0u));
+    uint8_t second = arcade_direction_pins(EB_HW_ACTIONS(1u));
+    uint8_t switches = EB_HW_SYSTEM();
+    /* The coin/service group and start group each occupy consecutive pins.
+     * Invert once, after assembling both active-high masks. */
+    first |= (uint8_t)((switches & (EB_SYSTEM_COIN1 | EB_SYSTEM_COIN2 | EB_SYSTEM_SERVICE)) << 3);
+    second |= (uint8_t)((switches & (EB_SYSTEM_START1 | EB_SYSTEM_START2)) << 5);
+    if (cocktail != 0u) second |= 0x80u;
+    first = (uint8_t)~first;
+    second = (uint8_t)~second;
+    arcade_frame(first, second);
+}
+#endif
 
 /* -------------------------------------------------------------------------
  * Optional platform artwork.

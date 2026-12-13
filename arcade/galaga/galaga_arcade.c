@@ -5,6 +5,7 @@
  */
 #include <stdint.h>
 #include <cc8b.h>
+#include <cc8b_hw.h>
 
 enum {
     GALAGA_TILES = 0x8000,
@@ -13,7 +14,17 @@ enum {
     GALAGA_MESSAGE_BYTES = 0x160c - GALAGA_MESSAGE_TABLE
 };
 
+/* Each device operation addresses a cell within its own 1 KiB plane.
+ * Keep the contiguous board layout for any writes handled in RAM. */
+#if !defined(EB_HW_TILE_WRITE) || !defined(EB_HW_COLOR_WRITE)
 uint8_t galaga_video[0x800];
+#endif
+#ifndef EB_HW_TILE_WRITE
+#define EB_HW_TILE_WRITE(index, value) (galaga_video[(index)] = (value))
+#endif
+#ifndef EB_HW_COLOR_WRITE
+#define EB_HW_COLOR_WRITE(index, value) (galaga_video[(index) + 0x400u] = (value))
+#endif
 
 /* RST $20. Text advances by one column in the rotated tile map. */
 uint16_t galaga_step_screen(uint16_t address)
@@ -27,10 +38,10 @@ uint16_t galaga_step_screen(uint16_t address)
 void galaga_clear_screen(void)
 {
     uint16_t i;
-    for (i = 0x40u; i < 0x3c0u; ++i) galaga_video[i] = 0x24u;
-    for (i = 0x440u; i < 0x7c0u; ++i) galaga_video[i] = 0u;
-    for (i = 0x7bfu; i < 0x7dfu; ++i) galaga_video[i] = 4u;
-    for (i = 0x7dfu; i < 0x7ffu; ++i) galaga_video[i] = 0x4eu;
+    for (i = 0x40u; i < 0x3c0u; ++i) EB_HW_TILE_WRITE(i, 0x24u);
+    for (i = 0x40u; i < 0x3c0u; ++i) EB_HW_COLOR_WRITE(i, 0u);
+    for (i = 0x3bfu; i < 0x3dfu; ++i) EB_HW_COLOR_WRITE(i, 4u);
+    for (i = 0x3dfu; i < 0x3ffu; ++i) EB_HW_COLOR_WRITE(i, 0x4eu);
 }
 
 static uint16_t galaga_word(const uint8_t *bytes)
@@ -59,8 +70,8 @@ uint16_t galaga_draw_message(const uint8_t *table, uint8_t id, uint16_t address)
         if (ch < 0x30u) tile = 0x24u;
         else if (ch < 0x41u) tile = (uint8_t)(ch - 0x30u);
         else tile = (uint8_t)(ch - 0x37u);
-        galaga_video[address - GALAGA_TILES] = tile;
-        galaga_video[address - GALAGA_TILES + 0x400u] = color;
+        EB_HW_TILE_WRITE(address - GALAGA_TILES, tile);
+        EB_HW_COLOR_WRITE(address - GALAGA_TILES, color);
         address = galaga_step_screen(address);
     }
     return 0u;
@@ -96,11 +107,11 @@ void galaga_init_scores(uint8_t reserves)
     galaga_front.reserves[1] = reserves;
     for (i = 0u; i < 7u; ++i) {
         uint8_t tile = i < 2u ? 0u : 0x24u;
-        galaga_video[0x3f8u + i] = tile;
-        galaga_video[0x3e3u + i] = galaga_front.two_player != 0u ? tile : 0x24u;
+        EB_HW_TILE_WRITE(0x3f8u + i, tile);
+        EB_HW_TILE_WRITE(0x3e3u + i, galaga_front.two_player != 0u ? tile : 0x24u);
     }
     /* Both passes in the original clear these four cells. */
-    for (i = 0u; i < 4u; ++i) galaga_video[0x3c3u + i] = 0x24u;
+    for (i = 0u; i < 4u; ++i) EB_HW_TILE_WRITE(0x3c3u + i, 0x24u);
 }
 
 /* $0935..0976. Bit 4 of the frame counter blanks the active 1UP/2UP
@@ -111,23 +122,23 @@ void galaga_flash_players(uint8_t frame)
     uint8_t second = galaga_front.active_player & 1u;
     if (galaga_front.mode != GALAGA_PLAYING) return;
     if (blink && !second) {
-        galaga_video[0x3d9u] = 0x24u;
-        galaga_video[0x3dau] = 0x24u;
-        galaga_video[0x3dbu] = 0x24u;
+        EB_HW_TILE_WRITE(0x3d9u, 0x24u);
+        EB_HW_TILE_WRITE(0x3dau, 0x24u);
+        EB_HW_TILE_WRITE(0x3dbu, 0x24u);
     } else {
-        galaga_video[0x3d9u] = 0x19u;
-        galaga_video[0x3dau] = 0x1eu;
-        galaga_video[0x3dbu] = 1u;
+        EB_HW_TILE_WRITE(0x3d9u, 0x19u);
+        EB_HW_TILE_WRITE(0x3dau, 0x1eu);
+        EB_HW_TILE_WRITE(0x3dbu, 1u);
     }
     if (galaga_front.two_player == 0u) return;
     if (blink && second) {
-        galaga_video[0x3c4u] = 0x24u;
-        galaga_video[0x3c5u] = 0x24u;
-        galaga_video[0x3c6u] = 0x24u;
+        EB_HW_TILE_WRITE(0x3c4u, 0x24u);
+        EB_HW_TILE_WRITE(0x3c5u, 0x24u);
+        EB_HW_TILE_WRITE(0x3c6u, 0x24u);
     } else {
-        galaga_video[0x3c4u] = 0x19u;
-        galaga_video[0x3c5u] = 0x1eu;
-        galaga_video[0x3c6u] = 2u;
+        EB_HW_TILE_WRITE(0x3c4u, 0x19u);
+        EB_HW_TILE_WRITE(0x3c5u, 0x1eu);
+        EB_HW_TILE_WRITE(0x3c6u, 2u);
     }
 }
 
@@ -159,18 +170,22 @@ static void galaga_credit_line(uint8_t credits)
         i = 9u;
         do {
             --i;
-            galaga_video[0x34u + i] = free_play[i];
+            EB_HW_TILE_WRITE(0x34u + i, free_play[i]);
         } while (i != 0u);
     } else {
         uint8_t pos = 0x35u;
         i = 6u;
         do {
             --i;
-            galaga_video[0x37u + i] = credit[i];
+            EB_HW_TILE_WRITE(0x37u + i, credit[i]);
         } while (i != 0u);
-        if (credits >= 0x10u) galaga_video[pos--] = credits >> 4;
-        galaga_video[pos--] = credits & 15u;
-        galaga_video[pos] = 0x24u;
+        if (credits >= 0x10u) {
+            EB_HW_TILE_WRITE(pos, credits >> 4);
+            --pos;
+        }
+        EB_HW_TILE_WRITE(pos, credits & 15u);
+        --pos;
+        EB_HW_TILE_WRITE(pos, 0x24u);
     }
 }
 
@@ -214,6 +229,10 @@ uint8_t galaga_credit_task(uint8_t credits)
     return 0u;
 }
 
+#if defined(EB_HW_SPRITE_WRITE) != defined(EB_HW_SPRITES_CLEAR)
+#error Provide both sprite write and clear operations
+#endif
+
 /* $039d..03d7. The three bonus illustrations occupy the first three
  * sprite slots. Keep the small descriptor cursor as a board offset. */
 typedef struct {
@@ -246,14 +265,14 @@ static void galaga_bonus_row(const uint8_t *table, uint8_t row, uint8_t value)
         value -= 10u;
     }
     if (hundreds != 0u) {
-        galaga_video[address - GALAGA_TILES] = hundreds;
+        EB_HW_TILE_WRITE(address - GALAGA_TILES, hundreds);
         address -= 0x20u;
     }
     if (hundreds != 0u || tens != 0u) {
-        galaga_video[address - GALAGA_TILES] = tens;
+        EB_HW_TILE_WRITE(address - GALAGA_TILES, tens);
         address -= 0x20u;
     }
-    galaga_video[address - GALAGA_TILES] = value;
+    EB_HW_TILE_WRITE(address - GALAGA_TILES, value);
     galaga_draw_message(table, 30u, address - 0x20u);
 
     /* $129e..12d4 specialized to the three descriptors at $0452. */
@@ -263,6 +282,13 @@ static void galaga_bonus_row(const uint8_t *table, uint8_t row, uint8_t value)
     galaga_prompt.position[slot] = 0x19u;
     galaga_prompt.position[slot + 1u] = 0xacu + row * 24u;
     galaga_prompt.attributes[slot + 1u] = 0u;
+#ifdef EB_HW_SPRITE_WRITE
+    /* Keep the shared object state for the other processors. Publish
+     * the completed bonus illustration without copying the object planes. */
+    EB_HW_SPRITE_WRITE(row, galaga_prompt.position[slot],
+        galaga_prompt.position[slot + 1u], galaga_prompt.code_color[slot],
+        galaga_prompt.code_color[slot + 1u]);
+#endif
     galaga_bonus_cursor += 4u;
 }
 
@@ -328,6 +354,9 @@ uint8_t galaga_begin_game(const uint8_t *table, uint8_t reserves)
     galaga_front.requests[23] = galaga_front.mode;
     galaga_clear_screen();
     galaga_clear_objects();
+#ifdef EB_HW_SPRITES_CLEAR
+    EB_HW_SPRITES_CLEAR();
+#endif
     galaga_start_latch = 0u;
     galaga_start_latch = 1u;
 

@@ -7,6 +7,10 @@ drain `dk_run_task` and call `dk_idle`. The translated code handles credits,
 one- and two-player starts, scores, the opening climb and jumps, the height
 screen and board setup. Phase 12 is the current stopping point.
 
+The custom display bindings are exercised in [tests/test_hw.c](tests/test_hw.c).
+The default 6502 and Z80 builds each ran 4,324 frames with 3,976 tile and
+sprite snapshots against the original through spawn.
+
 ## Next checkpoint
 
 Translate the first active-play update at `$197A`. Compare inputs, player

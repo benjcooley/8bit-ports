@@ -8,6 +8,10 @@ The code updates tile and color memory, score fields, reserve counts,
 start-screen sprites, credit state and the packed play clock. The test
 driver supplies the timer updates.
 
+[tests/test_video.c](tests/test_video.c) checks the mapped video planes.
+Using $A000 and $A400 removes 2,048 bytes of private buffers. The mapped
+6502 and Z80 builds each passed 402,136 comparisons.
+
 ## Next checkpoint
 
 Trace the main CPU's stage setup at `$060F` and compare its first writes

@@ -7,6 +7,10 @@ and sprite placement. Follow `dkjr_run_task` for queue dispatch, score
 updates, lives, the bonus check and the idle animation. A driver still
 supplies the frame counter and initial stage state.
 
+[tests/test_hw.c](tests/test_hw.c) checks the sprite binding over 65,536
+pose and X combinations. The default native builds passed 565,578 checks
+per CPU for the translated routines.
+
 ## Next checkpoint
 
 Connect the interrupt schedule to the foreground loop and check the
