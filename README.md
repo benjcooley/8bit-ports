@@ -9,9 +9,9 @@ its own graphics, sound, input and timing code.
 | Title | Current checkpoint | Inspect |
 | --- | --- | --- |
 | [Pac-Man](arcade/pacman/README.md) | Playable on desktop and Commander X16 | [Source](arcade/pacman/pacman_arcade.c) |
-| [Donkey Kong](arcade/dkong/UNFINISHED.md) | Unfinished. Opening through player spawn on the barrel board. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
-| [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Spawn, sprites, queue, scoring and idle work. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
-| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. Credits and both start sequences through the stage setup call. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
+| [Donkey Kong](arcade/dkong/UNFINISHED.md) | Unfinished. [Try the first board on desktop](arcade/dkong/preview/README.md). Barrels, fireballs, hammers and solo retries. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
+| [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Inputs, sound commands, spawn and the first active-play interrupt. Movement remains open. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
+| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. Both starts reach stage announcements, including challenge stages. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
 
 ## Pac-Man · Arcade to Commander X16
 
@@ -39,9 +39,9 @@ supports the operations implemented at its current checkpoint.
 | Core | Configurable operations |
 | --- | --- |
 | [Pac-Man](arcade/pacman/README.md#hardware-bindings) | Two players, system switches, tile/color readback, sprites and three sound voices |
-| [Donkey Kong](arcade/dkong/README.md#hardware-bindings) | Two players, system switches, tiles and sprites |
-| [Donkey Kong Jr.](arcade/dkongjr/README.md#hardware-bindings) | Sparse status tiles and two player sprite halves |
-| [Galaga](arcade/galaga/README.md) | Tiles, colors, bonus illustrations and sprite clear |
+| [Donkey Kong](arcade/dkong/README.md#hardware-bindings) | Two players, system switches, tiles, sprites and sound commands |
+| [Donkey Kong Jr.](arcade/dkongjr/README.md#hardware-bindings) | Two players, coin switches, sparse status tiles, two sprite halves and sound commands |
+| [Galaga](arcade/galaga/README.md) | Tiles, colors, bonus illustrations, sprite clear and sound commands |
 
 Keep the logical cell offset, sprite slot and control semantics of the
 original. The target owns the physical layout. Check individual title notes
