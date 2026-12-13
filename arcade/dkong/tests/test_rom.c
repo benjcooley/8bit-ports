@@ -11,6 +11,31 @@ static unsigned frames, comparisons, score_calls;
 static FILE *trace;
 static int record;
 
+/* The CB shift/bit group operates on a register, (HL), or the byte at
+ * (IX/IY+d). This ROM uses only documented, memory-only indexed forms. */
+static void cb_step(uint8_t op, uint8_t *operand)
+{
+    uint8_t value = *operand;
+    uint8_t mask = (uint8_t)(1u << ((op >> 3) & 7u));
+    switch (op >> 6) {
+    case 1: /* BIT */
+        cpu.f = (uint8_t)((cpu.f & Z80_C) | Z80_H | (value & mask & Z80_S) |
+                          ((value & mask) == 0u ? Z80_Z : 0u));
+        return;
+    case 2: *operand &= (uint8_t)~mask; return; /* RES */
+    case 3: *operand |= mask; return;           /* SET */
+    }
+    switch (op >> 3) {
+    case 0: *operand = (uint8_t)((value << 1) | (value >> 7)); break; /* RLC */
+    case 2: *operand = (uint8_t)((value << 1) | (cpu.f & Z80_C)); break; /* RL */
+    case 3: *operand = (uint8_t)((value >> 1) | ((cpu.f & Z80_C) << 7)); break; /* RR */
+    case 4: *operand = (uint8_t)(value << 1); break; /* SLA */
+    case 7: *operand = (uint8_t)(value >> 1); break; /* SRL */
+    default: z80_bad(&cpu, cpu.pc, op); return;
+    }
+    z80_flags(&cpu, *operand, (uint8_t)((op & 8u) ? (value & 1u) : (value >> 7)));
+}
+
 /* Additional documented instructions used by this ROM. Retain the shared
  * runner's fail-closed handling for any other unsupported instruction. */
 static void step(void)
@@ -29,6 +54,11 @@ static void step(void)
         cpu.e = second;
         ++cpu.pc;
         break;
+    case 0x1f: /* RRA */
+        carry = (uint8_t)(cpu.a & 1u);
+        cpu.a = (uint8_t)((cpu.a >> 1) | ((cpu.f & Z80_C) << 7));
+        cpu.f = (uint8_t)((cpu.f & (Z80_S | Z80_Z)) | carry);
+        break;
     case 0x2f: /* CPL */
         cpu.a = (uint8_t)~cpu.a;
         cpu.f |= Z80_N | Z80_H;
@@ -38,17 +68,36 @@ static void step(void)
         cpu.pc += 2u;
         break;
     case 0x33: ++cpu.sp; break;
-    case 0xa0: cpu.a &= cpu.b; z80_flags(&cpu, cpu.a, Z80_H); break;
+    case 0xa0: case 0xa4: case 0xa6: /* AND B/H/(HL) */
+        cpu.a &= *z80_reg(&cpu, op);
+        z80_flags(&cpu, cpu.a, Z80_H);
+        break;
     case 0xb0: cpu.a |= cpu.b; z80_flags(&cpu, cpu.a, 0u); break;
     case 0xb1: cpu.a |= cpu.c; z80_flags(&cpu, cpu.a, 0u); break;
     case 0xae: /* XOR (HL) */
         cpu.a ^= cpu.memory[z80_hl(&cpu)];
         z80_flags(&cpu, cpu.a, 0u);
         break;
+    case 0xd9: { /* EXX saves the barrel loop registers while stepping a barrel. */
+        static uint16_t alt_bc, alt_de, alt_hl;
+        uint16_t bc = z80_bc(&cpu), de = z80_de(&cpu), hl = z80_hl(&cpu);
+        z80_set_bc(&cpu, alt_bc);
+        z80_set_de(&cpu, alt_de);
+        z80_set_hl(&cpu, alt_hl);
+        alt_bc = bc;
+        alt_de = de;
+        alt_hl = hl;
+        break;
+    }
     case 0xf2: /* JP P,nn */
         cpu.pc = (cpu.f & Z80_S) == 0u ? z80_word(&cpu, (uint16_t)(cpu.pc + 1u))
                                       : (uint16_t)(cpu.pc + 3u);
         return;
+    case 0xf6: /* OR n */
+        cpu.a |= second;
+        z80_flags(&cpu, cpu.a, 0u);
+        ++cpu.pc;
+        break;
     case 0xed:
         if (second == 0x44u) { /* NEG */
             uint8_t old = cpu.a;
@@ -57,35 +106,70 @@ static void step(void)
             ++cpu.pc;
             break;
         }
-        z80_step(&cpu);
-        return;
-    case 0xcb:
-        if ((second & 0xc0u) == 0x40u) {
-            uint8_t mask = (uint8_t)(1u << ((second >> 3) & 7u));
-            uint8_t bit = *z80_reg(&cpu, (uint8_t)(second & 7u)) & mask;
-            cpu.f = (uint8_t)((cpu.f & Z80_C) | Z80_H |
-                              (bit == 0u ? Z80_Z : 0u) | (bit & Z80_S));
+        if (second == 0xb1u) { /* CPIR, one comparison per step, preserves C */
+            carry = cpu.f & Z80_C;
+            z80_sub_a(&cpu, cpu.memory[z80_hl(&cpu)], 1u);
+            cpu.f = (uint8_t)((cpu.f & ~Z80_C) | carry);
+            z80_set_hl(&cpu, (uint16_t)(z80_hl(&cpu) + 1u));
+            z80_set_bc(&cpu, (uint16_t)(z80_bc(&cpu) - 1u));
+            if (z80_bc(&cpu) != 0u && (cpu.f & Z80_Z) == 0u) return;
+            ++cpu.pc;
+            break;
+        }
+        if (second == 0x4au) { /* ADC HL,BC */
+            uint16_t lhs = z80_hl(&cpu), rhs = z80_bc(&cpu);
+            uint32_t sum = (uint32_t)lhs + rhs + (cpu.f & Z80_C);
+            z80_set_hl(&cpu, (uint16_t)sum);
+            cpu.f = (uint8_t)((cpu.h & Z80_S) | ((uint16_t)sum == 0u ? Z80_Z : 0u) |
+                              (sum > 65535u ? Z80_C : 0u) |
+                              (((lhs ^ rhs ^ sum) & 0x1000u) ? Z80_H : 0u));
             ++cpu.pc;
             break;
         }
         z80_step(&cpu);
         return;
-    case 0xdd: case 0xfd:
-        if (op == 0xddu && second == 0x2au) { /* LD IX,(nn) */
-            cpu.ix = z80_word(&cpu, z80_word(&cpu, (uint16_t)(cpu.pc + 2u)));
+    case 0xcb:
+        cb_step(second, z80_reg(&cpu, second));
+        ++cpu.pc;
+        break;
+    case 0xdd: case 0xfd: {
+        uint16_t *index = op == 0xddu ? &cpu.ix : &cpu.iy;
+        uint8_t d = cpu.memory[(uint16_t)(cpu.pc + 2u)];
+        uint8_t *operand = cpu.memory + (uint16_t)(*index + (d < 128u ? d : d - 256));
+        if (second == 0x22u || second == 0x2au) { /* LD (nn),IX/IY or reverse */
+            uint16_t address = z80_word(&cpu, (uint16_t)(cpu.pc + 2u));
+            if (second == 0x22u) z80_store_word(&cpu, address, *index);
+            else *index = z80_word(&cpu, address);
             cpu.pc += 3u;
             break;
         }
-        if ((second & 0xf8u) == 0x70u && second != 0x76u) { /* LD (IX/IY+d),r */
-            uint8_t d = cpu.memory[cpu.pc + 2u];
-            uint16_t index = op == 0xddu ? cpu.ix : cpu.iy;
-            cpu.memory[(uint16_t)(index + (d < 128u ? d : d - 256))] =
-                *z80_reg(&cpu, (uint8_t)(second & 7u));
-            cpu.pc += 2u;
+        if (second == 0xcbu) {
+            uint8_t bit_op = cpu.memory[(uint16_t)(cpu.pc + 3u)];
+            if ((bit_op & 7u) != 6u) z80_bad(&cpu, cpu.pc, bit_op);
+            cb_step(bit_op, operand);
+            cpu.pc += 3u;
             break;
         }
-        z80_step(&cpu);
-        return;
+        switch (second) {
+        case 0x35: z80_increment(&cpu, operand, 1u); break; /* DEC */
+        case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x77:
+            *operand = *z80_reg(&cpu, second); /* LD (IX/IY+d),r */
+            break;
+        case 0x8e: z80_add_a_carry(&cpu, *operand, cpu.f & Z80_C); break; /* ADC */
+        case 0x9e: { /* SBC, including a borrow from the low byte */
+            uint8_t old = cpu.a;
+            uint16_t rhs = (uint16_t)*operand + (cpu.f & Z80_C);
+            cpu.a = (uint8_t)(old - rhs);
+            z80_flags(&cpu, cpu.a, (uint8_t)(Z80_N | (old < rhs ? Z80_C : 0u) |
+                                             ((old ^ *operand ^ cpu.a) & Z80_H)));
+            break;
+        }
+        case 0xbe: z80_sub_a(&cpu, *operand, 1u); break; /* CP */
+        default: z80_step(&cpu); return;
+        }
+        cpu.pc += 2u;
+        break;
+    }
     default: z80_step(&cpu); return;
     }
     ++cpu.pc;
@@ -200,7 +284,7 @@ static void drain(void)
 
 static void idle(void)
 {
-    execute(0x02cau, 0x02d1u);
+    execute(0x02cau, 0x02bdu);
     dk_idle();
     compare();
 }
@@ -208,7 +292,10 @@ static void idle(void)
 static void frame(uint8_t first, uint8_t second, uint8_t switches)
 {
     if (record) {
-        const uint8_t sample[] = {1u, first, second, switches, dip};
+        /* Mark the original active-play dispatch before the interrupt.
+         * Include the tick that ends play and exclude the spawn tick. */
+        uint8_t playing = cpu.memory[0x6005] == DK_PLAYING && cpu.memory[0x600a] == 12u;
+        const uint8_t sample[] = {playing ? 4u : 1u, first, second, switches, dip};
         assert(fwrite(sample, 1u, sizeof(sample), trace) == sizeof(sample));
     }
     in0 = first;
@@ -241,18 +328,104 @@ static void check_region(unsigned address, const void *data, unsigned size)
     for (i = 0u; i < size; ++i) check(address + i, bytes[i]);
 }
 
+static void check_motion(void)
+{
+    check_region(0x6200u, &dk_stage.player, 16u);
+    check(0x6210u, (uint8_t)(dk_stage.motion.vx >> 8));
+    check(0x6211u, (uint8_t)dk_stage.motion.vx);
+    check(0x6212u, (uint8_t)(dk_stage.motion.vy >> 8));
+    check(0x6213u, (uint8_t)dk_stage.motion.vy);
+    check_region(0x6214u, &dk_stage.motion.age, 18u);
+}
+
+static void check_fireballs(void)
+{
+    unsigned i;
+    for (i = 0u; i < 5u; ++i) {
+        const dk_fireball_t *f = &dk_stage.fireball[i];
+        unsigned base = 0x6400u + 32u * i;
+        check(base, f->active);
+        check(base + 3u, f->x);
+        check(base + 5u, f->y);
+        check_region(base + 7u, &f->tile, 4u);
+        check_region(base + 13u, &f->direction, 3u);
+        check_region(base + 19u, &f->bob, 4u);
+        check(base + 24u, f->launch);
+        check(base + 25u, f->pursuit);
+        assert(z80_word(&cpu, base + 26u) == (f->path_index ? 0x3a8cu + f->path_index : 0u));
+        check(base + 28u, f->pause);
+        check(base + 29u, f->reached_top);
+        check(base + 31u, f->ladder_end);
+    }
+}
+
 static void check_stage(void)
 {
     unsigned i;
-    check_region(0x6200u, &dk_stage.player, sizeof(dk_stage.player));
-    check_region(0x6280u, dk_stage.params, sizeof(dk_stage.params));
+    check(0x6080u, dk_game.footstep);
+    check(0x6081u, dk_game.jump_sound);
+    check(0x6084u, dk_game.fall_sound);
+    check(0x6085u, dk_game.reward_sound);
+    check(0x6088u, dk_game.death_sound);
+    check(0x6340u, dk_stage.popup_phase);
+    check(0x6341u, dk_stage.popup_ticks);
+    check(0x6342u, dk_stage.popup_kind);
+    check(0x639du, dk_stage.death_phase);
+    check(0x639eu, dk_stage.spins);
+    check(0x6386u, dk_stage.timeout_phase);
+    check(0x6387u, dk_stage.timeout_ticks);
+    check(0x6389u, dk_stage.saved_music);
+    check(0x6394u, (uint8_t)dk_stage.hammer_age);
+    check(0x6395u, (uint8_t)(dk_stage.hammer_age >> 8));
+    check_motion();
+    check_region(0x6280u, dk_stage.fixtures, sizeof(dk_stage.fixtures));
+    /* The original keeps three little-endian pointers instead of indices. */
+    assert(z80_word(&cpu, 0x62a8u) == 0x39c3u + dk_stage.path_index);
+    assert(z80_word(&cpu, 0x62aau) == 0x6700u + dk_stage.throw_slot * 32u);
+    assert(z80_word(&cpu, 0x62acu) == 0x6980u + dk_stage.throw_slot * 4u);
+    check(0x62b0u, dk_stage.time_limit);
+    check(0x62b1u, dk_stage.remaining);
+    check(0x62b2u, dk_stage.blue_at);
+    check(0x62b3u, dk_stage.speed);
+    check(0x62b4u, dk_stage.speed);
+    check(0x62b8u, dk_stage.oil_delay);
+    check(0x62b9u, dk_stage.ignite);
+    check(0x62bau, dk_stage.oil_ticks);
+    check(0x6380u, dk_stage.difficulty);
+    check(0x6381u, dk_stage.difficulty_period);
+    check(0x6383u, dk_stage.last_frame);
+    check(0x6384u, dk_stage.difficulty_divider);
     check_region(0x6300u, dk_stage.ladder_x, 21u);
     check_region(0x6315u, dk_stage.top, 21u);
     check_region(0x632au, dk_stage.bottom, 21u);
-    for (i = 0u; i < 5u; ++i) check_region(0x6407u + i * 32u, dk_stage.fireball[i], 4u);
+    check(0x6348u, dk_stage.oil_lit);
+    check(0x6382u, dk_stage.throw_type);
+    check(0x638fu, dk_stage.throw_pose);
+    check(0x6390u, dk_stage.help_tick);
+    check(0x6391u, dk_stage.help_tick != 0u);
+    check(0x6392u, dk_stage.requested);
+    check(0x6393u, dk_stage.throwing);
+    check(0x63a0u, dk_stage.fire_request);
+    check(0x63a1u, dk_stage.fire_count);
+    check_fireballs();
     check_region(0x6680u, dk_stage.hammer, sizeof(dk_stage.hammer));
     check_region(0x66a0u, &dk_stage.oil, sizeof(dk_stage.oil));
-    for (i = 0u; i < 10u; ++i) check_region(0x6707u + i * 32u, dk_stage.barrel[i], 4u);
+    for (i = 0u; i < 10u; ++i) {
+        const dk_barrel_t *barrel = &dk_stage.barrel[i];
+        unsigned base = 0x6700u + i * 32u;
+        check_region(base, &barrel->active, 11u);
+        check(base + 14u, barrel->bounces);
+        check(base + 15u, barrel->spin_wait);
+        /* Velocities put integer pixels first, followed by fractions. */
+        check(base + 16u, (uint8_t)(barrel->vx >> 8));
+        check(base + 17u, (uint8_t)barrel->vx);
+        check(base + 18u, (uint8_t)(barrel->vy >> 8));
+        check(base + 19u, (uint8_t)barrel->vy);
+        check(base + 20u, barrel->age);
+        check(base + 21u, barrel->blue);
+        check(base + 23u, barrel->ladder_end);
+        check(base + 25u, barrel->last_floor);
+    }
     check(0x63b8u, dk_game.timeout);
 }
 
@@ -265,6 +438,10 @@ static void check_display(void)
         assert(fputc(2, trace) == 2);
         assert(fwrite(cpu.memory + 0x7400, 1u, 1024u, trace) == 1024u);
         assert(fwrite(cpu.memory + 0x6900, 1u, 384u, trace) == 384u);
+        if (dk_game.phase >= 11u) {
+            assert(fputc(3, trace) == 3);
+            assert(fwrite(cpu.memory + 0x6200, 1u, 38u, trace) == 38u);
+        }
     }
     check(0x6082, dk_game.impact);
     check(0x6089, dk_game.music);
@@ -278,10 +455,10 @@ static void check_display(void)
     check(0x622f, dk_game.active.last_stage);
     check(0x7d86, dk_game.palette & 1u);
     check(0x7d87, dk_game.palette >> 1);
-    if (dk_game.phase < 11u) {
+    if (dk_game.phase < 11u && !dk_stage.death_phase) {
         assert(z80_word(&cpu, 0x63c2u) == 0x38b4u + dk_game.leap);
         assert(z80_word(&cpu, 0x63c4u) == 0x38cbu + dk_game.bounce);
-    } else {
+    } else if (dk_game.phase >= 11u) {
         check_stage();
     }
     for (i = 0u; i < sizeof(dk_sprites); ++i) check(0x6900u + i, dk_sprites[i]);
@@ -306,7 +483,8 @@ static void test_cabinet(void)
     unsigned settings, players, i;
     for (settings = 0u; settings < 256u; ++settings) {
         for (players = 1u; players <= 2u; ++players) {
-            record = trace != NULL && (settings == 0u || settings == 255u);
+            record = trace != NULL && (settings == 0u || settings == 255u ||
+                                       (settings == 128u && players == 1u));
             boot((uint8_t)settings);
             for (i = 0u; dk_game.credits < players; ++i) {
                 assert(i < 10u);
@@ -350,6 +528,40 @@ static void test_cabinet(void)
                 check_display();
             }
             assert(dk_game.phase == 12u && dk_game.wait_high == 0u);
+            if (settings == 0u || settings == 255u) {
+                for (i = 0u; i < 600u; ++i) {
+                    uint8_t controls = DK_RIGHT;
+                    if (players == 1u && i >= 210u) controls = DK_UP;
+                    if (players == 2u && i < 5u) controls |= DK_JUMP;
+                    frame(controls, 0u, 0u);
+                    check_display();
+                }
+                assert(dk_game.phase == 12u && dk_stage.oil_lit && dk_stage.fire_count == 1u);
+                if (players == 1u) {
+                    assert(dk_stage.player.x == 203u && dk_stage.player.y == 211u);
+                    assert(!dk_stage.motion.climbing);
+                }
+            } else if (settings == 128u && players == 1u) {
+                /* Stay at spawn. The first blue barrel hits the player
+                 * before the oil drum. Follow the complete next life. */
+                for (i = 0u; i < 198u; ++i) {
+                    frame(0u, 0u, 0u);
+                    check_display();
+                }
+                assert(!dk_stage.player.active && dk_game.phase == 13u);
+                assert(dk_game.impact == 3u && dk_game.wait_high == 64u);
+                for (i = 0u; i < 296u; ++i) {
+                    frame(0u, 0u, 0u);
+                    check_display();
+                }
+                assert(dk_game.phase == 14u && dk_sprites[19u * 4u] == 0u);
+                for (i = 0u; i < 226u; ++i) {
+                    frame(0u, 0u, 0u);
+                    check_display();
+                }
+                assert(dk_stage.player.active && dk_game.phase == 12u);
+                assert(dk_game.active.lives == 2u && dk_game.active.height == 1u);
+            }
             record = 0;
         }
     }
@@ -371,7 +583,7 @@ static void test_board_timer(void)
         drain();
         check_display();
         if (level == 22u) {
-            assert(dk_stage.params[0x30] == 4u && dk_game.bonus == 0xa1u);
+            assert(dk_stage.time_limit == 4u && dk_game.bonus == 0xa1u);
         }
     }
     for (value = 255u; value != 0u; --value) {
@@ -388,6 +600,135 @@ static void test_board_timer(void)
     dk_show_bonus();
     compare();
     check_display();
+}
+
+static void start_board(void)
+{
+    unsigned i;
+    boot(0x80u);
+    frame(0u, 0u, DK_COIN);
+    frame(0u, 0u, 0u);
+    frame(0u, 0u, DK_START_ONE);
+    for (i = 0u; dk_game.phase != 12u; ++i) {
+        assert(i < 1100u);
+        frame(0u, 0u, 0u);
+    }
+    check_display();
+}
+
+/* Start each probe with the verified spawn record and original board.
+ * Only the player runs here. No barrels, fireballs or frame timers advance. */
+static void place_player(const uint8_t spawn[16], uint8_t x, uint8_t y)
+{
+    memcpy(cpu.memory + 0x6200, spawn, 16u);
+    memcpy(&dk_stage.player, spawn, 16u);
+    memset(cpu.memory + 0x6210, 0, 22u);
+    memset(&dk_stage.motion, 0, sizeof(dk_stage.motion));
+    cpu.memory[0x694c] = cpu.memory[0x6203] = dk_stage.player.x = x;
+    cpu.memory[0x694d] = spawn[7];
+    cpu.memory[0x694e] = spawn[8];
+    cpu.memory[0x694f] = cpu.memory[0x6205] = dk_stage.player.y = y;
+    dk_draw_player();
+}
+
+/* $1AC3 receives the sampled directions and jump edge, not the raw port.
+ * Clear the sound latches before each call to detect repeated triggers.
+ * Compare sprite 19 separately because takeoff defers the display update. */
+static void movement_tick(uint8_t input)
+{
+    cpu.memory[0x6010] = dk_game.input = input;
+    cpu.memory[0x6080] = dk_game.footstep = 0u;
+    cpu.memory[0x6081] = dk_game.jump_sound = 0u;
+    cpu.memory[0x6084] = dk_game.fall_sound = 0u;
+    call(0x1ac3u);
+    dk_move_player();
+    check_motion();
+    check_region(0x694cu, dk_sprites + 19u * 4u, 4u);
+    check(0x6080, dk_game.footstep);
+    check(0x6081, dk_game.jump_sound);
+    check(0x6084, dk_game.fall_sound);
+}
+
+static void test_movement(void)
+{
+    static const uint8_t launch[][2] = {
+        {0x3f, 0xf0}, {0x15, 0xf0}, {0xea, 0xe9}, /* spawn and both walls */
+        {0x80, 0xef}, {0x6b, 0x4c}, {0x92, 0x30}  /* slope, stack, fatal drop */
+    };
+    uint8_t spawn[16];
+    unsigned i, tick, keys, ladders = 0u;
+    start_board();
+    memcpy(spawn, cpu.memory + 0x6200, sizeof(spawn));
+
+    /* Cross both flat and sloped ground, walk into each wall, then
+     * reverse direction in every phase of the animation. */
+    for (tick = 0u; tick < 400u; ++tick) movement_tick(DK_RIGHT);
+    assert(dk_stage.player.x == 0xeau && dk_stage.player.y == 0xe9u);
+    for (tick = 0u; tick < 400u; ++tick) movement_tick(DK_LEFT);
+    assert(dk_stage.player.x == 0x15u && dk_stage.player.y == 0xf0u);
+    for (i = 0u; i < 12u; ++i) {
+        place_player(spawn, 0x3fu, 0xf0u);
+        for (tick = 0u; tick < i; ++tick) movement_tick(DK_RIGHT);
+        for (tick = 0u; tick < 16u; ++tick) movement_tick(DK_LEFT);
+    }
+
+    /* Sweep all combinations, including opposing directions. Change
+     * keys in flight and attempt another jump during landing recovery. */
+    for (i = 0u; i < sizeof(launch) / sizeof(launch[0]); ++i) {
+        for (keys = 0u; keys < 16u; ++keys) {
+            place_player(spawn, launch[i][0], launch[i][1]);
+            movement_tick((uint8_t)(keys | DK_JUMP_EDGE));
+            assert(dk_stage.motion.airborne && dk_game.jump_sound == 3u);
+            for (tick = 0u; dk_stage.motion.airborne; ++tick) {
+                assert(tick < 96u);
+                movement_tick((uint8_t)(tick & 15u));
+            }
+            assert(dk_stage.motion.landing == 4u);
+            if (launch[i][1] == 0x30u && (keys & DK_RIGHT))
+                assert(dk_stage.motion.fatal && !dk_stage.player.active);
+            for (tick = 0u; tick < 4u; ++tick) movement_tick(DK_JUMP_EDGE);
+            assert(!dk_stage.motion.landing && !dk_stage.motion.airborne);
+        }
+    }
+
+    /* Approach every complete and broken ladder from both ends, including
+     * repeated X coordinates. A pause leaves the climbing timer alone. */
+    for (i = 0u; i < 21u; ++i) {
+        uint8_t x = dk_stage.ladder_x[i];
+        if (x == 0u) continue;
+        ++ladders;
+        /* Entry snaps to offset three in the eight-pixel column. */
+        for (tick = 0u; tick < 8u; ++tick) {
+            place_player(spawn, (uint8_t)((x & 0xf8u) | tick),
+                         (uint8_t)(dk_stage.bottom[i] - 8u));
+            movement_tick(DK_UP); /* first tick consumes the spawn delay */
+            movement_tick(DK_UP);
+            assert(dk_stage.player.x == x && dk_stage.motion.climbing);
+            movement_tick(DK_UP | DK_DOWN | DK_JUMP_EDGE);
+        }
+        /* A carried hammer still allows walking, but blocks a climb or jump. */
+        place_player(spawn, x, (uint8_t)(dk_stage.bottom[i] - 8u));
+        cpu.memory[0x6217] = dk_stage.motion.carrying = 1u;
+        movement_tick(DK_UP);
+        movement_tick(DK_UP);
+        movement_tick(DK_RIGHT | DK_JUMP_EDGE);
+        movement_tick(DK_RIGHT | DK_JUMP_EDGE);
+        assert(!dk_stage.motion.climbing && !dk_stage.motion.airborne);
+        assert(dk_stage.player.x == x + 1u);
+        for (keys = 0u; keys < 16u; ++keys) {
+            place_player(spawn, x, (uint8_t)(dk_stage.bottom[i] - 8u));
+            for (tick = 0u; tick < 8u; ++tick) movement_tick((uint8_t)keys);
+        }
+        place_player(spawn, x, (uint8_t)(dk_stage.bottom[i] - 8u));
+        for (tick = 0u; tick < 180u; ++tick) movement_tick(tick == 8u ? 0u : DK_UP);
+        if (i < 16u) assert(dk_stage.player.y == dk_stage.top[i] - 8u);
+        else assert(dk_stage.motion.at_break && dk_stage.motion.climbing);
+        place_player(spawn, x, (uint8_t)(dk_stage.top[i] - 8u));
+        for (tick = 0u; tick < 180u; ++tick) movement_tick(DK_DOWN);
+        if (i < 16u) assert(dk_stage.player.y == dk_stage.bottom[i] - 8u);
+        else assert(!dk_stage.motion.climbing);
+    }
+    assert(ladders == 15u);
 }
 
 /* Enter from a real one-player start, then sweep $601A independently.
@@ -544,6 +885,630 @@ static void test_scores(void)
     drain();
 }
 
+static void check_hammer(void)
+{
+    check_motion();
+    check(0x6085u, dk_game.reward_sound);
+    check(0x6089u, dk_game.music);
+    check(0x6389u, dk_stage.saved_music);
+    check(0x6394u, (uint8_t)dk_stage.hammer_age);
+    check(0x6395u, (uint8_t)(dk_stage.hammer_age >> 8));
+    check_region(0x6680u, dk_stage.hammer, sizeof(dk_stage.hammer));
+    check_region(0x694cu, dk_sprites + 19u * 4u, 4u);
+    check_region(0x6a18u, dk_sprites + 70u * 4u, 8u);
+}
+
+/* $2954 and $2ED4. Exercise every player position against the original
+ * pickup boxes. Then jump to each hammer and compare both complete swings,
+ * without advancing the barrels or the other independent stage logic. */
+static void test_hammer(void)
+{
+    uint8_t spawn[16];
+    unsigned i, xy, slot, hits[2] = {0u, 0u};
+    start_board();
+    memcpy(spawn, cpu.memory + 0x6200, sizeof(spawn));
+    /* Stage three disables both routines. Death also freezes the swing. */
+    place_player(spawn, dk_stage.hammer[0].x, dk_stage.hammer[0].y);
+    cpu.memory[0x6227] = dk_game.screen = 3u;
+    call(0x2954u);
+    dk_grab_hammer();
+    call(0x2ed4u);
+    dk_hammer_tick();
+    check_hammer();
+    cpu.memory[0x6227] = dk_game.screen = 1u;
+    cpu.memory[0x6200] = dk_stage.player.active = 0u;
+    call(0x2ed4u);
+    dk_hammer_tick();
+    check_hammer();
+    cpu.memory[0x6200] = dk_stage.player.active = 1u;
+    for (xy = 0u; xy < 65536u; ++xy) {
+        cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)(xy >> 8);
+        cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)xy;
+        cpu.memory[0x6681] = dk_stage.hammer[0].held = 0u;
+        cpu.memory[0x6691] = dk_stage.hammer[1].held = 0u;
+        call(0x2954u);
+        dk_grab_hammer();
+        check(0x6218u, dk_stage.motion.picked_up);
+        check(0x6085u, dk_game.reward_sound);
+        check(0x6681u, dk_stage.hammer[0].held);
+        check(0x6691u, dk_stage.hammer[1].held);
+        hits[0] += dk_stage.hammer[0].held;
+        hits[1] += dk_stage.hammer[1].held;
+    }
+    assert(hits[0] == 13u * 31u && hits[1] == 13u * 31u);
+
+    for (slot = 0u; slot < 2u; ++slot) {
+        uint8_t music = dk_game.music;
+        unsigned swings = 0u;
+        place_player(spawn, dk_stage.hammer[slot].x, slot == 0u ? 0x70u : 0xd2u);
+        for (i = 0u; i < 600u; ++i) {
+            uint8_t input = i == 0u ? DK_JUMP_EDGE : 0u;
+            cpu.memory[0x601a] = --dk_game.frame;
+            call(0x00e0u);
+            if (dk_game.reward_sound) --dk_game.reward_sound;
+            if (dk_stage.motion.carrying) {
+                input = (uint8_t)(DK_JUMP_EDGE | ((i & 32u) ? DK_LEFT : DK_RIGHT));
+            }
+            movement_tick(input);
+            if (i == 19u) assert(dk_stage.motion.picked_up && dk_game.reward_sound == 64u);
+            if (dk_stage.motion.carrying) ++swings;
+            call(0x2ed4u);
+            dk_hammer_tick();
+            check_hammer();
+            if (!dk_stage.hammer[slot].active) break;
+        }
+        assert(swings == 512u && dk_game.music == music);
+        assert(!dk_stage.motion.carrying && !dk_stage.hammer[slot].held);
+        assert(!dk_stage.hammer[slot].active && !dk_stage.hammer[slot].x);
+    }
+}
+
+static void check_popup(void)
+{
+    check(0x6225u, dk_stage.motion.scored);
+    check(0x6340u, dk_stage.popup_phase);
+    check(0x6341u, dk_stage.popup_ticks);
+    check(0x6342u, dk_stage.popup_kind);
+    check(0x6085u, dk_game.reward_sound);
+    check_region(0x6a30u, dk_sprites + 76u * 4u, 4u);
+}
+
+/* $1C20 runs the apex test and then draws the player. Start with a
+ * previous, visible award to catch an accidental reset on a miss. */
+static void probe_apex(void)
+{
+    cpu.memory[0x6225] = dk_stage.motion.scored = 0u;
+    cpu.memory[0x6340] = dk_stage.popup_phase = 2u;
+    cpu.memory[0x6341] = dk_stage.popup_ticks = 17u;
+    cpu.memory[0x6342] = dk_stage.popup_kind = 3u;
+    call(0x1c20u);
+    dk_jump_score();
+    dk_draw_player();
+    check_popup();
+    check_region(0x694cu, dk_sprites + 19u * 4u, 4u);
+}
+
+/* $2853 / $3E88. Sweep both input widths over all player positions.
+ * Putting the barrel at Y zero also covers the wrap at distance 255.
+ * Then exhaust all ten-slot occupancy masks, including reserved slots. */
+static void test_popup(void)
+{
+    uint8_t spawn[16];
+    unsigned i, keys, xy, mask, count, tick;
+    start_board();
+    memcpy(spawn, cpu.memory + 0x6200, sizeof(spawn));
+    cpu.memory[0x6700] = dk_stage.barrel[0].active = 1u;
+    cpu.memory[0x6703] = dk_stage.barrel[0].x = 128u;
+    cpu.memory[0x6705] = dk_stage.barrel[0].y = 0u;
+    for (keys = 0u; keys <= 1u; ++keys) {
+        unsigned hits = 0u;
+        cpu.memory[0x6010] = dk_game.input = keys ? DK_LEFT | DK_RIGHT : 0u;
+        for (xy = 0u; xy < 65536u; ++xy) {
+            cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)(xy >> 8);
+            cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)xy;
+            probe_apex();
+            hits += dk_stage.motion.scored;
+        }
+        assert(hits == (keys ? 41u : 13u) * 10u);
+    }
+    place_player(spawn, 0x3fu, 0xe2u);
+    for (i = 0u; i < 10u; ++i) {
+        cpu.memory[0x6703 + i * 32u] = dk_stage.barrel[i].x = 0x3fu;
+        cpu.memory[0x6705 + i * 32u] = dk_stage.barrel[i].y = 0xf0u;
+    }
+    for (mask = 0u; mask < 1024u; ++mask) {
+        count = 0u;
+        for (i = 0u; i < 10u; ++i) {
+            uint8_t state = (mask & (1u << i)) ? 1u : 2u;
+            cpu.memory[0x6700 + i * 32u] = dk_stage.barrel[i].active = state;
+            if (state == 1u) ++count;
+        }
+        probe_apex();
+        check(0x6060u, (uint8_t)count);
+    }
+
+    /* $197A before $1980. Hold the barrels still and run real jumps,
+     * including landing, task consumption and the exact sprite expiry. */
+    for (count = 0u; count <= 3u; ++count) {
+        place_player(spawn, 0x3fu, 0xf0u);
+        cpu.memory[0x6340] = dk_stage.popup_phase = 0u;
+        cpu.memory[0x6341] = dk_stage.popup_ticks = 0u;
+        for (i = 0u; i < 10u; ++i)
+            cpu.memory[0x6700 + i * 32u] = dk_stage.barrel[i].active = (uint8_t)(i < count);
+        for (tick = 0u; tick < 87u; ++tick) {
+            cpu.memory[0x6085] = dk_game.reward_sound = 0u;
+            call(0x1dbdu);
+            dk_popup_tick();
+            check_popup();
+            movement_tick(tick == 0u ? DK_JUMP_EDGE : 0u);
+            check_popup();
+            compare();
+            drain();
+            if (tick == 20u) assert(dk_stage.motion.scored == (count != 0u));
+            if (count && tick == 21u) assert(dk_stage.popup_ticks == 64u);
+            if (count && tick == 84u) assert(dk_sprites[76u * 4u] == 0x3fu);
+            if (tick >= 85u) assert(!dk_sprites[76u * 4u] && !dk_stage.popup_phase);
+        }
+        assert(!dk_stage.motion.scored && !dk_stage.motion.airborne);
+    }
+}
+
+
+/* $1DF5. A barrel smash reuses the explosion coordinates. Check every
+ * random byte for both barrel colors, including the unchanged RNG state,
+ * score task, sprite handoff, sound trigger and all 64 visible ticks. */
+static void test_smash_popup(void)
+{
+    unsigned kind, random, tick;
+    start_board();
+    z80_store_word(&cpu, 0x6343u, 0x6a2cu);
+    for (kind = 2u; kind <= 4u; kind += 2u) {
+        unsigned awards[9] = {0u};
+        for (random = 0u; random < 256u; ++random) {
+            uint8_t slot = dk_game.write_slot;
+            uint8_t points;
+            cpu.memory[0x6018] = dk_game.random = (uint8_t)random;
+            cpu.memory[0x6340] = dk_stage.popup_phase = 1u;
+            cpu.memory[0x6342] = dk_stage.popup_kind = (uint8_t)kind;
+            cpu.memory[0x6a2c] = dk_stage.smash_x = (uint8_t)(random + 1u);
+            cpu.memory[0x6a2d] = dk_stage.smash_tile = 0x63u;
+            cpu.memory[0x6a2e] = 0x0cu;
+            cpu.memory[0x6a2f] = dk_stage.smash_y = (uint8_t)(255u - random);
+            memcpy(dk_sprites + 75u * 4u, cpu.memory + 0x6a2cu, 4u);
+            for (tick = 0u; tick <= 64u; ++tick) {
+                cpu.memory[0x6085] = dk_game.reward_sound = 0u;
+                call(0x1dbdu);
+                dk_popup_tick();
+                check_popup();
+                check(0x6a2cu, dk_stage.smash_x);
+                check_region(0x6a2cu, dk_sprites + 75u * 4u, 4u);
+                check(0x6018u, dk_game.random);
+            }
+            compare();
+            assert(!dk_stage.popup_phase && !dk_stage.popup_ticks);
+            assert(dk_game.tasks[slot].kind == DK_SCORE);
+            points = dk_game.tasks[slot].parameter;
+            assert(points == 3u || points == 5u || points == 8u);
+            ++awards[points];
+            drain();
+        }
+        assert(awards[3] == (kind == 2u ? 256u : 64u));
+        assert(awards[5] == (kind == 2u ? 0u : 128u));
+        assert(awards[8] == (kind == 2u ? 0u : 64u));
+    }
+}
+
+
+static void probe_strike(void)
+{
+    cpu.memory[0x6350] = dk_stage.smashing = 0u;
+    call(0x281du);
+    dk_hammer_contact();
+    check(0x6350u, dk_stage.smashing);
+    check(0x6354u, dk_stage.smash_slot);
+    if (dk_stage.smashing) {
+        assert(z80_word(&cpu, 0x6351u) == 0x6700u);
+        check(0x6353u, 32u);
+    }
+}
+
+/* $281D and $1E8C. Each hammer can be overhead or horizontal. Check
+ * every possible contact edge, then all barrel occupancy masks. */
+static void test_smash(void)
+{
+    unsigned i, mask, tick;
+    start_board();
+    cpu.memory[0x6700] = dk_stage.barrel[0].active = 1u;
+    cpu.memory[0x6703] = dk_stage.barrel[0].x = 128u;
+    cpu.memory[0x6705] = dk_stage.barrel[0].y = 128u;
+    for (i = 0u; i < 4u; ++i) {
+        unsigned x, y, hits = 0u, slot = i >> 1;
+        unsigned base = 0x6680u + 16u * slot;
+        dk_object_t *hammer = &dk_stage.hammer[slot];
+        cpu.memory[base + 1u] = hammer->held = 1u;
+        cpu.memory[base + 9u] = hammer->width = (i & 1u) ? 5u : 6u;
+        cpu.memory[base + 10u] = hammer->height = (i & 1u) ? 6u : 3u;
+        for (x = 118u; x <= 138u; ++x) {
+            for (y = 118u; y <= 138u; ++y) {
+                cpu.memory[base + 3u] = hammer->x = (uint8_t)x;
+                cpu.memory[base + 5u] = hammer->y = (uint8_t)y;
+                probe_strike();
+                hits += dk_stage.smashing;
+            }
+        }
+        assert(hits == ((i & 1u) ? 13u * 13u : 15u * 7u));
+        cpu.memory[base + 1u] = hammer->held = 0u;
+    }
+    cpu.memory[0x6693] = dk_stage.hammer[1].x = 138u;
+    cpu.memory[0x6695] = dk_stage.hammer[1].y = 138u;
+    for (i = 0u; i < 10u; ++i) {
+        cpu.memory[0x6703 + i * 32u] = dk_stage.barrel[i].x = 138u;
+        cpu.memory[0x6705 + i * 32u] = dk_stage.barrel[i].y = 138u;
+    }
+    probe_strike();
+    assert(!dk_stage.smashing);
+    cpu.memory[0x6691] = dk_stage.hammer[1].held = 1u;
+    for (mask = 0u; mask < 1024u; ++mask) {
+        for (i = 0u; i < 10u; ++i) {
+            uint8_t state = (mask & (1u << i)) ? 1u : 2u;
+            cpu.memory[0x6700 + i * 32u] = dk_stage.barrel[i].active = state;
+        }
+        probe_strike();
+    }
+
+    /* The final mask puts all ten barrels in reach. Each strike
+     * removes just the first one, leaving the rest ready for the next. */
+    /* Replay complete interrupts. The popup clock runs before the
+     * freeze, but movement and barrel timers must remain untouched. */
+    for (i = 0u; i < 10u; ++i) {
+        dk_barrel_t *barrel = &dk_stage.barrel[i];
+        unsigned base = 0x6700u + 32u * i;
+        cpu.memory[base + 21u] = barrel->blue = (uint8_t)(i & 1u);
+        cpu.memory[base + 7u] = barrel->tile = barrel->blue ? 0x19u : 0x15u;
+        cpu.memory[base + 8u] = barrel->color = barrel->blue ? 0x0cu : 0x0bu;
+        dk_buffer_sprite((uint8_t)(32u + i), barrel->x, barrel->y, barrel->tile, barrel->color);
+        memcpy(cpu.memory + 0x6980u + i * 4u, dk_sprites + (32u + i) * 4u, 4u);
+        probe_strike();
+        assert(dk_stage.smashing && dk_stage.smash_slot == i);
+        for (tick = 0u; tick < 73u; ++tick) {
+            frame(DK_RIGHT, 0u, 0u);
+            check_display();
+            check(0x6340u, dk_stage.popup_phase);
+            check(0x6341u, dk_stage.popup_ticks);
+            check(0x6342u, dk_stage.popup_kind);
+            check(0x6345u, dk_stage.smash_phase);
+            check(0x6346u, dk_stage.smash_ticks);
+            check(0x6347u, dk_stage.smash_steps);
+            check(0x6350u, dk_stage.smashing);
+            assert(dk_stage.smashing == (tick < 72u));
+        }
+        assert(!barrel->active && dk_stage.popup_phase == 1u);
+        assert(z80_word(&cpu, 0x6343u) == 0x6a2cu);
+        call(0x1dbdu);
+        dk_popup_tick();
+        check_display();
+        compare();
+        drain();
+    }
+}
+
+/* $2A85, $1F46. Cover all legal horizontal positions and all possible
+ * rows, including the screen wrap. Seed nonzero fractions and velocities
+ * to distinguish the reset on a drop from the no-change path. */
+static void test_support(void)
+{
+    unsigned x, y, unsupported = 0u;
+    start_board();
+    for (x = 0x15u; x <= 0xeau; ++x) {
+        cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)x;
+        for (y = 0u; y < 256u; ++y) {
+            cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)y;
+            cpu.memory[0x6204] = dk_stage.player.sub_x = 77u;
+            cpu.memory[0x6206] = dk_stage.player.sub_y = 22u;
+            memset(cpu.memory + 0x6210, 0x42, 4u);
+            dk_stage.motion.vx = dk_stage.motion.vy = 0x4242u;
+            cpu.memory[0x6214] = dk_stage.motion.age = 9u;
+            cpu.memory[0x6216] = dk_stage.motion.airborne = 0u;
+            cpu.memory[0x621f] = dk_stage.motion.descending = 0u;
+            call(0x2a85u);
+            call(0x1f46u);
+            dk_test_support();
+            check_motion();
+            unsupported += dk_stage.motion.airborne;
+        }
+    }
+    assert(unsupported && unsupported < 214u * 256u);
+}
+
+/* $19B9. End-of-board takes priority over a simultaneous timeout.
+ * Test both facing directions, the one-pixel boundary, the wrapping
+ * 256-tick delay, and the extension until the player lands. */
+static void test_finish(void)
+{
+    unsigned x, i;
+    uint8_t spawn[16];
+    start_board();
+    memcpy(spawn, cpu.memory + 0x6200, sizeof(spawn));
+    cpu.memory[0x6386] = dk_stage.timeout_phase = 1u;
+    for (x = 0x7fu; x <= 0x80u; ++x) {
+        place_player(spawn, (uint8_t)x, 0x30u);
+        call(0x19b9u);
+        dk_end_play();
+        compare();
+        check_display();
+        assert(dk_game.phase == 22u && dk_stage.timeout_phase == 1u);
+        cpu.memory[0x600a] = dk_game.phase = 12u;
+    }
+    place_player(spawn, 0x7fu, 0x31u);
+    for (i = 0u; i < 261u; ++i) {
+        cpu.memory[0x6216] = dk_stage.motion.airborne = (uint8_t)(i >= 256u && i < 260u);
+        call(0x19b9u);
+        dk_end_play();
+        compare();
+        check_display();
+        assert(dk_game.phase == (i < 260u ? 12u : 13u));
+    }
+    assert(dk_game.wait_high == 64u && dk_stage.player.active);
+}
+
+/* $30ED. Check each difficulty against every frame byte. Start with
+ * five empty slots, then busy slots with hammers and repeated requests. */
+static void test_launch(void)
+{
+    unsigned frame_byte, difficulty;
+    start_board();
+    for (difficulty = 0u; difficulty <= 5u; ++difficulty) {
+        cpu.memory[0x6380] = dk_stage.difficulty = (uint8_t)difficulty;
+        for (frame_byte = 0u; frame_byte < 256u; ++frame_byte) {
+            cpu.memory[0x601a] = dk_game.frame = (uint8_t)frame_byte;
+            cpu.memory[0x6018] = dk_game.random = (uint8_t)(frame_byte ^ 0xf0u);
+            cpu.memory[0x6217] = dk_stage.motion.carrying = (uint8_t)(frame_byte & 1u);
+            cpu.memory[0x63a0] = dk_stage.fire_request = 1u;
+            call(0x30edu);
+            dk_fireballs();
+            check(0x63a0u, dk_stage.fire_request);
+            check(0x63a1u, dk_stage.fire_count);
+            check_fireballs();
+            check_region(0x69d0u, dk_sprites + 52u * 4u, 20u);
+        }
+        assert(dk_stage.fire_count == 5u);
+    }
+}
+
+/* $281D chooses the first live barrel, then the first live fireball.
+ * The original saves a base address and an index for the next frame. */
+static void probe_fire_strike(void)
+{
+    cpu.memory[0x6350] = dk_stage.smashing = 0u;
+    call(0x281du);
+    dk_hammer_contact();
+    check(0x6350u, dk_stage.smashing);
+    check(0x6354u, dk_stage.smash_slot);
+    if (dk_stage.smashing) {
+        assert(z80_word(&cpu, 0x6351u) == (dk_stage.smash_fireball ? 0x6400u : 0x6700u));
+        check(0x6353u, 32u);
+    }
+}
+
+/* $2808, $2853. Check every contact edge and both jump widths.
+ * Jump scoring combines all fifteen objects, even across the two lists. */
+static void test_firehits(void)
+{
+    unsigned i, x, y, mask, count, tick, wait;
+    start_board();
+    cpu.memory[0x6400] = dk_stage.fireball[0].active = 1u;
+    cpu.memory[0x6403] = dk_stage.fireball[0].x = 128u;
+    cpu.memory[0x6405] = dk_stage.fireball[0].y = 128u;
+    cpu.memory[0x6681] = dk_stage.hammer[0].held = 1u;
+    cpu.memory[0x6689] = dk_stage.hammer[0].width = 5u;
+    cpu.memory[0x668a] = dk_stage.hammer[0].height = 6u;
+    for (x = 104u; x <= 152u; ++x) {
+        for (y = 104u; y <= 138u; ++y) {
+            cpu.memory[0x6203] = dk_stage.player.x = (uint8_t)x;
+            cpu.memory[0x6205] = dk_stage.player.y = (uint8_t)y;
+            cpu.memory[0x6200] = dk_stage.player.active = 1u;
+            call(0x2808u);
+            dk_player_contact();
+            check(0x6200u, dk_stage.player.active);
+            cpu.memory[0x6683] = dk_stage.hammer[0].x = (uint8_t)x;
+            cpu.memory[0x6685] = dk_stage.hammer[0].y = (uint8_t)y;
+            probe_fire_strike();
+            cpu.memory[0x6010] = dk_game.input = 0u;
+            probe_apex();
+            cpu.memory[0x6010] = dk_game.input = DK_RIGHT;
+            probe_apex();
+        }
+    }
+    cpu.memory[0x6203] = dk_stage.player.x = 128u;
+    cpu.memory[0x6205] = dk_stage.player.y = 116u;
+    cpu.memory[0x6683] = dk_stage.hammer[0].x = 128u;
+    cpu.memory[0x6685] = dk_stage.hammer[0].y = 128u;
+    for (i = 0u; i < 10u; ++i) {
+        cpu.memory[0x6703 + i * 32u] = dk_stage.barrel[i].x = 128u;
+        cpu.memory[0x6705 + i * 32u] = dk_stage.barrel[i].y = 128u;
+    }
+    for (i = 0u; i < 5u; ++i) {
+        cpu.memory[0x6403 + i * 32u] = dk_stage.fireball[i].x = 128u;
+        cpu.memory[0x6405 + i * 32u] = dk_stage.fireball[i].y = 128u;
+    }
+    for (mask = 0u; mask < 32768u; ++mask) {
+        count = 0u;
+        for (i = 0u; i < 10u; ++i) {
+            uint8_t state = (mask & (1u << i)) ? 1u : 2u;
+            cpu.memory[0x6700 + i * 32u] = dk_stage.barrel[i].active = state;
+            count += state & 1u;
+        }
+        for (i = 0u; i < 5u; ++i) {
+            uint8_t state = (uint8_t)((mask >> (i + 10u)) & 1u);
+            cpu.memory[0x6400 + i * 32u] = dk_stage.fireball[i].active = state;
+            count += state;
+        }
+        probe_apex();
+        check(0x6060u, (uint8_t)count);
+        probe_fire_strike();
+    }
+
+    /* $1ED3 reads the animation timer for fireballs. Run the entire
+     * freeze, sprite handoff and score task for every slot and timer. */
+    start_board();
+    cpu.memory[0x6691] = dk_stage.hammer[1].held = 1u;
+    cpu.memory[0x6699] = dk_stage.hammer[1].width = 6u;
+    cpu.memory[0x669a] = dk_stage.hammer[1].height = 3u;
+    for (i = 0u; i < 5u; ++i) {
+        dk_fireball_t *fire = &dk_stage.fireball[i];
+        unsigned base = 0x6400u + i * 32u;
+        cpu.memory[0x6693] = dk_stage.hammer[1].x = (uint8_t)(90u + i);
+        cpu.memory[0x6695] = dk_stage.hammer[1].y = (uint8_t)(100u - i);
+        cpu.memory[base + 3u] = fire->x = dk_stage.hammer[1].x;
+        cpu.memory[base + 5u] = fire->y = dk_stage.hammer[1].y;
+        for (wait = 0u; wait <= 2u; ++wait) {
+            cpu.memory[base] = fire->active = 1u;
+            cpu.memory[base + 21u] = fire->sprite_wait = (uint8_t)wait;
+            call(0x34f3u);
+            dk_buffer_sprite((uint8_t)(52u + i), fire->x, fire->y, fire->tile, fire->color);
+            probe_fire_strike();
+            assert(dk_stage.smashing && dk_stage.smash_fireball && dk_stage.smash_slot == i);
+            for (tick = 0u; tick < 73u; ++tick) {
+                frame(DK_RIGHT, 0u, 0u);
+                check_display();
+                check(base, fire->active);
+                assert(!fire->active && dk_stage.smashing == (tick < 72u));
+                assert(dk_stage.popup_kind == (wait ? 4u : 2u));
+            }
+            call(0x1dbdu);
+            dk_popup_tick();
+            check_display();
+            compare();
+            drain();
+        }
+    }
+}
+
+/* Call the object dispatcher with a fireball just past launch. The
+ * support check at $298C reads the slot pointer independently of IX. */
+static void place_roamer(uint8_t x, uint8_t y, uint8_t direction, uint8_t pursuit)
+{
+    dk_fireball_t *f = &dk_stage.fireball[0];
+    memset(cpu.memory + 0x6400, 0, 32u);
+    memset(f, 0, sizeof(*f));
+    z80_store_word(&cpu, 0x63c8u, 0x6400u);
+    cpu.memory[0x6400] = f->active = 1u;
+    cpu.memory[0x6403] = cpu.memory[0x640e] = f->x = f->base_x = x;
+    cpu.memory[0x6405] = cpu.memory[0x640f] = f->y = f->base_y = y;
+    cpu.memory[0x6407] = f->tile = 0x3du;
+    cpu.memory[0x6408] = f->color = 1u;
+    cpu.memory[0x6409] = f->width = 3u;
+    cpu.memory[0x640a] = f->height = 2u;
+    cpu.memory[0x640d] = f->direction = direction;
+    cpu.memory[0x6416] = f->turn_wait = 1u;
+    cpu.memory[0x6419] = f->pursuit = pursuit;
+}
+
+static void roam_tick(uint8_t random)
+{
+    cpu.memory[0x6018] = dk_game.random = random;
+    call(0x3202u);
+    dk_roam(&dk_stage.fireball[0]);
+    check_fireballs();
+    check(0x6018u, dk_game.random);
+}
+
+/* $320E..342B. Sweep every on-board X and every Y, including wrap,
+ * in both directions and the zero-direction left step. Then approach
+ * each ladder from both ends with and without pursuit, on either side
+ * of the player. Long runs cover the full post-climb pause. */
+static void test_roaming(void)
+{
+    unsigned x, y, direction, i, flags, tick, ladders = 0u;
+    start_board();
+    for (direction = 0u; direction <= 2u; ++direction) {
+        for (x = 16u; x < 240u; ++x) {
+            for (y = 0u; y < 256u; ++y) {
+                place_roamer((uint8_t)x, (uint8_t)y, (uint8_t)direction, 0u);
+                roam_tick(3u);
+            }
+        }
+    }
+    for (i = 0u; i < 21u; ++i) {
+        if (!dk_stage.ladder_x[i]) continue;
+        ++ladders;
+        for (flags = 0u; flags < 8u; ++flags) {
+            uint8_t feet = (flags & 1u) ? dk_stage.bottom[i] : dk_stage.top[i];
+            cpu.memory[0x6205] = dk_stage.player.y = (flags & 4u) ? 0xf0u : 0x30u;
+            place_roamer(dk_stage.ladder_x[i], (uint8_t)(feet - 8u), DK_RIGHT,
+                         (uint8_t)(flags & 2u));
+            for (tick = 0u; tick < 450u; ++tick)
+                roam_tick((uint8_t)(tick * 29u));
+        }
+    }
+    assert(ladders == 15u);
+}
+
+static void check_foreground(void)
+{
+    check(0x6380u, dk_stage.difficulty);
+    check(0x6381u, dk_stage.difficulty_period);
+    check(0x6383u, dk_stage.last_frame);
+    check(0x6384u, dk_stage.difficulty_divider);
+    check(0x62b8u, dk_stage.oil_delay);
+    check(0x62b9u, dk_stage.ignite);
+    check(0x62bau, dk_stage.oil_ticks);
+    check(0x63a0u, dk_stage.fire_request);
+    check_region(0x66a0u, &dk_stage.oil, sizeof(dk_stage.oil));
+    check_region(0x6a28u, dk_sprites + 74u * 4u, 4u);
+}
+
+static void foreground_step(void)
+{
+    cpu.memory[0x601a] = --dk_game.frame;
+    cpu.memory[0x6019] = ++dk_game.idle_counter;
+    execute(0x02d1u, 0x02bdu);
+    dk_foreground();
+    check_foreground();
+}
+
+static void test_foreground(void)
+{
+    unsigned i, j;
+    start_board();
+    check_foreground();
+    /* Isolate the board clock after spawn. Reissue the same idle pass
+     * each frame so a duplicate update would advance the oil too soon. */
+    for (i = 1u; i <= 300u; ++i) {
+        if (i == 222u) cpu.memory[0x62b9] = dk_stage.ignite = 3u;
+        foreground_step();
+        execute(0x02d1u, 0x02bdu);
+        dk_foreground();
+        check_foreground();
+        assert(dk_stage.oil.height == (i >= 223u && i < 287u ? 2u : 0u));
+        assert(dk_stage.fire_request == (i >= 283u));
+    }
+
+    /* Check the board bit mask, active and smash gates, both idle
+     * parities, and all four ignition states against the program. */
+    for (i = 0u; i < 256u; ++i) {
+        cpu.memory[0x6227] = dk_game.screen = (uint8_t)i;
+        for (j = 0u; j < 32u; ++j) {
+            cpu.memory[0x6200] = dk_stage.player.active = (j >> 1) & 1u;
+            cpu.memory[0x6350] = dk_stage.smashing = (j >> 2) & 1u;
+            cpu.memory[0x62b9] = dk_stage.ignite = j >> 3;
+            cpu.memory[0x62b8] = dk_stage.oil_delay = 1u;
+            foreground_step();
+        }
+    }
+
+    /* All levels and every period byte, including the addition wrap. */
+    cpu.memory[0x6200] = dk_stage.player.active = 0u;
+    for (i = 0u; i < 256u; ++i) {
+        cpu.memory[0x6229] = dk_game.active.level = (uint8_t)i;
+        for (j = 0u; j < 256u; ++j) {
+            cpu.memory[0x6384] = dk_stage.difficulty_divider = 0u;
+            cpu.memory[0x6381] = dk_stage.difficulty_period = (uint8_t)j;
+            foreground_step();
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -555,6 +1520,17 @@ int main(int argc, char **argv)
     test_cells();
     test_cabinet();
     test_board_timer();
+    test_movement();
+    test_hammer();
+    test_popup();
+    test_smash_popup();
+    test_smash();
+    test_support();
+    test_finish();
+    test_foreground();
+    test_launch();
+    test_roaming();
+    test_firehits();
     if (trace != NULL) assert(fclose(trace) == 0);
     test_intro_clock();
     test_inputs();

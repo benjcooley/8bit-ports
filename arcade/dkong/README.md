@@ -5,9 +5,23 @@
 [dkong_arcade.c](dkong_arcade.c) is a headless C99 translation of the
 1981 Nintendo US set 1 main program. It handles power-on, the initial rankings
 wait, coin insertion, the start prompt, one- and two-player setup, score
-accounting, the opening climb and jumps, the height screen and setup of
-the first barrel board through player spawn. It stops before the first
-active-play frame. There is no playable stage yet.
+accounting, the opening climb and the first girder board. Walk, jump, climb,
+pick up a hammer and hit barrels or fireballs. Losing a life plays the death
+animation and returns a solo player to the height screen for another turn.
+
+## Try the first board
+
+From the enclosing cc8b checkout, with SDL2 and your local graphics archive
+at `~/Downloads/dkong.zip`, run the [desktop preview](preview/README.md).
+
+```sh
+python3 -B ports/arcade/dkong/preview/run.py --fast
+```
+
+Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
+quit. Omit `--fast` to see the opening. The preview is silent and stops at
+board clear or after the last life. The core runs as native C. Only the
+display adapter reads the supplied graphics and color data.
 
 ## Hardware bindings
 
@@ -17,11 +31,12 @@ Bind `EB_HW_SPRITE_WRITE` and `EB_HW_SPRITES_CLEAR` together to replace the
 384-byte sprite plane with 48 bytes of live pose state. Both pairs together
 release 1,360 bytes of presentation storage. Supply `EB_HW_ACTIONS` and
 `EB_HW_SYSTEM` for `dk_hw_frame(dip)`. The raw `dk_frame` entry remains
-available for original-board input traces.
+available for original-board input traces. `EB_HW_AUDIO_COMMAND` delivers
+[ordered sound requests](UNFINISHED.md#audio-timing) to a target adapter.
 
 ## Build and check
 
-Run from the repository root. The first command needs Python 3 and a C99
+Run from the enclosing cc8b checkout. The first command needs Python 3 and a C99
 compiler. The second also checks the original program supplied locally in
 `dkong.zip`. Use `--cc gcc-16` or `--cc clang` to select the host compiler.
 
@@ -72,7 +87,8 @@ On IN2, pulse bit 7 for a coin and use bits 2 and 3 for one- and two-player
 starts. Release the coin switch between coins. A held jump produces one edge.
 The start prompt ignores the first frame and every eighth frame when it redraws.
 
-The ROM increments its second random counter on each foreground idle pass.
+The board increments its second random counter on each foreground idle pass.
+The first pass per frame advances the difficulty and oil-drum clocks.
 One `dk_idle()` per frame gives repeatable tests. Change the number of idle
 passes to reproduce a different CPU schedule. The code does not model the
 original hardware's instruction timing.
@@ -91,6 +107,12 @@ original hardware's instruction timing.
 | `$0F56`, `$0FD7`, `$11A6..123B` | Stage defaults, time limit, oil, hammers and barrel pile |
 | `$062A..0690`, `$06A8..06B7` | Bonus panel, countdown task and timeout latch |
 | `$123C..127B` | Player spawn and lives display |
+| `$197A`, `$1AC3`, `$239C`, `$2A85`, `$2B29` | Active play, walking, ladders, 8.8 jumps, falls and landings |
+| `$2C03`, `$2C8F`, `$1F72`, `$216D`, `$24B4` | Throw choice, release, rolling, bounces, ladders and oil contact |
+| `$02D1`, `$037F`, `$03A2`, `$30ED..3526` | Difficulty, flame, fireball launch, pursuit and movement |
+| `$2954`, `$2ED4`, `$281D`, `$1E8C` | Hammer pickup, swing, contact and hit animation |
+| `$2853`, `$3E88`, `$1DBD` | Jump awards, score queue and popup lifetime |
+| `$1E57`, `$1A07`, `$127C`, `$12F2` | Finish detection, timeout, death animation and solo retries |
 
 After draining the queue, read `dk_tiles` for the 1,024 tile IDs at
 `$7400..77FF`, `dk_sprites` for all 96 four-byte sprite records at
@@ -102,11 +124,14 @@ height screen. After 160 more ticks, phase 11 shows the board and a
 5,000-point bonus. After another 64 ticks the player appears, the lives
 display drops by one and phase 12 begins. The actual life count is unchanged.
 
-The next routine is `$197A` for active play. Movement, collisions, scheduling
-the bonus countdown, other boards, subsequent turns, service mode,
-ranking data and attract-mode rendering remain open. This version
-produces tile and sprite state. It still needs graphics decoding, video
-output, DMA scheduling and sound synthesis for a live display.
+The preview decodes sprite columns from right to left for an unflipped
+image. Bit 7 of the image reverses the columns. Bit 7 of the palette
+reverses the rows. This mapping belongs to the renderer. The core retains
+the cabinet's original sprite records.
+
+The first board ends at phase 22. The last life stops at phase 14, before
+the game-over decision. Player handoff, progression, name entry, service
+mode, full attract play, hardware DMA and audio synthesis remain open.
 
 ## Reference and test boundaries
 
@@ -120,7 +145,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 754,337 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 771,318 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -129,18 +154,39 @@ climb through spawn. Separate calls exercise all 256 level bytes and every
 nonzero countdown byte. At level 22 the time calculation wraps to 4 before
 the cap. The bonus task produces `$A1` and the first decrement produces
 `$40`, matching the original decimal adjustment on invalid packed digits.
-The score and display tasks use the foreground schedule
-shown above. Label blinking and the remaining original idle-loop work
-are outside this schedule.
+Further probes exercise every player coordinate for both hammer pickup
+and jump scoring, all ten-slot barrel occupancy masks, both complete
+512-tick hammer lifetimes and all five fireball slots. The roaming checks
+include 172,032 horizontal positions and directions plus 54,000 ladder
+updates. The end-of-board test covers the height threshold and timeout
+priority. A complete ascent with ordinary inputs remains unverified.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
-replays inputs recorded during four original runs, covering both start
-modes at DIP values 0 and 255. Each linked target executes 4,324 frames
-and compares 3,976 complete tile and sprite snapshots with the original.
-These checks cover observable state at the frame boundary. They leave CPU
-timing and intermediate bus-write order unverified. The ROM-free self-test
-also checks the board, spawn and level-22 bonus behavior.
+replays five original runs. Four cover the first 600 active ticks with
+both start modes at DIP values 0 and 255. One upright solo run follows
+a stationary player through the first hit, death and respawn. Each linked
+target executes 8,451 frames, compares 8,090 complete tile and sprite
+snapshots, and checks 3,284 player and motion records. The archive-free
+self-test also checks takeoff, landing, the first throw and level 22.
 
-For the four roots above, the optimized core measured 5,213 code bytes and
-564 constant bytes on Z80, and 6,632 code bytes and 604 constant bytes on
-6502. These measurements exclude the native self-test and any target adapter.
+## Size and frame cost
+
+The four gameplay entry points above give these optimized sizes, excluding
+the test harness, target adapter and graphics. All initialized RAM sizes
+were zero.
+
+| CPU | Code bytes | Constant bytes | Total bytes |
+| --- | ---: | ---: | ---: |
+| Z80 | 13,390 | 811 | 14,201 |
+| 6502 | 14,831 | 857 | 15,688 |
+
+The linked replay counts instructions and clocks for the 2,598 ticks that
+**begin** in active play. This includes the test entry, interrupt logic,
+queue drain and one idle pass. The opening, death animation, video transfer
+and audio synthesis are outside the measurement. These figures describe
+the tested routes and this compiler build.
+
+| CPU | Mean instructions | Clock unit | Mean | 95th percentile | Maximum |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Z80 | 2,471 | T-states | 22,090 | 33,280 | 40,361 |
+| 6502 | 3,718 | cycles | 11,033 | 14,923 | 18,204 |

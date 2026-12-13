@@ -18,12 +18,18 @@ impl Machine {
         }
     }
 
-    fn call(&mut self, entry: u16) {
+    // Instructions and clocks are distinct. Include the final return
+    // instruction and exclude the synthetic caller's stack setup.
+    fn call(&mut self, entry: u16) -> (usize, u64) {
         match self {
             Machine::Mos(cpu) => {
-                cpu.call_with_limit(entry, &[], 10_000_000).unwrap();
+                let (_, steps) = cpu.call_with_limit(entry, &[], 10_000_000).unwrap();
+                (steps, cpu.last_cycles())
             }
-            Machine::Z80(cpu) => cpu.call_with_limit(entry, 10_000_000).unwrap(),
+            Machine::Z80(cpu) => {
+                cpu.call_with_limit(entry, 10_000_000).unwrap();
+                (cpu.steps, cpu.cycles)
+            }
         }
     }
 }
@@ -35,21 +41,31 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
     let mut number = || args.next().unwrap().parse::<u16>().unwrap();
     let (reset, tick) = (number(), number());
     let planes = [(number() as usize, 1024), (number() as usize, 384)];
+    let stage = number() as usize;
     let inputs = [number(), number(), number(), number()];
     let data = std::fs::read(path).unwrap();
     let mut cursor = data.as_slice();
     let mut frames = 0;
     let mut images = 0;
+    let mut player_states = 0;
+    let mut costs = Vec::new();
+    let mut instructions = 0;
     while let Some((&command, rest)) = cursor.split_first() {
         cursor = rest;
         match command {
-            0 => cpu.call(reset),
-            1 => {
+            0 => {
+                cpu.call(reset);
+            }
+            1 | 4 => {
                 for (address, byte) in inputs.iter().zip(&cursor[..4]) {
                     cpu.memory()[*address as usize] = *byte;
                 }
                 cursor = &cursor[4..];
-                cpu.call(tick);
+                let (steps, cycles) = cpu.call(tick);
+                if command == 4 {
+                    instructions += steps;
+                    costs.push(cycles);
+                }
                 frames += 1;
             }
             2 => {
@@ -68,11 +84,37 @@ fn replay(cpu: &mut Machine, mut args: impl Iterator<Item = String>) {
                 }
                 images += 1;
             }
+            3 => {
+                // The board stores integer pixels before fractions. The
+                // two generated machines store 8.8 words low byte first.
+                let actual = &cpu.memory()[stage..stage + 38];
+                for (i, expected) in cursor[..38].iter().enumerate() {
+                    let index = if (16..20).contains(&i) { i ^ 1 } else { i };
+                    assert_eq!(actual[index], *expected, "frame {frames} player byte {i}");
+                }
+                player_states += 1;
+                cursor = &cursor[38..];
+            }
             _ => panic!("unexpected record {command}"),
         }
     }
-    assert_eq!(images, 4 * (770 + 160 + 64));
-    println!("{frames} native frames, {images} matching tile and sprite images");
+    let count = costs.len();
+    assert_eq!(count, 4 * 600 + 198);
+    costs.sort_unstable();
+    let unit = match cpu {
+        Machine::Mos(_) => "6502 cycles",
+        Machine::Z80(_) => "Z80 T-states",
+    };
+    println!(
+        "{count} active frames, {} mean instructions, {unit} mean {}, p95 {}, max {}",
+        instructions / count,
+        costs.iter().sum::<u64>() / count as u64,
+        costs[(count * 95 - 1) / 100],
+        costs[count - 1]
+    );
+    assert_eq!(images, 5 * (770 + 160 + 64) + 4 * 600 + 198 + 296 + 226);
+    assert_eq!(player_states, 6 * 65 + 4 * 600 + 198 + 296);
+    println!("{frames} native frames, {images} matching tile and sprite images, {player_states} matching player records");
 }
 
 fn main() {

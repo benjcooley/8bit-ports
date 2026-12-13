@@ -55,11 +55,21 @@ uint8_t dk_selftest(void)
         if (dk_game.phase != 12u || dk_game.wait_high != 0u) return 26u;
         if (dk_stage.player.active != 1u || dk_sprites[0x4f] != 0xf0u) return 27u;
     }
+    /* A held jump only fires once. Releasing the direction after
+     * takeoff leaves the airborne velocity unchanged. */
+    tick(DK_RIGHT | DK_JUMP, 0u, 0u);
+    if (!dk_stage.motion.airborne || dk_game.jump_sound != 3u) return 31u;
+    for (i = 0u; i < 48u; ++i) tick(DK_JUMP, 0u, 0u);
+    if (dk_stage.motion.airborne || dk_stage.motion.landing) return 32u;
+    if (dk_stage.player.x != 0x54u || dk_stage.player.y != 0xf0u) return 33u;
+    if (dk_stage.barrel[0].active != 1u || !dk_stage.barrel[0].blue) return 34u;
+    if (dk_game.phase != 12u || dk_game.bonus != 0x48u) return 35u;
+
     dk_game.active.level = 22u;
     dk_game.wait_high = 1u;
     dk_first_board();
     while (dk_run_task() != 0u) {}
-    if (dk_stage.params[0x30] != 4u || dk_game.bonus != 0xa1u) return 28u;
+    if (dk_stage.time_limit != 4u || dk_game.bonus != 0xa1u) return 28u;
     dk_show_bonus();
     if (dk_game.bonus != 0x40u) return 29u;
     for (i = 0u; i < 41u; ++i) dk_show_bonus();

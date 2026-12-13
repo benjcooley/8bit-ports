@@ -69,7 +69,7 @@ def native(cc8b, temp, trace, flags):
             tick = layout["exports"]["dk_test_frame"]
             args.extend([trace, str(layout["exports"]["dk_reset"]["entry"]),
                          str(tick["entry"]), str(labels[".dk_tiles"]),
-                         str(labels[".dk_sprites"])])
+                         str(labels[".dk_sprites"]), str(labels[".dk_stage"])])
             args.extend(str(tick[f"dk_test_frame__arg{i}"]) for i in range(4))
         subprocess.run(args, check=True)
 
@@ -90,7 +90,7 @@ def main():
         host(args.cc, temp, "test_arcade")
         host(args.cc, temp, "test_hw")
         print(f"{args.cc} self-test passed", flush=True)
-        trace = temp / "intro.trace" if args.native and args.rom else None
+        trace = temp / "cabinet.trace" if args.native and args.rom else None
         if args.rom:
             host(args.cc, temp, "test_rom", program(args.rom), trace)
         if args.native:

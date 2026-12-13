@@ -48,13 +48,17 @@ static void audio_command(uint8_t command, uint8_t value)
 {
     if (commands < OPENING_COMMANDS) {
         assert(command == opening[commands][0] && value == opening[commands][1]);
-    } else {
+    } else if (commands < OPENING_COMMANDS + 2u || commands == OPENING_COMMANDS + 3u) {
         assert(command == DK_AUDIO_MUSIC && value == 3u);
+    } else {
+        assert(commands == OPENING_COMMANDS + 2u);
+        assert(command == DK_AUDIO_JUMP && value == 3u);
     }
     switch (command) {
     case DK_AUDIO_COIN: assert(dk_game.coin_sound == 3u); break;
     case DK_AUDIO_IMPACT: assert(dk_game.impact == 3u); break;
     case DK_AUDIO_TUNE: assert(dk_game.tune == value && dk_game.tune_ticks == 3u); break;
+    case DK_AUDIO_JUMP: assert(dk_game.jump_sound == value); break;
     case DK_AUDIO_MUSIC: assert(dk_game.music == value); break;
     default: assert(0);
     }
@@ -115,7 +119,18 @@ int main(void)
     assert(dk_run_task() != 0u && commands == OPENING_COMMANDS + 2u);
     assert(dk_run_task() == 0u && commands == OPENING_COMMANDS + 2u);
     assert(dk_game.bonus == 0x08u);
+    /* Takeoff changes the player pose on the next display update. The
+     * held button must not retrigger the sound or start a second jump. */
+    ports[0] = EB_ACTION_PRIMARY | EB_ACTION_RIGHT;
+    tick(0u);
+    assert(commands == OPENING_COMMANDS + 4u && dk_stage.motion.airborne);
+    assert(sprites[19][1] == 0x80u && sprites[19][3] == 0xf0u);
+    assert(sprites[32][0] == 0x1eu && sprites[32][3] == 0x4eu);
+    assert(sprites[32][1] == 0x19u && sprites[32][2] == 0x0cu);
+    tick(0u);
+    assert(sprites[19][1] == 0x8eu && sprites[19][3] < 0xf0u);
+    assert(dk_game.jump_sound == 2u);
     dk_reset();
-    assert(commands == OPENING_COMMANDS + 2u);
+    assert(commands == OPENING_COMMANDS + 4u);
     return 0;
 }
