@@ -164,6 +164,51 @@ static void snapshot(void)
     fwrite(cpu.memory + 0x9286u, 1u, 2u, stdout);
 }
 
+/* Native fixtures contain the eight-ship entry groups. Individual
+ * dive paths use the same scanner and comparisons without emitting
+ * snapshots, since those paths also read the fighter and grid planes. */
+static void scan_flights(uint8_t first_frame, uint8_t record)
+{
+    unsigned i;
+    memcpy(galaga_flights, cpu.memory + 0x9100u, sizeof galaga_flights);
+    memcpy(galaga_prompt.enabled, cpu.memory + 0x8800u, 128u);
+    memcpy(galaga_prompt.code_color, cpu.memory + 0x8b00u, 128u);
+    memcpy(galaga_prompt.position, cpu.memory + 0x9300u, 128u);
+    memcpy(galaga_prompt.attributes, cpu.memory + 0x9b00u, 128u);
+    galaga_flying = galaga_previous_flying = 0u;
+    frame = first_frame;
+    for (i = 0; i < 1024u; ++i) {
+        if (i == 490u && cpu.memory[0x92aa]) {
+            /* Simulate fighter loss midway through the second run. */
+            assert(cpu.memory[0x9ab3] && galaga_front.requests[GALAGA_SOUND_DIVE]);
+            cpu.memory[0x92aa] = cpu.memory[0x9015] = 0u;
+            galaga_pilot.loss = 1u;
+        }
+        cpu.memory[0x92a0] = frame;
+        if (record) {
+            fputc(frame, stdout);
+            fputc(flipped, stdout);
+            fputc(galaga_wave.interval, stdout);
+            fwrite(cpu.memory + 0x9900u, 1u, 32u, stdout);
+            snapshot();
+        }
+        run_scan();
+        if (record) snapshot();
+        assert(galaga_move_flights(frame, flipped));
+        compare(0x9100u, galaga_flights, sizeof galaga_flights);
+        compare(0x8800u, galaga_prompt.enabled, 128u);
+        compare(0x8b00u, galaga_prompt.code_color, 128u);
+        compare(0x9300u, galaga_prompt.position, 128u);
+        compare(0x9b00u, galaga_prompt.attributes, 128u);
+        assert(galaga_flying == cpu.memory[0x9286]);
+        assert(galaga_previous_flying == cpu.memory[0x9287]);
+        ++frame;
+        ++frames;
+        if (i && !galaga_previous_flying) break;
+    }
+    assert(i < 1024u);
+}
+
 static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
 {
     unsigned i;
@@ -183,39 +228,48 @@ static void run_flight(uint8_t group, uint8_t first_frame, uint8_t offset)
     const uint8_t *pair = galaga_wave.stream + 17u * group + 1u;
     for (i = 0; i < 8; ++i)
         launch((uint8_t)((4u * group + i) % 12u), pair[i*2+1], pair[i*2]);
-    memcpy(galaga_flights, cpu.memory + 0x9100u, sizeof galaga_flights);
-    memcpy(galaga_prompt.enabled, cpu.memory + 0x8800u, 128u);
-    memcpy(galaga_prompt.code_color, cpu.memory + 0x8b00u, 128u);
-    memcpy(galaga_prompt.position, cpu.memory + 0x9300u, 128u);
-    memcpy(galaga_prompt.attributes, cpu.memory + 0x9b00u, 128u);
-    galaga_flying = galaga_previous_flying = 0u;
-    frame = first_frame;
-    for (i = 0; i < 512u; ++i) {
-        cpu.memory[0x92a0] = frame;
-        fputc(frame, stdout);
-        fputc(flipped, stdout);
-        fputc(galaga_wave.interval, stdout);
-        fwrite(cpu.memory + 0x9900u, 1u, 32u, stdout);
-        snapshot();
-        run_scan();
-        snapshot();
-        assert(galaga_move_flights(frame, flipped));
-        compare(0x9100u, galaga_flights, sizeof galaga_flights);
-        compare(0x8800u, galaga_prompt.enabled, 128u);
-        compare(0x8b00u, galaga_prompt.code_color, 128u);
-        compare(0x9300u, galaga_prompt.position, 128u);
-        compare(0x9b00u, galaga_prompt.attributes, 128u);
-        assert(galaga_flying == cpu.memory[0x9286]);
-        assert(galaga_previous_flying == cpu.memory[0x9287]);
-        ++frame;
-        ++frames;
-        if (i && !galaga_previous_flying) break;
-    }
-    assert(i < 512u);
+    scan_flights(first_frame, 1u);
     /* Without the foreground clipping pass challenge targets continue
      * to the path terminator. Ordinary entrants instead land in state 2. */
     uint8_t final = galaga_start.player_one[GALAGA_STAGE_PHASE] ? 2u : 0x80u;
     for (i = 0; i < 8; ++i) assert(galaga_prompt.enabled[pair[i*2+1]] == final);
+}
+
+/* Start from the main CPU's $108a handoff. Read each home position
+ * from the motion CPU's own anchor table. All ordinary dives must both
+ * match the original throughout the run and finish by returning home. */
+static void run_dive(uint8_t slot, uint16_t path, uint8_t fighter, uint8_t parity)
+{
+    memset(cpu.memory + 0x8800u, 0, 0x1400u);
+    memset(cpu.memory + 0x8800u, 0x80, 128u);
+    cpu.memory[0x9215] = flipped;
+    cpu.memory[0x92e2] = galaga_wave.interval = 33u;
+    cpu.memory[0x9362] = fighter;
+    if (galaga_swarm.alive == 5u) {
+        galaga_pilot.loss = 0u;
+        cpu.memory[0x92aa] = cpu.memory[0x9015] = 1u;
+        cpu.memory[0x92c8] = 3u;
+        /* Suppress actual drops here. The reload and shift still run. */
+        galaga_clock.capture_delay = cpu.memory[0x92ad] = 1u;
+        galaga_front.requests[GALAGA_SOUND_DIVE] = 0u;
+    }
+    galaga_formation(flipped, 0u);
+    memcpy(cpu.memory + 0x9900u, galaga_grid.motion, 32u);
+    memcpy(cpu.memory + 0x9800u, galaga_grid.position, 32u);
+    uint8_t row = cpu.memory[0x100u + slot];
+    uint8_t column = cpu.memory[0x101u + slot];
+    cpu.memory[0x8800u + slot] = 9u;
+    cpu.memory[0x8801u + slot] = 0u;
+    cpu.memory[0x9101] = cpu.memory[0x9901u + row];
+    z80_store_word(&cpu, 0x9102u, (uint16_t)cpu.memory[0x9901u + column] << 7);
+    z80_store_word(&cpu, 0x9104u, 0x100u);
+    z80_store_word(&cpu, 0x9108u, path);
+    cpu.memory[0x910d] = 1u;
+    cpu.memory[0x910e] = 30u;
+    cpu.memory[0x9110] = slot;
+    cpu.memory[0x9113] = (slot & 2u) ? 0x81u : 1u;
+    scan_flights(parity, 0u);
+    assert(galaga_prompt.enabled[slot] == 2u);
 }
 
 int main(void)
@@ -238,5 +292,32 @@ int main(void)
         }
     }
     fprintf(stderr, "Motion record agreement: %u ticks\n", frames);
+    frames = 0;
+    galaga_swarm.alive = 6u;
+    galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 1u;
+    for (flipped = 0u; flipped < 2u; ++flipped) {
+        for (uint8_t parity = 0u; parity < 2u; ++parity) {
+            for (uint8_t slot = 8u; slot < 48u; slot += 2u)
+                run_dive(slot, 0x34fu, 122u, parity);
+            for (uint8_t slot = 48u; slot < 56u; slot += 2u)
+                run_dive(slot, 0x411u, 122u, parity);
+            for (uint8_t slot = 64u; slot < 96u; slot += 2u)
+                for (unsigned x = 0; x < 256u; x += 29u)
+                    run_dive(slot, 0x3a9u, (uint8_t)x, parity);
+        }
+    }
+    fprintf(stderr, "Dive motion agreement: %u ticks\n", frames);
+    frames = 0;
+    galaga_swarm.alive = 5u;
+    for (flipped = 0u; flipped < 2u; ++flipped) {
+        for (uint8_t parity = 0u; parity < 2u; ++parity) {
+            for (uint8_t side = 0u; side < 4u; side += 2u) {
+                run_dive(8u + side, 0x34fu, 122u, parity);
+                run_dive(48u + side, 0x411u, 122u, parity);
+                run_dive(64u + side, 0x3a9u, 122u, parity);
+            }
+        }
+    }
+    fprintf(stderr, "Repeated dive motion agreement: %u ticks\n", frames);
     return 0;
 }

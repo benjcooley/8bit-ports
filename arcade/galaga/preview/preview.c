@@ -146,6 +146,7 @@ static uint8_t pad[SDL_CONTROLLER_BUTTON_MAX], fire_tap;
 static SDL_AudioDeviceID audio_device;
 static uint16_t oscillator[3];
 static int32_t dc;
+static uint16_t noise;
 
 static void render_audio(int16_t *samples)
 {
@@ -163,6 +164,14 @@ static void render_audio(int16_t *samples)
             oscillator[i] += step[i];
             dots += wave[oscillator[i] >> 11];
             mix += (dots - 16) * audio_volume[i] * 30;
+        }
+        if (audio_blast) {
+            /* Shift more slowly as the explosion decays. This source
+             * has no connection to the flight or starfield patterns. */
+            unsigned period = audio_blast > 68 ? 7 : audio_blast > 48 ? 14 : 28;
+            if (!(at % period))
+                noise = (noise >> 1) | (((noise ^ (noise >> 1)) & 1u) << 14);
+            mix += (noise & 1 ? 100 : -100) * audio_blast;
         }
         dc += mix - dc / 512;
         samples[at] = (int16_t)(mix - dc / 512);
@@ -188,6 +197,7 @@ static void reset(void)
     reset_stars();
     sound_reset();
     memset(oscillator, 0, sizeof oscillator);
+    noise = 0x4000;
     dc = 0;
     if (audio_device) SDL_ClearQueuedAudio(audio_device);
     galaga_reset();

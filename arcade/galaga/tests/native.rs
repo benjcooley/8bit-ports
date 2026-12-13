@@ -7,6 +7,8 @@ mod z80;
 
 use std::{collections::BTreeMap, fs, io::Read, path::PathBuf};
 
+// Leave room for the unoptimized image and both mapped video planes.
+const MESSAGES: u16 = 0xd000;
 const PROMPT: usize = 1 + 4 * 128;
 const START_DELAY: usize = 3 * 31 + 2 * 48 + 16;
 const START: usize = START_DELAY + 6;
@@ -92,8 +94,10 @@ fn main() {
     std::io::stdin().read_to_end(&mut data).unwrap();
     let (table, cases) = data.split_at(0x160c - 0x13f1);
     // Deliberately relocate the original table outside the linked image.
-    assert!(usize::from(origin) + image.len() < 0x9000);
-    cpu.memory()[0x9000..0x9000 + table.len()].copy_from_slice(table);
+    let table_start = usize::from(MESSAGES);
+    assert!(usize::from(origin) + image.len() <= table_start);
+    assert!(video + 2048 <= table_start);
+    cpu.memory()[table_start..table_start + table.len()].copy_from_slice(table);
     let step_result = addr("galaga_step_screen__result");
     for x in 0..=u16::MAX {
         cpu.word(addr("galaga_step_screen__arg0"), x);
@@ -112,7 +116,7 @@ fn main() {
         if id == 0 {
             cpu.call(symbols["galaga_clear_screen"]);
         } else {
-            cpu.word(addr("galaga_draw_message__arg0"), 0x9000);
+            cpu.word(addr("galaga_draw_message__arg0"), MESSAGES);
             cpu.memory()[addr("galaga_draw_message__arg1")] = id;
             cpu.word(addr("galaga_draw_message__arg2"), address);
             cpu.call(symbols["galaga_draw_message"]);
@@ -138,7 +142,7 @@ fn main() {
         assert_eq!(u16::from_le_bytes([row[0], row[1]]) as usize, pair);
         cpu.memory()[video..video + 2048].fill(row[2]);
         cpu.memory()[prompt..prompt + PROMPT].fill(row[2]);
-        cpu.word(addr("galaga_start_prompt__arg0"), 0x9000);
+        cpu.word(addr("galaga_start_prompt__arg0"), MESSAGES);
         cpu.memory()[addr("galaga_start_prompt__arg1")] = row[0];
         cpu.memory()[addr("galaga_start_prompt__arg2")] = row[1];
         cpu.call(symbols["galaga_start_prompt"]);
@@ -224,7 +228,7 @@ fn test_start(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, data
             }
             _ => panic!("unknown operation {operation}"),
         };
-        cpu.word(addr(&format!("{entry}__arg0")), 0x9000);
+        cpu.word(addr(&format!("{entry}__arg0")), MESSAGES);
         if operation != 2 {
             cpu.memory()[addr(&format!("{entry}__arg1"))] = input;
         }

@@ -88,5 +88,11 @@ def verify(data, build, emu, pgz):
             "0 5 down\n0 5 up\n0 5 down\n0 5 up\n0 2 down\n1 2 up\n"
             "480 R down\n481 R up\n484 5 down\n485 5 up\n487 1 down\n488 1 up\n",
             950, {3, 453, 481, 950})
+    # Let enemy fire hit all three fighters, then play another credit.
+    compare(data, build, emu, pgz, "idle",
+            "0 5 down\n1 5 up\n1 1 down\n2 1 up\n"
+            "2540 5 down\n2541 5 up\n2544 1 down\n2545 1 up\n",
+            3100, {1361, 1391, 1430, 1467, 1483, 1499, 1515, 1631, 1819, 2337, 2541, 3100})
     keys, count = replay(data, build)
-    compare(data, build, emu, pgz, "clear", keys, count, {1800, 2500, 4390, 4450, 4660, 5750, count - 1200, count})
+    compare(data, build, emu, pgz, "clear", keys, count,
+            {1800, 2500, 2598, 2785, 3330, 4000, 5375, 5474, 5750, count})

@@ -2,7 +2,8 @@
 
 Play stages 1 and 2 and the first challenge round from the
 [portable C source](../galaga_arcade.c). You can hit enemies in flight
-or clear the first two formations after they settle.
+or after they join the formation. Expect attack runs and aimed fire once
+the formation has assembled. The last few enemies can make repeated dives.
 
 Run this from the enclosing cc8b checkout with Python 3, a C99 compiler,
 SDL2 development files and `sdl2-config` on your path.
@@ -36,8 +37,9 @@ once per shot. Two shots can be on screen at a time.
 | Exit | Esc | |
 
 **The preview ends at the challenge results.** Press **R** to reset.
-Both starts reach the first fighter. Later stages, alternating turns,
-enemy attacks and player deaths are [unfinished](../UNFINISHED.md).
+Both starts play one pilot. After losing your last fighter, wait for the
+credit display to reappear and insert another coin. Boss capture, later
+stages and alternating turns are [unfinished](../UNFINISHED.md).
 
 ## Display and timing
 
@@ -45,7 +47,8 @@ The launcher checks the size, CRC and SHA-1 of nine chips. It extracts
 539 message bytes at `$13F1–$160B`, three graphics banks, three color PROMs,
 notes from the sound processor and a waveform PROM. The C core runs
 the game logic. SDL mixes three voices at 48 kHz, with two sound updates
-per tick. If the audio device cannot open, the preview reports the error
+per tick. A separate noise burst approximates the loss of a fighter.
+If the audio device cannot open, the preview reports the error
 and continues silently. Star positions and colors approximate the
 separate hardware generator. Both display adapters use the same pattern.
 
@@ -80,8 +83,8 @@ the core state at each checkpoint, including updated sprite positions.
 
 Scripted inputs check both starts, credits from 0 to 99, steering, fire
 presses and shot reuse. One replay fires during entry and checks blasts
-and scoring. Another waits for all five groups to settle, then clears
-the 20 bees, 16 butterflies and four armored bosses. It repeats the clear
-on stage 2, reaching **5,760 points in 88 hits**. The challenge replay
-then checks 14 hits, the final score of 9,560 and the reset prompt.
+and scoring. Another waits until just before the first dive, loses one
+fighter, then clears both formations with 88 hits for **10,130 points**.
+The challenge replay then checks 11 hits, the final score of 12,330 and
+the reset prompt.
 Controller tests exercise button mappings without a physical gamepad.

@@ -11,6 +11,8 @@ fn test_flight(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
     let bytes = regions.iter().map(|r| r.1).sum::<usize>();
     let length = 35 + 2 * bytes;
     let grid = addr("galaga_grid");
+    // Isolated motion scans have no armed fighter (sub $9015).
+    cpu.memory()[addr("galaga_start") + 32] = 0;
     let entry = symbols["galaga_move_flights"];
     let mut clocks = 0u64;
     let mut peak = 0u64;

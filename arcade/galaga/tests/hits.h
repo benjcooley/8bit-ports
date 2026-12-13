@@ -6,7 +6,7 @@ static void hit_run(uint8_t slot)
     uint8_t y = (cpu.memory[0x9301 + slot] >> 1) | (cpu.memory[0x9b01 + slot] << 7);
     cpu.ix = (uint16_t)(y << 8) | cpu.memory[0x9300 + slot];
     z80_set_hl(&cpu, 0x9301u + slot);
-    cpu.pc = 0x0749u;
+    cpu.pc = slot == GALAGA_FIGHTER ? 0x05eeu : 0x0749u;
     cpu.sp = 0x6000u;
     cpu.instructions = 0u;
     z80_push(&cpu, 0xffffu);
@@ -23,6 +23,25 @@ static void hit_run(uint8_t slot)
         } else if (op == 0xb6u) {
             cpu.a |= cpu.memory[z80_hl(&cpu)];
             z80_flags(&cpu, cpu.a, 0u);
+        } else if (op == 0xb7u) {
+            z80_flags(&cpu, a, 0u);
+        } else if (op == 0xebu) {
+            uint16_t old = z80_de(&cpu);
+            z80_set_de(&cpu, z80_hl(&cpu));
+            z80_set_hl(&cpu, old);
+        } else if (op == 0xcbu && (next == 0xfdu || next == 0xbdu)) {
+            cpu.l = next == 0xfdu ? cpu.l | 128u : cpu.l & 127u;
+            z80_fetch(&cpu);
+        } else if (op == 0xcbu && (next == 0x09u || next == 0x18u)) {
+            uint8_t *r = next == 0x09u ? &cpu.c : &cpu.b;
+            a = *r;
+            *r = (a >> 1) | ((next == 0x09u ? a : cpu.f) << 7);
+            z80_flags(&cpu, *r, a & 1u);
+            z80_fetch(&cpu);
+        } else if (op == 0xddu && (next == 0x6fu || next == 0x60u)) {
+            if (next == 0x6fu) cpu.ix = (cpu.ix & 0xff00u) | a;
+            else cpu.ix = (cpu.ix & 255u) | (cpu.b << 8);
+            z80_fetch(&cpu);
         } else if (op == 0xcbu && next == 0x0au) {
             a = cpu.d;
             cpu.d = (a >> 1) | (a << 7);
@@ -176,4 +195,48 @@ static void test_hits(const uint8_t *sub)
         hit_trial(100u, 1);
     }
     fprintf(stderr, "ROM agreement for 131072 shot offsets and 1056 enemy state, color and overlap cases\n");
+}
+
+/* Sub $05ee, single fighter. Hold the ship at its upright spawn and
+ * sweep the entire byte X by half-resolution Y domain for both a
+ * projectile and a diving butterfly. Preserve the previous sprite copy
+ * used to recenter the blast. The IRQ writes to odd control bytes in
+ * the same page as the even hit flags. Compare these separately. */
+static void fighter_trial(uint8_t slot, uint8_t x, uint8_t y, uint8_t entering)
+{
+    hit_setup(98u, 0u);
+    memset(cpu.memory + 0x9260, 0, 24);
+    cpu.memory[0x9008] = galaga_swarm.entry = entering;
+    cpu.memory[0x9014] = cpu.memory[0x9015] = 1u;
+    cpu.memory[0x99b9] = 1u;
+    cpu.memory[0x9201] = 3u;
+    cpu.memory[0x9ab9] = 0u;
+    cpu.memory[0x93e2] = 122u;
+    hit_place(98u, 122u, 148u, 0x80u, 9u);
+    cpu.memory[0x9363] = 41u;
+    cpu.memory[0x9b63] = 1u;
+    hit_place(slot, x, y, slot < 96u ? 9u : 6u, slot < 96u ? 2u : 11u);
+    hit_planes(0, 0);
+    galaga_pilot.loss = 0u;
+    galaga_start.credit_flag = 1u;
+    hit_run(98u);
+    galaga_fighter_contacts();
+    assert(galaga_pilot.loss == cpu.memory[0x9213]);
+    assert(galaga_start.credit_flag == cpu.memory[0x99b9]);
+    assert(cpu.memory[0x9ab9] == 2u * galaga_pilot.loss);
+    for (unsigned i = 1; i < 96; i += 2)
+        galaga_hits.pending[i] = cpu.memory[0x9200 + i];
+    hit_planes(1, 0);
+}
+
+static void test_fighter_contacts(void)
+{
+    for (unsigned x = 0; x < 256; ++x)
+        for (unsigned y = 0; y < 256; ++y) {
+            fighter_trial(64u, x, y, 0u);
+            fighter_trial(104u, x, y, 1u);
+        }
+    for (unsigned slot = 0; slot < 96; slot += 2)
+        fighter_trial(slot, 122u, 148u, 1u);
+    fprintf(stderr, "Fighter contact agreement for 131072 positions and 48 entry slots\n");
 }

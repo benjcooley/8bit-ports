@@ -44,7 +44,7 @@ fn test_session(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, da
             } else if frame == 0 {
                 cpu.call(symbols["galaga_reset"]);
             } else {
-                cpu.word(addr("galaga_frame__arg0"), 0x9000);
+                cpu.word(addr("galaga_frame__arg0"), MESSAGES);
                 cpu.memory()[addr("galaga_frame__arg1")] = row[0];
                 cpu.memory()[addr("galaga_frame__arg2")] = row[1];
                 let entry = symbols["galaga_frame"];

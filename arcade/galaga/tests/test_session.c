@@ -72,18 +72,35 @@ static void session(const uint8_t *table, uint8_t players)
         if (frame == 456) assert(galaga_flights[0].slot == 0x58 && galaga_flights[0].flags == 1);
         if (frame == 457) assert(galaga_flights[1].slot == 0x28 && galaga_flights[1].flags == 0x81);
         if (frame < 448) continue;
+        if (players == 1) {
+            /* The first ordinary dive follows the entry wave. Its two
+             * rounds must reach the live game without injected state. */
+            if (frame == 1360) assert(galaga_prompt.enabled[64] == 9);
+            if (frame == 1390) assert(galaga_prompt.enabled[104] == 6);
+            if (frame == 1410) assert(galaga_prompt.enabled[106] == 6);
+            if (frame == 1466) {
+                assert(galaga_session.phase == GALAGA_LOSS_WAIT && galaga_pilot.loss);
+                assert(galaga_prompt.enabled[GALAGA_FIGHTER] == 8);
+                assert(!galaga_prompt.position[104]);
+            }
+            if (frame == 1630) {
+                assert(galaga_session.phase == GALAGA_READY && !galaga_pilot.loss);
+                assert(galaga_front.reserves[0] == 1 && galaga_swarm.alive == 40);
+            }
+        }
         for (i = 0; i < 96; i += 2)
             if (galaga_prompt.enabled[i] == 4) ++explosions;
-        for (i = 0; i < 16; ++i) assert(!galaga_start.score_events[i]);
+        if (galaga_session.phase == GALAGA_FLYING)
+            for (i = 0; i < 16; ++i) assert(!galaga_start.score_events[i]);
     }
     score = player_score();
     hits = galaga_start.player_one_tail[GALAGA_SHOTS_HIT];
-    assert(galaga_start.player_one[GALAGA_FORMED] && !galaga_flying);
+    assert(galaga_start.player_one[GALAGA_FORMED]);
     assert(galaga_start.player_one[GALAGA_GROUP_NUMBER] == 5);
     if (players == 1) {
         assert(!hits && !score && !explosions && galaga_swarm.alive == 40);
-        for (i = 8; i < 96; i += 2)
-            if ((i & 0x38) != 0x38) assert(galaga_prompt.enabled[i] == 1);
+        assert(galaga_flying == 1 && galaga_front.reserves[0] == 1);
+        assert(galaga_prompt.enabled[8] == 9);
     } else {
         assert(hits > 0 && score > 0 && explosions > 0 && galaga_swarm.alive < 40);
     }
@@ -159,6 +176,35 @@ static void challenge_scores(const uint8_t *table)
     fprintf(stderr, "Challenge results and one-time awards matched for 0 through 40 hits\n");
 }
 
+/* No input after Start. Each hit consumes one life, then a new credit
+ * must start another game without requiring a cold boot. */
+static void idle_game(const uint8_t *table)
+{
+    unsigned losses = 0, spawns = 0;
+    galaga_reset();
+    for (unsigned frame = 1; frame < 3600; ++frame) {
+        uint8_t phase = galaga_session.phase;
+        galaga_frame(table, frame == 1, 0u);
+        if (galaga_session.phase == phase) continue;
+        if (galaga_session.phase == GALAGA_LOSS_WAIT) ++losses;
+        if (galaga_session.phase == GALAGA_READY) {
+            assert(galaga_front.reserves[0] == 2 - spawns);
+            ++spawns;
+        }
+        if (galaga_session.phase == GALAGA_GAME_OVER) assert(losses == 3);
+        if (galaga_session.phase == GALAGA_INSERT_COIN) break;
+    }
+    assert(losses == 3 && spawns == 3 && galaga_front.mode == GALAGA_ATTRACT);
+    galaga_frame(table, 1u, 0u);
+    assert(galaga_session.phase == GALAGA_PROMPT);
+    galaga_frame(table, 0u, 0u);
+    assert(galaga_session.phase == GALAGA_START_WAIT);
+    for (unsigned frame = 0; frame < 500; ++frame) galaga_frame(table, 0u, 0u);
+    assert(!galaga_pilot.loss && galaga_session.phase == GALAGA_FLYING);
+    assert(galaga_front.reserves[0] == 2 && galaga_prompt.position[GALAGA_FIGHTER] == 122);
+    fprintf(stderr, "Idle fighter lost three lives, then restarted with a new credit\n");
+}
+
 int main(void)
 {
     static uint8_t image[16384];
@@ -167,5 +213,6 @@ int main(void)
     session(image + GALAGA_MESSAGE_TABLE, 2u);
     shot_reuse(image + GALAGA_MESSAGE_TABLE);
     challenge_scores(image + GALAGA_MESSAGE_TABLE);
+    idle_game(image + GALAGA_MESSAGE_TABLE);
     return 0;
 }

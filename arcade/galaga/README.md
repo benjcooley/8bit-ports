@@ -6,7 +6,12 @@ Insert a credit, start, steer and fire through all five entry groups.
 Clear the first two formations to reach the challenge round. Hit enemies
 in flight before they leave the screen. The preview ends at the results,
 with a bonus of 100 points per hit or 10,000 for all 40. Press **R** to
-play again. Enemy attacks, player loss and alternating turns remain open.
+play again.
+
+Once the formation assembles, enemies peel off and fire at the fighter.
+Bosses can bring two escorts. The last five attackers can dive repeatedly.
+On a hit, surviving enemies return to the grid before the next fighter
+spawns. Boss capture and alternating turns remain open.
 
 ## Play on a desktop
 
@@ -48,6 +53,10 @@ for the default destination or a board tile address. Continuation strings
 | Main `$2896`, `$25A2`, `$2916` | Enemy images, wave stream and launch into twelve flight records |
 | Sub `$08D3`, `$06F5`, `$0749` | Flight paths, shot movement and contact scan |
 | Main `$1DEC`, `$2A90`, `$1DB9`, `$23DD` | Formation motion, hit acceptance, animation and counts |
+| Main `$0857`, `$1B6B`, `$1079` | Attack timers, boss escorts and flight allocation |
+| Sub `$034F`, `$03A9`, `$0411` | Bee, butterfly and boss dives, including repeated approaches |
+| Sub `$0D63`, main `$1EAA` | Release, aim and move eight enemy shots |
+| Sub `$05EE`, main `$081B`, `$04E2` | Fighter collision, explosion, loss and respawn |
 | Main `$1F8F`, `$1F0E`, `$0728` | Steering, fire and scoring |
 | Main `$080B`, `$049F`, `$04DC`, `$0632` | Wait for the final effects, announce the next stage and open its entry stream |
 | Main `$0650–$06C5` | Challenge hit count, bonus and perfect result |
@@ -73,7 +82,8 @@ draw the updated tiles over them. `EB_HW_SPRITE_WRITE` publishes score-card
 and bonus illustrations. For live sprites the preview reads the object
 planes directly. `EB_HW_AUDIO_COMMAND` records sound requests, including
 repeated cues. IDs 0–23 correspond to the request block and 24 carries the
-credit increment. [The sequencer](sound.h) advances twice per frame.
+credit increment. Command 25 triggers an approximation of the separate
+fighter explosion circuit. [The sequencer](sound.h) advances twice per frame.
 The desktop uses the supplied waveforms and K2 uses its square-wave PSG.
 Priority for overlapping commands is approximate.
 
@@ -119,14 +129,22 @@ specified input states. Highlights from the full archive run follow.
 
 [Session tests](tests/test_session.c) separately compare complete C
 snapshots with both linked programs. Each of two runs covers 1,800 frames.
-The first leaves 40 enemies in formation. The second resets, starts with
-two credits and sweeps the screen while firing, recording 33 hits, 3,030
-points and 10 enemies left. A three-frame regression starts with two
+The first leaves the fighter stationary. A butterfly dives on tick 1,360
+and fires on ticks 1,390 and 1,410. The fighter explodes on tick 1,466 and
+respawns on tick 1,630. The second run starts with two credits and sweeps
+the screen while firing, recording 30 hits, 2,960 points and 12 enemies left. A three-frame regression starts with two
 occupied shot slots and checks a simultaneous hit and fire press. The
 [desktop replay](preview/check.h) clears two formations with player
-inputs alone, then reaches 9,560 points with 14 challenge hits. A separate
+inputs alone, then reaches 12,330 points with 11 challenge hits. A separate
 host test seeds all 41 possible challenge hit counts, verifies the bonus
 and checks that another 128 ticks cannot award it twice.
+
+Host checks against the original processors also cover 10,384 attack
+scheduler ticks, 194,564 ordinary dive ticks, 15,054 repeated dive ticks,
+69,632 bomb releases, 8,192 eight-slot projectile updates and 131,072
+fighter contact positions. The flight tests seed motion records and the
+fighter contact tests vary one threat at a time. A separate hands-off
+session loses all three fighters and starts another game with a credit.
 
 The [sound check](tests/test_sound.c) runs the original sound interrupt
 for 900 updates per isolated cue. It compares three voices over 17 cues
@@ -149,9 +167,9 @@ done
 
 | CPU | Code bytes | Constant bytes | Image bytes | BSS bytes | Zero page bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Z80 | 11,233 | 664 | 11,897 | 3,511 | — |
-| 6502 | 12,616 | 714 | 13,330 | 3,392 | 152 |
-| 65816 | 12,368 | 714 | 13,082 | 3,392 | 152 |
+| Z80 | 15,230 | 783 | 16,013 | 3,554 | — |
+| 6502 | 16,892 | 837 | 17,729 | 3,420 | 168 |
+| 65816 | 16,678 | 837 | 17,515 | 3,420 | 168 |
 
 These sizes include the RAM video planes in BSS. The image excludes the
 caller-supplied message table, graphics, color PROMs, audio and drivers.
@@ -163,11 +181,10 @@ each session, excluding input polling, display transfer and sound output.
 
 | CPU and input | Mean instructions | Mean clocks | Peak clocks |
 | --- | ---: | ---: | ---: |
-| Z80, idle | 4,996.7 | 43,600.5 | 84,930 |
-| Z80, moving and firing | 8,479.2 | 70,348.6 | 114,992 |
-| 6502, idle | 5,083.1 | 14,447.7 | 27,246 |
-| 6502, moving and firing | 7,194.6 | 20,176.4 | 33,139 |
+| Z80, idle | 6,158.9 | 53,228.0 | 92,922 |
+| Z80, moving and firing | 8,638.1 | 72,061.8 | 122,990 |
+| 6502, idle | 5,984.5 | 16,974.2 | 29,409 |
+| 6502, moving and firing | 7,404.5 | 20,813.7 | 35,317 |
 
 At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
-room to investigate an X16 adapter. Actual target timing, future attack
-logic and the cost of drawing and audio still need measurement.
+room to investigate an X16 adapter. Actual target timing, capture logic and the cost of drawing and audio still need measurement.

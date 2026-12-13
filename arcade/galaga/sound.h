@@ -22,11 +22,14 @@ static uint8_t audio_instrument[3], audio_attack[3], audio_decay[3];
 static uint8_t audio_age[3], audio_duration[3], audio_pitch[3];
 static uint8_t audio_volume[3], audio_playing[3], audio_pulse_on;
 static uint8_t audio_end, audio_repeat;
+/* The main CPU sends fighter loss to a separate noise circuit at $0072.
+ * Both adapters approximate it with a falling burst of white noise. */
+static uint8_t audio_blast;
 
 static void sound_reset(void)
 {
     uint8_t i;
-    audio_end = audio_repeat = audio_pulse_on = 0u;
+    audio_blast = audio_end = audio_repeat = audio_pulse_on = 0u;
     for (i = 0u; i < 3u; ++i) {
         audio_cursor[i] = 0u;
         audio_playing[i] = audio_volume[i] = audio_pitch[i] = audio_duration[i] = 0u;
@@ -50,6 +53,10 @@ static void sound_part(uint8_t cue, uint8_t i)
 static void sound_request(uint8_t cue, uint8_t value)
 {
     uint8_t i;
+    if (cue == 25u) {
+        audio_blast = value ? 81u : 0u;
+        return;
+    }
     if (cue == 23u) {
         if (value) sound_reset();
         return;
@@ -73,6 +80,7 @@ static void sound_request(uint8_t cue, uint8_t value)
 static void sound_tick(void)
 {
     uint8_t i;
+    if (audio_blast) --audio_blast;
     if (audio_end) {
         /* $051c. A chord ends when any part reaches its terminator.
          * The perfect-score fanfare then triggers the falling glissando. */

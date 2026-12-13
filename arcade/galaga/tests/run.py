@@ -95,9 +95,11 @@ def main():
 
         record("launch", image[:16384])
         record("formation", image[:16384])
+        record("attacks", image[:16384])
         record("session", image[:16384])
         if len(image) > 16384:
             record("flight", image[16384:])
+            record("bombs", image)
         if not args.native:
             return
         runner = temp / "native"

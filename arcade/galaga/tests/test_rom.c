@@ -164,6 +164,7 @@ int main(void)
     if (has_sub) {
         test_timers(sub);
         test_hits(sub);
+        test_fighter_contacts();
     }
     return 0;
 }

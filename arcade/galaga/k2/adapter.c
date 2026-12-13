@@ -9,8 +9,8 @@ enum {
     IO_PAGE = 1, MASTER = 0xd000, LAYERS = 0xd002, COMPARE = 0xd018,
     TILE_MAP = 0xd200, TILE_SET = 0xd280, OBJECTS = 0xd900,
     PS2_INPUT = 0xd642, PS2_STATUS = 0xd644, PENDING = 0xd660, DMA = 0xdf00,
-    MESSAGES = 0x6000, COLORS = 0x6300, PALETTES = 0x6400,
-    CELLS = 0x6800, BLANK_ROW = 0x7000, SCREEN = 0x8000
+    MESSAGES = 0x8000, COLORS = 0x8300, PALETTES = 0x8400,
+    CELLS = 0x9000, BLANK_ROW = 0x8800, SCREEN = 0x9800
 };
 
 #define BYTE_AT(address) (*(volatile uint8_t *)(address))
@@ -42,7 +42,7 @@ static void clear_interior(void)
 }
 #define GALAGA_CLEAR_INTERIOR() clear_interior()
 
-#define SOUND_TABLE ((const uint8_t *)0x9000u)
+#define SOUND_TABLE ((const uint8_t *)0xa200u)
 #include "../sound.h"
 #include "../galaga_arcade.c"
 #include "../starfield.h"
@@ -136,7 +136,7 @@ static void publish_sprites(void)
                 /* Blast and points images are wide. The shorter points
                  * graphics are padded on the right of the rotated square. */
                 record->top = x > 241u ? 505u - x : 249u - x;
-                record->middle = (code - 0x38u) << 2;
+                record->middle = (code - 0x20u) << 2;
                 record->bank = 16u + (group >> 2);
             } else {
                 record->top = 265u - x;
@@ -152,7 +152,7 @@ static void publish_sprites(void)
 
 /* Latch set-2 make/break sequences across polls. A fast Space tap still
  * requests a shot. Do not spend a coin on the tick which inserted it. */
-static CC8B_HOT uint8_t extended, released, held, switches_held, credits;
+static CC8B_BSS uint8_t extended, released, held, switches_held, credits;
 static uint8_t switches[16], head, queued;
 
 /* Send both chips the same three parts. The PSG has fixed square waves,
@@ -168,6 +168,11 @@ static void update_sound(void)
     };
     uint8_t i;
     sound_tick();
+    /* The fourth PSG channel has three fixed white-noise rates. */
+    if (audio_blast == 80u) BYTE_AT(PSG) = 0xe4u;
+    if (audio_blast == 68u) BYTE_AT(PSG) = 0xe5u;
+    if (audio_blast == 48u) BYTE_AT(PSG) = 0xe6u;
+    if (!(audio_blast & 7u)) BYTE_AT(PSG) = 0xffu - (audio_blast >> 3);
     for (i = 0u; i < 3u; ++i) {
         uint8_t latch = 0x80u | (i << 5);
         /* A zero WSG step holds DC. PSG period zero would play a bass
