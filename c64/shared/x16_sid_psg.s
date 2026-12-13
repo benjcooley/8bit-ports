@@ -126,7 +126,7 @@ c64_sid_x16_update:
     cmp sid_prev_gate,x
     beq @step_env
     sta sid_prev_gate,x
-    beq @gate_off
+    bcc @gate_off           ; CMP leaves carry clear on 0 < 1 (falling edge)
     lda #1                  ; rising gate -> Attack
     sta sid_env_stage,x
     bra @step_env
@@ -136,14 +136,15 @@ c64_sid_x16_update:
 
 @step_env:
     lda sid_env_stage,x
-    beq @env_done
-    cmp #1
+    bne :+
+    jmp @env_done
+:   cmp #1
     beq @do_attack
     cmp #2
     beq @do_decay
     cmp #4
     beq @do_release
-    bra @env_done           ; stage 3 = sustain
+    jmp @env_done           ; stage 3 = sustain
 
 @do_attack:
     lda C64_SID_REGS+5,y    ; AD
