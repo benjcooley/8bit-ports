@@ -133,6 +133,7 @@ static void begin(void)
 {
     memset(&dkjr_game, 0xa5, sizeof(dkjr_game));
     memset(&dkjr_player, 0, sizeof dkjr_player);
+    dkjr_game.cabinet_mode = 3u;
     dkjr_game.popup_phase = 0u;
     dkjr_game.write_offset = dkjr_game.read_offset = 0u;
     memset(dkjr_game.tasks, 0xff, sizeof(dkjr_game.tasks));
@@ -144,7 +145,7 @@ static void begin(void)
 }
 
 #define STATE_BYTES(X) \
-    X(wait, 0x6009) X(phase, 0x600a) X(stage, 0x6227) \
+    X(cabinet_mode, 0x6005) X(wait, 0x6009) X(phase, 0x600a) X(stage, 0x6227) \
     X(no_credit, 0x6007) X(lives, 0x6228) X(level, 0x6229) \
     X(score_player, 0x600d) X(bonus, 0x6021) X(awarded, 0x622d) \
     X(two_player, 0x600f) X(idle_counter, 0x6019) X(frame, 0x601a) \
@@ -163,6 +164,9 @@ static void begin(void)
     X(active, 0x6200) X(x, 0x6203) X(y, 0x6205) \
     X(pose, 0x6207) X(palette, 0x6208) X(timer, 0x620f) \
     X(stride, 0x6202) X(x_fraction, 0x6204) X(y_fraction, 0x6206) \
+    X(previous_x, 0x620b) X(previous_y, 0x620c) \
+    X(descending, 0x621f) X(long_fall, 0x6220) X(launch_platform, 0x6a8a) \
+    X(ground_blocked, 0x6a8d) X(platform_ready, 0x6a8e) \
     X(takeoff_y, 0x620e) X(horizontal.whole, 0x6210) X(horizontal.fraction, 0x6211) \
     X(lift.whole, 0x6212) X(lift.fraction, 0x6213) X(flight_ticks, 0x6214) \
     X(climbing, 0x6215) X(airborne, 0x6216) X(jump_locked, 0x6217) \
@@ -229,6 +233,20 @@ static void load_state(void)
     }
 }
 
+static void record_snapshot(uint16_t entry, uint32_t input, uint16_t result)
+{
+    if (snapshots) {
+        uint8_t header[7] = { (uint8_t)entry, (uint8_t)(entry >> 8),
+            (uint8_t)input, (uint8_t)(input >> 8), (uint8_t)(input >> 16),
+            (uint8_t)result, (uint8_t)(result >> 8) };
+        assert(fwrite(header, sizeof(header), 1, stdout) == 1);
+        assert(fwrite(&before, sizeof(before), 1, stdout) == 1);
+        assert(fwrite(&previous_player, sizeof previous_player, 1, stdout) == 1);
+        assert(fwrite(&dkjr_game, sizeof(dkjr_game), 1, stdout) == 1);
+        assert(fwrite(&dkjr_player, sizeof dkjr_player, 1, stdout) == 1);
+    }
+}
+
 static void check(uint16_t entry, uint32_t input, uint16_t result)
 {
     const uint8_t *m = cpu.memory;
@@ -254,16 +272,7 @@ static void check(uint16_t entry, uint32_t input, uint16_t result)
         assert(dkjr_game.labels[i] == m[0x7740 - 32u*i]);
         assert(dkjr_game.labels[3+i] == m[0x74e0 - 32u*i]);
     }
-    if (snapshots) {
-        uint8_t header[7] = { (uint8_t)entry, (uint8_t)(entry >> 8),
-            (uint8_t)input, (uint8_t)(input >> 8), (uint8_t)(input >> 16),
-            (uint8_t)result, (uint8_t)(result >> 8) };
-        assert(fwrite(header, sizeof(header), 1, stdout) == 1);
-        assert(fwrite(&before, sizeof(before), 1, stdout) == 1);
-        assert(fwrite(&previous_player, sizeof previous_player, 1, stdout) == 1);
-        assert(fwrite(&dkjr_game, sizeof(dkjr_game), 1, stdout) == 1);
-        assert(fwrite(&dkjr_player, sizeof dkjr_player, 1, stdout) == 1);
-    }
+    record_snapshot(entry, input, result);
     ++cases;
 }
 
@@ -497,6 +506,95 @@ static void motion_cases(void)
     }
 }
 
+/* These additional host traces go to the native Z80 runner, which
+ * handles the original CPIR, alternate flags and indexed bit operations.
+ * Each record describes an injected stage row, not a computed collision. */
+static unsigned flight_calls;
+
+static void fly(uint8_t group, uint8_t row, uint8_t tile, uint8_t column)
+{
+    before = dkjr_game;
+    previous_player = dkjr_player;
+    memset(dkjr_terrain, 0, sizeof dkjr_terrain);
+    for (unsigned x = 0; x < 32; ++x)
+        if (column == 255 || column == x) dkjr_terrain[32u * x + row] = tile;
+    dkjr_move_player();
+    record_snapshot(0x1ac3u, group | ((uint32_t)row << 8) | ((uint32_t)tile << 16), column);
+    ++flight_calls;
+}
+
+static void start_flight(uint8_t stage, uint8_t x, uint8_t y, uint8_t direction)
+{
+    begin();
+    dkjr_game.phase = DKJR_PLAY;
+    dkjr_game.stage = stage;
+    dkjr_game.input = direction | DKJR_JUMP_EDGE;
+    dkjr_player.active = 1;
+    dkjr_player.x = x;
+    dkjr_player.y = y;
+    dkjr_player.pose = direction == DKJR_RIGHT ? 0x80u : 0u;
+    dkjr_move_player();
+    dkjr_game.input = 0;
+}
+
+static void flight_cases(void)
+{
+    /* A complete jump and recovery with neither, either or both
+     * directions. A continuous fixed floor runs below the launch point. */
+    for (unsigned stage = 1; stage <= 4; ++stage) {
+        for (unsigned direction = 0; direction < 4; ++direction) {
+            start_flight(stage, 128, 144, direction);
+            for (unsigned tick = 1; tick <= 46; ++tick) {
+                fly(7, 19, 0xd0, 255);
+                if (tick == 20) assert(dkjr_player.descending);
+                if (tick == 42) {
+                    assert(!dkjr_player.airborne && dkjr_player.y == 144);
+                    assert(dkjr_player.recovery_ticks == 4 && dkjr_game.effect_ticks[2] == 3);
+                }
+            }
+            assert(!dkjr_player.recovery_ticks && !(dkjr_player.pose & 127));
+        }
+    }
+    for (unsigned x = 0; x < 256; ++x) {
+        for (unsigned y = 0; y < 256; ++y) {
+            /* Every pair of starting fractions with rotating tick, lift,
+             * side and platform inputs. Include the flight timer wrap. */
+            start_flight(3, 128, 144, y & 3u);
+            dkjr_player.x_fraction = x;
+            dkjr_player.y_fraction = y;
+            dkjr_player.flight_ticks = (uint8_t)(x + y);
+            dkjr_player.launch_platform = 0x4fu + (x % 6u);
+            fly(8, 0, 0, 255);
+        }
+        for (unsigned side = 0; side < 3; ++side) {
+            start_flight(1, side == 0 ? 18 : side == 1 ? 236 : 79,
+                         side == 2 ? 80 : 144, side == 1 ? 1 : 2);
+            dkjr_player.flight_ticks = x;
+            dkjr_player.x_fraction = 128;
+            fly(9, 0, 0, 255);
+        }
+        /* Test every tile code under either foot and the upper edge
+         * of every possible pixel row. The empty neighbor cannot catch. */
+        for (unsigned side = 0; side < 2; ++side) {
+            for (unsigned y = 0; y < 8; ++y) {
+                start_flight(3, 128, 145 + y, 0);
+                dkjr_player.lift.whole = dkjr_player.lift.fraction = 0;
+                fly(10, 19, x, 15 + side);
+                assert(!dkjr_player.airborne == (x >= 0xd0 && y < 3));
+            }
+        }
+        for (unsigned mode = 1; mode <= 3; mode += 2) {
+            start_flight(3, 128, x, 0);
+            dkjr_game.cabinet_mode = mode;
+            dkjr_player.lift.whole = dkjr_player.lift.fraction = 0;
+            dkjr_player.descending = 1;
+            dkjr_player.takeoff_y = 128;
+            fly(11, 0, 0, 255);
+            if (x >= 248) assert(dkjr_game.phase == (mode == 1 ? 4 : 13));
+        }
+    }
+}
+
 static void check_setup(void)
 {
     load_state();
@@ -684,7 +782,7 @@ int main(int argc, char **argv)
     snapshots = argc == 2 && strcmp(argv[1], "--snapshots") == 0;
     assert(fread(cpu.memory, 1u, 0x6000u, stdin) == 0x6000u);
     memset(cpu.executable, 1, 0x6000u);
-    assert(sizeof(dkjr_game_t) == 167u && sizeof(dkjr_player_t) == 23u);
+    assert(sizeof(dkjr_game_t) == 168u && sizeof(dkjr_player_t) == 30u);
     if (snapshots) write_layout();
     idle_cases();
     queue_cases();
@@ -745,5 +843,7 @@ int main(int argc, char **argv)
     assert(cases == 637314u);
     motion_cases();
     fprintf(stderr, "ROM agreement for %u state and result comparisons\n", cases);
+    flight_cases();
+    fprintf(stderr, "Prepared %u flight snapshots for the independent native runner\n", flight_calls);
     return 0;
 }

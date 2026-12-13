@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import zipfile
 
@@ -72,7 +73,12 @@ def main():
         with traces.open("wb") as output:
             subprocess.run([exe, "--snapshots"], input=image, stdout=output, check=True)
         runner = temp / "native"
-        subprocess.run(["rustc", "--edition=2021", "-O", HERE / "native.rs",
+        rustc = "rustc"
+        if shutil.which("rustup"):
+            compiler = subprocess.run(["rustup", "which", "rustc"], capture_output=True, text=True)
+            if not compiler.returncode:
+                rustc = compiler.stdout.strip()
+        subprocess.run([rustc, "--edition=2021", "-O", HERE / "native.rs",
                         "-o", runner], check=True)
         for cpu in ("z80", "6502"):
             variants = [("-O1", []), ("-O0", [])]
@@ -85,8 +91,10 @@ def main():
                                 "--link", mode, *flags, HERE.parent / "dkongjr_arcade.c",
                                 "-o", binary], check=True)
                 layout = json.loads(binary.with_suffix(".json").read_text())
-                if cpu == "6502" and layout["zero_page_bss_bytes"] != (0 if flags else 23):
+                if cpu == "6502" and layout["zero_page_bss_bytes"] != (0 if flags else 30):
                     raise ValueError("Player storage differs from requested build")
+                print(cpu, mode, suffix, {key: layout[key] for key in
+                    ("code_bytes", "rodata_bytes", "bss_bytes", "zero_page_bytes")}, flush=True)
                 if layout["initialized_ram_bytes"]:
                     raise ValueError("Unexpected RAM initializer")
                 with traces.open("rb") as source:

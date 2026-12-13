@@ -33,6 +33,7 @@ static void place(uint8_t slot, uint8_t x, uint8_t y, uint8_t image, uint8_t col
 }
 
 #define EB_HW_TILE_WRITE draw
+#define EB_HW_TILE_READ(index) cells[(index)]
 #define EB_HW_SPRITE_WRITE place
 #define EB_HW_ACTIONS(player) sample(player)
 #define EB_HW_SYSTEM() sample(2u)
@@ -134,6 +135,32 @@ int main(void)
         frame();
         assert(!next_half && dkjr_player.airborne && dkjr_player.pose == 0x8eu);
         assert(dkjr_player.horizontal.fraction == 0x80u);
+
+        /* A real tile reader supplies a fixed floor under the launch.
+         * Check both halves every tick, including the landing pose. */
+        for (j = 0; j < 32u; ++j) cells[j * 32u + 29u] = 0xd0u;
+        inputs[0] = 0u;
+        for (j = 1u; j <= 42u; ++j) {
+            next_half = 0u;
+            expected_x = 25u + j / 2u;
+            expected_y = (uint8_t)((224u * 256u + 8u * j * j - 328u * j) >> 8);
+            expected_pose = 0x8eu;
+            if (j == 42u) {
+                expected_pose = 0x8fu;
+                expected_y = 224u;
+            }
+            frame();
+            assert(next_half == 2u);
+        }
+        assert(!dkjr_player.airborne && dkjr_player.recovery_ticks == 4u);
+        assert(dkjr_game.effect_ticks[2] == 3u && !dkjr_game.music);
+        expected_pose = 0x80u;
+        for (j = 1u; j <= 4u; ++j) {
+            next_half = 0u;
+            frame();
+            assert(next_half == (j == 4u ? 2u : 0u));
+        }
+        assert(!dkjr_player.recovery_ticks);
     }
     return 0;
 }

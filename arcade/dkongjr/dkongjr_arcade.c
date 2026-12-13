@@ -6,7 +6,7 @@
 #include <cc8b_hw.h>
 
 enum {
-    DKJR_SPAWN = 11, DKJR_PLAY = 12,
+    DKJR_SPAWN = 11, DKJR_PLAY = 12, DKJR_LOST = 13,
     DKJR_RIGHT = 1, DKJR_LEFT = 2, DKJR_UP = 4, DKJR_DOWN = 8,
     DKJR_JUMP = 16, DKJR_JUMP_EDGE = 128,
     DKJR_SHOW_CREDITS = 4, DKJR_SHOW_LIVES = 6,
@@ -30,16 +30,21 @@ typedef struct {
 typedef struct {
     uint8_t active, x, y, pose, palette, timer;  /* $6200,03,05,07,08,0F */
     uint8_t stride, x_fraction, y_fraction;      /* $6202,04,06 */
+    uint8_t previous_x, previous_y;             /* $620B..0C */
     uint8_t takeoff_y;                          /* $620E */
     dkjr_velocity_t horizontal, lift;            /* $6210..13 */
     uint8_t flight_ticks, climbing, airborne;    /* $6214..16 */
     uint8_t jump_locked, saved_lock;            /* $6217..18 */
-    uint8_t recovery_ticks;                     /* $621E */
+    uint8_t recovery_ticks, descending;         /* $621E..1F */
+    uint8_t long_fall;                          /* $6220 */
+    uint8_t launch_platform;                    /* $6A8A, image at takeoff */
+    uint8_t ground_blocked, platform_ready;     /* $6A8D..8E */
     uint8_t riding_platform;                    /* $6398 */
     uint8_t jump_grip, grip_blocked;            /* $6A8C, $6AA2 */
 } dkjr_player_t;
 
 typedef struct {
+    uint8_t cabinet_mode;                       /* $6005, 1 in the demo */
     uint8_t wait, phase, stage;                 /* $6009, $600A, $6227 */
 #ifndef EB_HW_SPRITE_WRITE
     dkjr_sprite_t first, second;                /* $694C, $6954 */
@@ -491,12 +496,124 @@ static void dkjr_walk(uint8_t right)
     dkjr_player_sprites();
 }
 
-/* $1AC3..1B03, $1B55, $598F and $241F. Handle walking, recovery and
- * takeoff on fixed ground. Airborne and vine motion require the separate
- * collision paths. A blocked right press can still fall back to left. */
+/* $239C..23DD, $58BD. A position is a wrapping 8.8 word. Gravitational
+ * displacement on successive ticks is 8, 24, 40 ... subpixels. The
+ * platform image at $6667 can supply another 240 subpixels of lift.
+ * The original tests the horizontal high byte, including a standing jump. */
+static void dkjr_integrate_jump(void)
+{
+    uint16_t x = ((uint16_t)dkjr_player.x << 8) | dkjr_player.x_fraction;
+    uint16_t y = ((uint16_t)dkjr_player.y << 8) | dkjr_player.y_fraction;
+    x += ((uint16_t)dkjr_player.horizontal.whole << 8) | dkjr_player.horizontal.fraction;
+    y -= ((uint16_t)dkjr_player.lift.whole << 8) | dkjr_player.lift.fraction;
+    y += ((uint16_t)dkjr_player.flight_ticks << 4) + 8u;
+    if (!dkjr_player.horizontal.whole &&
+        (uint8_t)(dkjr_player.launch_platform - 0x50u) < 4u) y -= 240u;
+    dkjr_player.x = (uint8_t)(x >> 8);
+    dkjr_player.x_fraction = (uint8_t)x;
+    dkjr_player.y = (uint8_t)(y >> 8);
+    dkjr_player.y_fraction = (uint8_t)y;
+    ++dkjr_player.flight_ticks;
+}
+
+/* $2FF0 maps a foot to the rotated 32 by 32 character plane. A target
+ * with tile readback can use its display directly. Otherwise the driver
+ * supplies a separate collision map in the same order as $7400..77FF. */
+#ifndef EB_HW_TILE_READ
+static CC8B_BSS uint8_t dkjr_terrain[1024];
+#define EB_HW_TILE_READ(cell) dkjr_terrain[(cell)]
+#endif
+
+/* $2B9B, $5225. Only the top three pixels of a solid character catch
+ * the feet. At a boundary, the character three pixels higher must be air. */
+static uint8_t dkjr_floor_at(uint8_t x, uint8_t foot)
+{
+    uint16_t column = (uint16_t)((uint8_t)~x & 0xf8u) << 2;
+    uint16_t cell = column + (foot >> 3);
+    if (EB_HW_TILE_READ(cell) < 0xd0u || dkjr_player.ground_blocked) return 0u;
+    cell = column + ((uint8_t)(foot - 3u) >> 3);
+    return EB_HW_TILE_READ(cell) < 0xd0u;
+}
+
+/* $1C4F..1C73, $54A9 and $5883. Fixed ground snaps the player to a
+ * four-pixel boundary. A long drop leaves the active flag clear. */
+static void dkjr_land(void)
+{
+    dkjr_player.airborne = 0u;
+    dkjr_player.launch_platform = 0x54u;
+    dkjr_player.active = dkjr_player.long_fall ^ 1u;
+    dkjr_player.y &= 0xfcu;
+    dkjr_game.effect_ticks[2] = 3u;
+    dkjr_game.music = 0u;
+    dkjr_player.pose = (uint8_t)((dkjr_player.pose & 0x80u) | 15u);
+    dkjr_player.recovery_ticks = 4u;
+    dkjr_player.descending = 0u;
+    dkjr_player.platform_ready = 1u;
+}
+
+/* $1BB2..1C05. A side hit reverses the half-pixel step. The new lift
+ * mirrors the vertical speed about the apex, then the board integrates
+ * a second time in the same interrupt. */
+static void dkjr_flight(void)
+{
+    uint8_t foot;
+    dkjr_player.previous_x = dkjr_player.x;
+    dkjr_player.previous_y = dkjr_player.y;
+    dkjr_integrate_jump();
+    if (dkjr_player.y >= 0xf8u) {
+        dkjr_player.y = 0xf8u;
+        dkjr_game.phase = dkjr_game.cabinet_mode == 1u ? 4u : DKJR_LOST;
+        dkjr_game.wait = 1u;
+        return;
+    }
+    if (dkjr_player.x < 0x13u || dkjr_player.x >= 0xecu ||
+        (dkjr_game.stage != 3u && dkjr_player.y < 0x58u && dkjr_player.x < 0x50u)) {
+        if (dkjr_player.x >= 0xecu) {
+            dkjr_player.horizontal.whole = 0xffu;
+            dkjr_player.pose &= 0x7fu;
+        } else {
+            dkjr_player.horizontal.whole = 0u;
+            dkjr_player.pose |= 0x80u;
+        }
+        dkjr_player.horizontal.fraction = 0x80u;
+        if (dkjr_player.long_fall != 1u) {
+            uint16_t reflected = (uint16_t)dkjr_player.flight_ticks << 4;
+            reflected -= ((uint16_t)dkjr_player.lift.whole << 8) | dkjr_player.lift.fraction;
+            dkjr_player.lift.whole = (uint8_t)(reflected >> 8);
+            dkjr_player.lift.fraction = (uint8_t)reflected;
+            dkjr_player.flight_ticks = 0u;
+        }
+        dkjr_integrate_jump();
+    }
+    /* $2B53, $1C08..1C8E. Check both feet before testing for a fall.
+     * A landing on this tick wins over the 24-pixel threshold. */
+    foot = (uint8_t)(dkjr_player.y + 7u);
+    if (dkjr_floor_at((uint8_t)(dkjr_player.x - 3u), foot) ||
+        dkjr_floor_at((uint8_t)(dkjr_player.x + 4u), foot)) {
+        dkjr_land();
+    } else if (dkjr_player.descending) {
+        if ((uint8_t)(dkjr_player.y - 24u) >= dkjr_player.takeoff_y) {
+            dkjr_player.long_fall = 1u;
+            dkjr_game.music = 3u;
+        }
+    } else if (dkjr_player.flight_ticks == 20u) {
+        dkjr_player.descending = 1u;
+    } else if (dkjr_player.flight_ticks == 19u && dkjr_game.stage != 3u) {
+        /* $2954, no contact with a moving object. */
+        dkjr_player.saved_lock = 0u;
+        dkjr_game.effect_ticks[5] = 0u;
+    }
+    dkjr_player_sprites();
+}
+
+/* $1AC3..1B03, $1B55, $598F and $241F. A blocked right press can
+ * still fall back to left. Climbing uses a separate control path. */
 void dkjr_move_player(void)
 {
-    if (dkjr_player.airborne == 1u) return;
+    if (dkjr_player.airborne == 1u) {
+        dkjr_flight();
+        return;
+    }
     if (dkjr_player.recovery_ticks) {
         if (--dkjr_player.recovery_ticks) return;
         dkjr_player.jump_locked = dkjr_player.saved_lock;

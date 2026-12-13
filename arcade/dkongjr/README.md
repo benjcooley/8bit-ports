@@ -4,9 +4,10 @@
 
 [dkongjr_arcade.c](dkongjr_arcade.c) advances a prepared turn through the
 spawn countdown, draws both player halves and handles walking, turning and
-jump takeoff. On ordinary ground the vertical blank now runs through player
-movement to the first enemy update at `$1983`. Airborne motion and collisions
-remain unfinished. Only the tests use the archive and local listings.
+jump flight. Both feet can land on a fixed platform. The player reverses
+at walls and enters the loss phase below the screen. The translated
+interrupt ends at the first enemy update at `$1983`. Vines and moving
+platforms remain open. Only the tests use the archive and local listings.
 
 | Main CPU address | Translated behavior |
 | --- | --- |
@@ -18,6 +19,9 @@ remain unfinished. Only the tests use the archive and local listings.
 | `$1AC3..1B03`, `$1B55`, `$598F`, `$241F` | Count down recovery, restore the jump lock, test the sides and apply the upper-left wall outside stage three. |
 | `$1C8F..1CF1`, `$3009`, `$11FA` | Advance the walking cycle, select the footstep sound and clamp X on the upper ledge. |
 | `$1B6E..1BB1`, `$3A59`, `$5812` | Set jump direction, fractional velocity, takeoff height, pose and jump effect. |
+| `$1BB2..1C05`, `$239C`, `$2407`, `$4792`, `$58BD` | Integrate both 8.8 coordinates, apply lift and gravity, reverse at a side wall and stop a fall at Y = 248. |
+| `$2B53`, `$2B9B`, `$2FF0`, `$5225` | Probe two feet for the top edge of a solid character in the rotated map. |
+| `$1C08..1C8E`, `$54A9`, `$5855..5896` | Track descent on an empty stage, flag long falls, align the landing, request sound and start four recovery ticks. |
 | `$4095..409B`, `$40AA..40F3` | Refresh the two sprite halves at `$694C` and `$6954`, exchanging X positions when bit 7 of the second code is set. |
 | `$0291..02A3`, `$309F..30BC` | Initialize the 32-slot queue and drop a request when its writer points to a busy slot. |
 | `$02BD..0314` | Consume one request, release its slot before dispatch and wrap offsets. Run idle work when the queue is empty. |
@@ -37,6 +41,13 @@ Stage sprite writes for presentation at the start of the next vertical
 blank. The original transfers the previous sprite buffer before polling
 the controls. The [adapter test](tests/test_hw.c) checks tile locations,
 all 65,536 pose and horizontal position pairs, control sampling and coins.
+
+Bind `EB_HW_TILE_READ` for floor tests, or load the default 1,024-byte
+`dkjr_terrain` array with the stage tiles. A pixel at (x, y) maps to
+`(31 - (x >> 3)) * 32 + (y >> 3)`. Codes `$D0..FF` are solid. Both
+the foot and the pixel three rows above it are sampled in the same
+column. A tile reader removes the separate terrain array. The fixed
+floor fixture places `$D0` across tile row 19 below a launch at Y = 144.
 
 Binding both `EB_HW_ACTIONS` and `EB_HW_SYSTEM` enables `dkjr_hw_frame()`.
 It samples both players and then the system once. The upright cabinet
@@ -68,7 +79,8 @@ Call `dkjr_frame(first, second, system)` once per vertical blank with
 portable action and system bits, or use `dkjr_hw_frame()`. Run the
 foreground between vertical blanks. Its idle count affects the next random
 byte. The tick that sets `phase` to `DKJR_PLAY` finishes the spawn. The next
-tick runs `dkjr_move_player()` on unpaused ground. The driver must clear
+tick runs `dkjr_move_player()` unless paused. Set `cabinet_mode = 3` for
+gameplay or 1 for the demonstration's separate fall exit. The driver must clear
 `dkjr_player` when preparing a fresh attempt. The original spawn routine
 sets only selected fields. Keep credits and scores in `dkjr_game` across
 attempts.
@@ -78,8 +90,12 @@ the pose in place on the fourth. The first step after spawn has only one
 movement tick left. Right takes priority when both directions are held,
 unless the right wall blocks it. Jumping sets a horizontal velocity of
 −½, 0 or +½ pixel per tick and upward lift of 1 + 72/256. The jump tick
-keeps the previously staged sprites. Stop the replay at takeoff until the
-airborne path is available.
+keeps the previously staged sprites. On each subsequent tick, the player
+moves horizontally, subtracts lift from Y and adds 8, 24, 40, ... subpixels
+of gravity. On a normal level jump the descent flag sets on tick 20,
+the player lands on tick 42 and the standing pose returns on tick 46.
+A drop of at least 24 pixels without a landing sets the long-fall flag.
+A fall to Y = 248 ends the turn at phase 13 in gameplay or 4 in the demo.
 
 The spawn phase calls `dkjr_setup_player()`. A zero timer wraps to
 255. While waiting it returns zero. On expiry it requests `0x0601` and
@@ -129,8 +145,10 @@ python3 -B ports/arcade/dkongjr/tests/run.py ~/Downloads/dkongjr.zip --listings 
 ```
 
 The host compares **842,890 snapshots** with instructions from the local
-program. Each linked run replays all of them, checking 167 game bytes,
-23 player bytes and the applicable return value. The builds cover both
+program. With `--native`, the independent Z80 runner checks **71,648**
+additional host snapshots against the supplied code at `$1AC3`.
+Each linked run replays **914,538 snapshots**, checking 168 game bytes,
+30 player bytes and the applicable return value. The builds cover both
 CPUs at `-O0` and `-O1` plus a 6502 `-O1 --debug-contracts` build with
 `-DDKJR_PLAYER_IN_RAM`. The host also checks the order of the sound
 commands and compares the footstep selector writes with the board.
@@ -157,6 +175,15 @@ commands and compares the footstep selector writes with the board.
   64 ticks, reversing for 64 and jumping left. From spawn through takeoff
   the host retains live state. The native runners restore each checked
   snapshot independently.
+- The [flight runner](tests/flight.rs) handles the original alternate
+  flags, indexed bits, restart calls and repeated vine searches. The
+  board has empty object and vine tables. Sixteen continuous jumps exercise
+  all four stages and four direction combinations for 46 ticks each.
+  Another 65,536 cases cover every pair of X/Y fractions while varying
+  launch images, tick values and directions. There are 768 reversals
+  across three walls, 4,096 tile/foot/row cases and 512 Y/mode cases.
+  The hardware binding repeats a complete stage-one jump twice and checks
+  each sprite write, including the four recovery ticks.
 
 ## Matched instruction costs
 
@@ -168,22 +195,28 @@ Its work is already included in the movement rows where reached.
 
 | Input group | Calls | Original Z80 | cc8b Z80 | cc8b 6502 |
 | --- | ---: | ---: | ---: | ---: |
-| Left wall | 131,072 | 104.66 / 879.49 | 72.88 / 657.79 | 66.69 / 206.36 |
-| Takeoff | 32,768 | 65.75 / 615.50 | 48.25 / 449.75 | 49.25 / 141.75 |
-| Input without jump | 32,768 | 140.75 / 1,152.00 | 79.25 / 721.25 | 74.50 / 222.00 |
-| Stride | 5,120 | 103.21 / 873.10 | 74.11 / 664.58 | 67.61 / 210.29 |
-| Directions | 1,024 | 87.57 / 753.95 | 58.27 / 518.46 | 53.75 / 166.80 |
-| Recovery | 1,020 | 14.21 / 143.74 | 9.16 / 79.48 | 11.15 / 31.48 |
+| Left wall | 131,072 | 104.66 / 879.49 | 72.88 / 662.79 | 66.69 / 206.44 |
+| Takeoff | 32,768 | 65.75 / 615.50 | 48.25 / 454.75 | 49.25 / 141.75 |
+| Input without jump | 32,768 | 140.75 / 1,152.00 | 79.25 / 726.25 | 74.50 / 222.25 |
+| Stride | 5,120 | 103.21 / 873.10 | 74.11 / 669.58 | 67.61 / 210.29 |
+| Directions | 1,024 | 87.57 / 753.95 | 58.27 / 523.46 | 53.75 / 167.09 |
+| Recovery | 1,020 | 14.21 / 143.74 | 9.16 / 84.48 | 11.15 / 31.48 |
 | Sprite pair | 65,536 | 41.34 / 329.56 | 33.11 / 296.22 | 31.89 / 96.78 |
+| Jump arc with recovery | 736 | 361.60 / 3,594.17 | 204.09 / 1,848.36 | 225.67 / 647.59 |
+| Fractions | 65,536 | 360.89 / 3,335.87 | 221.27 / 2,003.68 | 246.52 / 705.29 |
+| Reversal | 768 | 500.62 / 5,274.61 | 322.67 / 2,882.38 | 348.77 / 1,020.79 |
+| Floor | 4,096 | 364.35 / 3,337.93 | 223.27 / 2,020.08 | 249.09 / 713.41 |
+| Fall | 512 | 313.98 / 2,854.66 | 219.23 / 1,979.94 | 241.45 / 692.56 |
 
-The movement cases reached 481 distinct board instruction bytes and 74
-shared sprite bytes. The optimized Z80 build reached 354 and 71 bytes
+The movement cases reached 1,732 distinct board instruction bytes and 74
+shared sprite bytes. The optimized Z80 build reached 960 and 71 bytes
 respectively. The runner decodes executed PCs and counts each byte once.
 The C uses ten bytes of stride tables to replace the original rotation
-search. It omits the checks for scripted input and special objects that
-the board performs even for ordinary movement. These measurements apply
-only to the tested paths. The maximum observed stride call took 1,475
-original T-states, 1,063 compiled T-states or 320 compiled 6502 cycles.
+search. The original scans for enemy, vine and platform contacts even
+when the tables are empty. The translated version still omits those
+searches. These measurements apply only to the tested paths. The peak
+of the 16 jump sequences was 7,885 original T-states, 2,071 compiled
+T-states or 724 compiled 6502 cycles.
 
 Testing each action mask explicitly against zero saved 32 Z80 code bytes
 by avoiding promotion of the condition to a word. Keeping the sprite offset
@@ -193,11 +226,12 @@ changes passed the enumerated input and sprite domains.
 
 | Optimized build | Code | Constants | Ordinary BSS | Zero page |
 | --- | ---: | ---: | ---: | ---: |
-| Z80 | 2,153 | 33 | 248 | 0 |
-| 6502 | 2,198 | 33 | 167 | 112 |
-| 6502 with player in ordinary RAM | 2,261 | 33 | 190 | 92 |
+| Z80 | 2,759 | 33 | 1,280 | 0 |
+| 6502 | 2,769 | 33 | 1,192 | 120 |
+| 6502 with player in ordinary RAM | 2,896 | 33 | 1,222 | 92 |
 
-The 6502 fast build places the 23 player bytes at `$55..$6B`. Zero-page
+These builds include 1,024 bytes of terrain in ordinary BSS.
+The 6502 fast build places the 30 player bytes at `$55..$72`. Zero-page
 totals include compiler temporaries. Moving the player into ordinary RAM
 increases average stride cost from 210.29 to 225.81 cycles. All sizes
 exclude platform adapters. See [UNFINISHED.md](UNFINISHED.md) for the

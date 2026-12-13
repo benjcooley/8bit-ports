@@ -1,5 +1,6 @@
 //! Replay the original program's checked call snapshots on linked cc8b code.
 #![allow(dead_code)]
+mod flight;
 #[path = "../../../../compiler/src/targets/z80/disassemble.rs"]
 mod disassemble;
 #[path = "../../../../compiler/tests/support/mod.rs"]
@@ -76,13 +77,22 @@ fn original_call(
     fields: &[(usize, usize)],
     before: &[u8],
     after: &[u8],
+    terrain: Option<&[u8]>,
 ) -> (usize, u64) {
+    if let Some(header) = terrain {
+        board.memory[0x6000..0x8000].fill(0);
+        flight::terrain(&mut board.memory[0x7400..0x7800], header);
+    }
     board.memory[0x6a9e] = 0; // normal player input
     board.memory[0x6a8b] = 0; // stationary ground
     for &(field, address) in fields {
         board.memory[address] = before[field];
     }
-    board.call_with_limit(entry, 512).unwrap();
+    if terrain.is_some() {
+        flight::run(board);
+    } else {
+        board.call_with_limit(entry, 512).unwrap();
+    }
     for &(field, address) in fields {
         assert_eq!(
             board.memory[address], after[field],
@@ -111,7 +121,7 @@ fn footprint(cpu: &z80::Cpu, sprites: std::ops::Range<usize>, label: &str) {
     );
 }
 
-// Source-only checkpoints for the next translation. These deliberately
+// Hand-checked intermediate boundaries. These deliberately
 // stop before the landing query or inject its result at the dispatcher.
 fn flight_boundaries(program: &[u8]) {
     let seed = || {
@@ -238,10 +248,10 @@ fn main() {
         reference.allow_memory(0x6000, 0x2000);
         reference
     });
-    let mut source_cost = [Cost::default(); 7];
-    let mut native_cost = [Cost::default(); 7];
+    let mut source_cost = [Cost::default(); 12];
+    let mut native_cost = [Cost::default(); 12];
     let mut record = vec![0; 7 + 2 * size];
-    let count = 842_890;
+    let count = 842_890 + 71_648;
     for index in 0..count {
         traces.read_exact(&mut record).unwrap();
         let (header, body) = record.split_at(7);
@@ -279,6 +289,11 @@ fn main() {
         if let Cpu::Z80(native) = &mut cpu {
             native.enable_profile(board.is_some() && original == 0x1ac3);
         }
+        let terrain = (original == 0x1ac3 && header[2] >= 7).then_some(header);
+        if terrain.is_some() {
+            let base = addr("dkjr_terrain");
+            flight::terrain(&mut cpu.memory()[base..base + 1024], header);
+        }
         let cost = cpu.call(symbols[name]);
         if original == 0x1ac3 || original == 0x40aa {
             let group = if original == 0x40aa {
@@ -290,7 +305,7 @@ fn main() {
             if let Some(reference) = board.as_mut() {
                 reference.enable_profile(original == 0x1ac3);
                 source_cost[group].add(original_call(
-                    original, reference, &fields, before, expected,
+                    original, reference, &fields, before, expected, terrain,
                 ));
             }
         }
@@ -322,6 +337,11 @@ fn main() {
         "directions",
         "recovery",
         "sprites",
+        "jump arc",
+        "fractions",
+        "reversal",
+        "floor",
+        "fall",
     ]
     .iter()
     .enumerate()
