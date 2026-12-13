@@ -25,15 +25,16 @@ UP    = $04
 DOWN  = $08
 JUMP  = $10
 COIN  = $20
-START = $40
-RESET = $80
+START_ONE = $40
+START_TWO = $80
 
 .segment "RODATA"
 ; SMC key numbers, with bit 7 stripped. Each physical key has its own
 ; held slot, so releasing Enter while 1 is held leaves Start pressed.
-keys:    .byte 89, 79, 83, 84, 61, 6, 48, 2, 43, 20
+keys:    .byte 89, 79, 83, 84, 61, 6, 48, 2, 43, 3
 key_count = * - keys
-actions: .byte RIGHT, LEFT, UP, DOWN, JUMP, COIN, COIN, START, START, RESET
+         .byte 20                  ; R has its own edge-triggered slot
+actions: .byte RIGHT, LEFT, UP, DOWN, JUMP, COIN, COIN, START_ONE, START_ONE, START_TWO
 ; SNES D-pad bits 3 and 2 are reversed relative to IN0.
 dpad:    .byte 0,1,2,3, 8,9,10,11, 4,5,6,7, 12,13,14,15
 
@@ -44,7 +45,8 @@ dk_input_exit:    .res 1
 dk_input_restart: .res 1
 exit_hold:        .res 1
 start_ticks:      .res 1
-held:             .res key_count
+start_mask:       .res 1
+held:             .res key_count + 1
 state_size = * - dk_input_buttons
 
 .segment "CODE"
@@ -78,7 +80,7 @@ next_key:
     bra consumed
 :   sta event
     and #$7F
-    ldx #key_count-1
+    ldx #key_count
 find:
     cmp keys,x
     beq found
@@ -90,12 +92,14 @@ found:
     bmi release
     lda held,x
     bne consumed
-    lda actions,x
-    sta held,x
-    bpl tap
+    cpx #key_count
+    bne tap
+    inc held,x
     inc dk_input_restart           ; R, one tick on the rising edge
     bra consumed
 tap:
+    lda actions,x
+    sta held,x
     tsb dk_input_buttons
     bra consumed
 release:
@@ -141,7 +145,7 @@ switches:
     bne cancel
     cmp #$20
     beq pad_coin
-    lda #START
+    lda #START_ONE
 pad_coin:
     tsb dk_input_buttons
     bra cabinet
@@ -159,6 +163,13 @@ cancel:
     bra cabinet
 released:
     stz exit_hold
+    ; SNES X (active-low bit 6 in the second byte) starts two players.
+    ; Select and Start take priority, including their exit chord.
+    txa
+    and #$40
+    bne cabinet
+    lda #START_TWO
+    tsb dk_input_buttons
 cabinet:
     lda dk_input_buttons
     and #COIN
@@ -167,15 +178,20 @@ cabinet:
     sta dk_input_system            ; IN2 bit 7
     ; The prompt ignores Start on entry and each eighth redraw frame.
     lda dk_input_buttons
-    and #START
+    and #(START_ONE | START_TWO)
     beq :+
+    lsr
+    lsr
+    lsr
+    lsr
+    sta start_mask
     lda #4
     sta start_ticks
 :   lda start_ticks
     beq directions
     dec start_ticks
-    lda #$04
-    tsb dk_input_system            ; IN2 bit 2
+    lda start_mask
+    tsb dk_input_system            ; IN2 bits 2 and 3
 directions:
     lda #$E0
     trb dk_input_buttons

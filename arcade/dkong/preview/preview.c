@@ -15,9 +15,11 @@ static void audio_command(uint8_t command, uint8_t value);
 
 enum { WIDTH = 224, HEIGHT = 256, LEFT = 16, HZ = 60 };
 #include "audio.h"
-enum { PLAY = 12, DEATH = 13, TURN_END = 14, BOARD_CLEAR = 22 };
+enum { PLAY = 12, DEATH = 13, TURN_END = 14, GAME_OVER = 16,
+       CHECK_SCORE = 20, NAME_ENTRY = 21, BOARD_CLEAR = 22 };
 enum { CREDIT_FRAMES = 2 * 32 }; /* Two complete 1UP blink cycles. */
 static unsigned start_delay;
+static uint8_t start_mask, start_ticks;
 static unsigned idle_clocks;
 static uint8_t glyphs[2][2048], objects[2][2][2048], colors[3][256];
 static uint32_t palette[256], screen[HEIGHT][WIDTH];
@@ -101,12 +103,16 @@ static void draw(void)
 
 static void tick(uint8_t controls, uint8_t switches)
 {
+    uint8_t previous_mode = dk_game.mode;
     dk_frame(controls, 0, switches, 0x80);
     while (dk_run_task()) {}
     dk_idle();
     if (dk_game.mode == DK_PLAYING && dk_game.phase == PLAY) {
         for (unsigned n = extra_idle_passes(&idle_clocks); n; --n) dk_idle();
     }
+    /* The next attract loop is silent even after a timed-out turn. */
+    if (previous_mode == DK_PLAYING && dk_game.mode != DK_PLAYING)
+        audio_reset();
     /* $011C clears the music latch without emitting a new song. */
     if (mixer.song && !dk_game.music) {
         mixer.song = 0;
@@ -117,7 +123,7 @@ static void tick(uint8_t controls, uint8_t switches)
 
 static void power_on(void)
 {
-    start_delay = 0;
+    start_delay = start_ticks = start_mask = 0;
     idle_clocks = 0;
     audio_reset();
     dk_reset();
@@ -135,11 +141,20 @@ static void insert_credit(void)
 
 static void credit_step(uint8_t switches)
 {
-    /* Hold Start across any redraw tick on which the cabinet ignores it. */
-    if (start_delay > 1) --start_delay;
+    /* A manual second credit cancels the desktop one-player shortcut.
+     * Hold either Start switch over the cabinet's ignored redraw tick. */
+    if (switches & (DK_COIN | DK_START_TWO)) start_delay = 0;
+    if (switches & (DK_START_ONE | DK_START_TWO)) {
+        start_mask = switches & (DK_START_ONE | DK_START_TWO);
+        start_ticks = 4;
+    }
+    if (start_ticks) {
+        switches |= start_mask;
+        --start_ticks;
+    } else if (start_delay > 1) --start_delay;
     else if (start_delay) switches |= DK_START_ONE;
     tick(0, switches);
-    if (dk_game.mode == DK_PLAYING) start_delay = 0;
+    if (dk_game.mode == DK_PLAYING) start_delay = start_ticks = 0;
 }
 
 static int press_start(void)
@@ -155,13 +170,11 @@ static int start(void)
     return press_start() && !dk_game.credits;
 }
 
-/* Stop at the last life. All four entries in the stage table are
- * playable. An invalid screen should never start with stale geometry. */
+/* Only an invalid screen should stop the tick loop. Last-life, ranking
+ * and player handoff phases all run on the regular cabinet clock. */
 static int stopped(void)
 {
-    return dk_game.mode == DK_PLAYING &&
-           ((dk_game.phase == TURN_END && dk_game.active.lives == 1) ||
-            (dk_game.phase == 10 && !dk_board_supported()));
+    return dk_game.mode == DK_PLAYING && dk_game.phase == 10 && !dk_board_supported();
 }
 
 static int fast_forward(void)
@@ -202,6 +215,27 @@ static void play_step(uint8_t controls)
     if (!stopped()) tick(controls, 0);
 }
 
+/* Upright controls belong to the current player. The top face button
+ * (SDL Y, SNES X) is the second Start switch, matching the X16 adapter.
+ * A coin works during play too, including the game-over countdown. */
+static void cabinet_step(const uint8_t *keys, const uint8_t *pad)
+{
+    uint8_t controls = 0, switches = 0;
+    if (keys[SDL_SCANCODE_RIGHT] || pad[SDL_CONTROLLER_BUTTON_DPAD_RIGHT]) controls |= DK_RIGHT;
+    if (keys[SDL_SCANCODE_LEFT] || pad[SDL_CONTROLLER_BUTTON_DPAD_LEFT]) controls |= DK_LEFT;
+    if (keys[SDL_SCANCODE_UP] || pad[SDL_CONTROLLER_BUTTON_DPAD_UP]) controls |= DK_UP;
+    if (keys[SDL_SCANCODE_DOWN] || pad[SDL_CONTROLLER_BUTTON_DPAD_DOWN]) controls |= DK_DOWN;
+    if (keys[SDL_SCANCODE_SPACE] || pad[SDL_CONTROLLER_BUTTON_A] ||
+        pad[SDL_CONTROLLER_BUTTON_B] || pad[SDL_CONTROLLER_BUTTON_X]) controls |= DK_JUMP;
+    if (keys[SDL_SCANCODE_5] || keys[SDL_SCANCODE_C] ||
+        pad[SDL_CONTROLLER_BUTTON_BACK]) switches |= DK_COIN;
+    if (keys[SDL_SCANCODE_1] || keys[SDL_SCANCODE_RETURN] ||
+        pad[SDL_CONTROLLER_BUTTON_START]) switches |= DK_START_ONE;
+    if (keys[SDL_SCANCODE_2] || pad[SDL_CONTROLLER_BUTTON_Y]) switches |= DK_START_TWO;
+    if (dk_game.mode != DK_PLAYING) credit_step(switches);
+    else if (!stopped()) tick(controls, switches);
+}
+
 static void toggle_invincibility(void)
 {
     invincible = !invincible;
@@ -219,20 +253,23 @@ static void update_title(SDL_Window *window, int muted)
     char title[140];
     if (dk_game.mode != DK_PLAYING) {
         SDL_SetWindowTitle(window, start_delay
-            ? "Donkey Kong | 1 start now | F skip | A attract | Esc exit"
-            : "Donkey Kong | 5 coin | 1 start | R play now | Esc exit");
+            ? "Donkey Kong | 1 start now | 5 add credit | F skip | A attract | Esc exit"
+            : "Donkey Kong | 5 coin | 1 solo | 2 two players | R play now | Esc exit");
         return;
     }
     const char *state = "A attract | F skip";
-    if (stopped()) state = dk_game.phase == TURN_END ? "Last life lost" : "Unknown board";
+    if (stopped()) state = "Unknown board";
+    else if (dk_game.phase == NAME_ENTRY) state = "Initials | Left/Right | Space selects";
+    else if (dk_game.phase >= GAME_OVER && dk_game.phase <= GAME_OVER + 1) state = "Game over";
     else if (dk_game.phase == PLAY) {
         if (dk_game.screen == 2) state = "Conveyors | A attract";
         else if (dk_game.screen == 3) state = "Elevators | A attract";
         else if (dk_game.screen == 4) state = "Rivets | A attract";
         else state = "Girders | A attract";
     }
-    snprintf(title, sizeof title, "Donkey Kong | %s | %s | M %s | R restart | Esc exit",
-             invincible ? "INVINCIBLE (I)" : "I invincibility", state, muted ? "unmute" : "mute");
+    snprintf(title, sizeof title, "Donkey Kong | %uUP | %s | %s | M %s | R restart | Esc exit",
+             dk_game.turn + 1u, state, invincible ? "INVINCIBLE (I)" : "I invincibility",
+             muted ? "unmute" : "mute");
     SDL_SetWindowTitle(window, title);
 }
 
@@ -417,14 +454,20 @@ static int check_lives(void)
         if (dk_game.phase != PLAY || !dk_stage.player.active) return 0;
         if (lives == 3 && (!capture("respawn.bmp") || !player_visible())) return 0;
     }
-    if (!stopped() || !capture("last-life.bmp")) return 0;
-    uint8_t frozen_frame = dk_game.frame;
-    play_step(DK_RIGHT);
-    return dk_game.frame == frozen_frame && restart(1) && dk_game.active.lives == 3 &&
+    play_step(0);
+    if (dk_game.phase != GAME_OVER || dk_game.active.lives || dk_tiles[0x296] != 0x17 ||
+        !capture("last-life.bmp")) return 0;
+    for (int i = 0; i < 192; ++i) play_step(0);
+    if (dk_game.phase != CHECK_SCORE) return 0;
+    play_step(0);
+    if (dk_game.mode != DK_ATTRACT || dk_game.credits || !dk_game.no_credits ||
+        mixer.song || music_busy() || sampled_busy() || sweep.count) return 0;
+    return restart(1) && dk_game.active.lives == 3 &&
            !dk_stage.oil_lit && !dk_stage.barrel[0].active &&
            capture("restart.bmp") && player_visible();
 }
 
+#include "check_cabinet.h"
 #include "check_audio.h"
 
 /* Start immediately after the practice ascent reaches the top of the
@@ -756,6 +799,11 @@ static int check(int sound)
                 dk_game.phase, dk_game.active.lives);
         return 0;
     }
+    if (!check_two_players()) {
+        fprintf(stderr, "Two-player replay failed at %uUP, phase %u with %u lives, credits %u\n",
+                dk_game.turn + 1u, dk_game.phase, dk_game.active.lives, dk_game.credits);
+        return 0;
+    }
     if (!check_practice(sound)) {
         fprintf(stderr, "Practice replay failed at (%u,%u), phase %u\n",
                 dk_stage.player.x, dk_stage.player.y, dk_game.phase);
@@ -817,6 +865,9 @@ static int preview(int fast, uint8_t practice_level, int sound)
         printf("Audio output: %s, %d Hz mono\n", SDL_GetCurrentAudioDriver(), AUDIO_RATE);
         fflush(stdout);
     }
+    SDL_GameController *controller = NULL;
+    /* SDL queues a device-added event for pads already connected. */
+    SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
     int muted = 0;
     if (window) update_title(window, muted);
     int running = ok;
@@ -825,6 +876,13 @@ static int preview(int fast, uint8_t practice_level, int sound)
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) running = 0;
+            if (event.type == SDL_CONTROLLERDEVICEADDED && !controller)
+                controller = SDL_GameControllerOpen(event.cdevice.which);
+            if (event.type == SDL_CONTROLLERDEVICEREMOVED && controller &&
+                !SDL_GameControllerGetAttached(controller)) {
+                SDL_GameControllerClose(controller);
+                controller = NULL;
+            }
             if (event.type != SDL_KEYDOWN || event.key.repeat) continue;
             SDL_Keycode key = event.key.keysym.sym;
             if (key == SDLK_ESCAPE) running = 0;
@@ -853,30 +911,22 @@ static int preview(int fast, uint8_t practice_level, int sound)
         Uint64 now = SDL_GetPerformanceCounter();
         if (now < next) { SDL_Delay(1); continue; }
         next = (now - next > 4 * period ? now : next) + period;
-        const uint8_t *keys = SDL_GetKeyboardState(NULL);
-        uint8_t controls = 0;
-        if (keys[SDL_SCANCODE_RIGHT]) controls |= DK_RIGHT;
-        if (keys[SDL_SCANCODE_LEFT]) controls |= DK_LEFT;
-        if (keys[SDL_SCANCODE_UP]) controls |= DK_UP;
-        if (keys[SDL_SCANCODE_DOWN]) controls |= DK_DOWN;
-        if (keys[SDL_SCANCODE_SPACE]) controls |= DK_JUMP;
-        int was_running = !stopped();
-        uint8_t old_phase = dk_game.phase;
-        if (dk_game.mode == DK_PLAYING) {
-            play_step(controls);
-        } else {
-            uint8_t switches = 0;
-            if (keys[SDL_SCANCODE_5] || keys[SDL_SCANCODE_C]) switches |= DK_COIN;
-            if (keys[SDL_SCANCODE_1] || keys[SDL_SCANCODE_RETURN]) switches |= DK_START_ONE;
-            credit_step(switches);
-            if (dk_game.mode == DK_PLAYING) update_title(window, muted);
+        uint8_t pad[SDL_CONTROLLER_BUTTON_MAX] = {0};
+        if (controller) {
+            for (int i = 0; i < SDL_CONTROLLER_BUTTON_MAX; ++i)
+                pad[i] = SDL_GameControllerGetButton(controller, (SDL_GameControllerButton)i);
         }
+        int was_running = !stopped();
+        uint8_t old_phase = dk_game.phase, old_mode = dk_game.mode;
+        int automatic = start_delay != 0;
+        cabinet_step(SDL_GetKeyboardState(NULL), pad);
+        if (old_mode == DK_PLAYING && dk_game.mode != DK_PLAYING) flush_audio(device);
         if (device && was_running && !play_audio(device, muted)) {
             ok = 0;
             break;
         }
         if (was_running && stopped()) flush_audio(device);
-        if (dk_game.mode == DK_PLAYING && old_phase != dk_game.phase)
+        if (old_mode != dk_game.mode || old_phase != dk_game.phase || automatic != (start_delay != 0))
             update_title(window, muted);
         draw();
         if (SDL_UpdateTexture(texture, NULL, screen, sizeof screen[0]) ||
@@ -886,6 +936,7 @@ static int preview(int fast, uint8_t practice_level, int sound)
         }
         SDL_RenderPresent(renderer);
     }
+    if (controller) SDL_GameControllerClose(controller);
     if (device) SDL_CloseAudioDevice(device);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);

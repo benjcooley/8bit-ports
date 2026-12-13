@@ -12,6 +12,7 @@ import tempfile
 from py65.devices.mpu65c02 import MPU
 
 import audio
+import run
 
 HERE = Path(__file__).resolve().parent
 FIELDS = ("mode", "music", "tune", "tune_ticks", "coin_sound", "footstep",
@@ -19,14 +20,19 @@ FIELDS = ("mode", "music", "tune", "tune_ticks", "coin_sound", "footstep",
 
 
 class PSG:
-    def __init__(self):
+    def __init__(self, samples):
+        self.samples = samples
         self.ram = bytearray(65536)
+        self.ram[0] = 2  # Check that a nonzero caller bank survives uploads.
         self.regs = bytearray([255]) * 64
         self.fifo = bytearray()
         self.levels = [[] for _ in range(6)]
         self.uploads = []
 
     def __getitem__(self, address):
+        if 0xa000 <= address < 0xc000:
+            assert self.ram[0] == run.PCM_BANK
+            return self.samples[address - 0xa000]
         return self.ram[address]
 
     def __setitem__(self, address, value):
@@ -55,7 +61,7 @@ class PSG:
             assert not self.ram[0x9f3c] and len(self.fifo) < 4095
             self.fifo.append(value)
         else:
-            assert address in (0x30, 0x31, 0x32, 0x33, 0x9f20, 0x9f21, 0x9f22, 0x9f25) or \
+            assert address in (0, 0x30, 0x31, 0x32, 0x33, 0x9f20, 0x9f21, 0x9f22, 0x9f25) or \
                    0x100 <= address < 0x200 or 0x5000 <= address < 0x5100
             self.ram[address] = value
 
@@ -66,17 +72,21 @@ def check(archive, work):
         f"DK_{name.upper()} = ${0x400 + index:04x}\n" for index, name in enumerate(FIELDS)))
     (work / "test.cfg").write_text("""
         MEMORY { ROM: start=$2000, size=$3000, file=%O;
-                 RAM: start=$5000, size=$100, file=""; }
-        SEGMENTS { CODE: load=ROM; RODATA: load=ROM; BSS: load=RAM, type=bss; }
+                 RAM: start=$5000, size=$100, file="";
+                 SAMPLES: start=$a000, size=$2000, file="pcm.bin"; }
+        SEGMENTS { CODE: load=ROM; RODATA: load=ROM; BSS: load=RAM, type=bss;
+                   PCM: load=SAMPLES; }
     """)
     subprocess.run(["ca65", "-I", work, HERE / "audio.s", "-o", "audio.o"], cwd=work, check=True)
-    subprocess.run(["ca65", HERE / "pcm.s", "-o", "pcm.o"], cwd=work, check=True)
+    subprocess.run(["ca65", "-D", f"PCM_BANK={run.PCM_BANK}", HERE / "pcm.s", "-o", "pcm.o"],
+                   cwd=work, check=True)
     subprocess.run(["ld65", "-C", "test.cfg", "audio.o", "pcm.o", "-o", "audio.bin",
                     "-Ln", "audio.lbl"], cwd=work, check=True)
     labels = {name: int(addr, 16) for _, addr, name in
               (line.split() for line in (work / "audio.lbl").read_text().splitlines())}
     image = (work / "audio.bin").read_bytes()
-    psg = PSG()
+    samples = (work / "pcm.bin").read_bytes()
+    psg = PSG(samples)
     psg.ram[0x2000:0x2000+len(image)] = image
     cpu = MPU(memory=psg)
     costs = []
@@ -96,7 +106,7 @@ def check(archive, work):
         # Only the single 13-page call upload needs a larger budget.
         if uploads == len(psg.uploads) or len(psg.uploads[-1]) == 1024:
             assert cpu.processorCycles - before < 34000
-        assert cpu.sp == 0xff and psg.ram[0x9f25] == 0
+        assert cpu.sp == 0xff and psg.ram[0x9f25] == 0 and psg.ram[0] == 2
         if name == "tick":
             costs.append(cpu.processorCycles - before)
             # Check the whole transition. The end volume alone would miss
@@ -208,7 +218,8 @@ def check(archive, work):
     assert all(state[i] for i in (0, 2, 3, 4, 5))
     call("stop")
     assert not any(psg.regs)
-    print(f"{len(image)} bytes, {len(costs)} ticks, {max(costs)} peak cycles across sound tests")
+    print(f"{len(image)} resident + {len(samples)} banked bytes, "
+          f"{len(costs)} ticks, {max(costs)} peak cycles across sound tests")
 
 
 if __name__ == "__main__":

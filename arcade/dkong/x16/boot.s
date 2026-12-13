@@ -6,7 +6,11 @@ bank = $00
 src = $22
 dst = $24
 back = $26
+control = $28
 base = $0a00
+.export unpack, base
+.exportzp src, dst
+.assert PACKED_PAGES <= (PCM_BANK-1)*32, error, "Packed input overlaps PCM bank"
 
 .segment "LOADADDR"
     .word $0801
@@ -38,8 +42,8 @@ copy:
     dex
     bne copy
 
-    ; The tile and sprite set occupies the same temporary buffer as the
-    ; resident image. Install it in VERA before expanding the second block.
+    ; All three blocks share the output area. Move art to VERA and sound
+    ; to a dedicated RAM bank before expanding the resident game there.
     jsr rewind
     jsr unpack
     stz $9f20
@@ -57,6 +61,30 @@ upload:
     inc dst+1
     dex
     bne upload
+
+    jsr unpack
+    lda bank
+    pha
+    lda #PCM_BANK
+    sta bank
+    stz back
+    lda #$a0
+    sta back+1
+    jsr reset_output
+    ldx #PCM_PAGES
+    ldy #0
+sound:
+    lda (dst),y
+    sta (back),y
+    iny
+    bne sound
+    inc dst+1
+    inc back+1
+    dex
+    bne sound
+    pla
+    sta bank
+
     jsr unpack
     stz bank
     jmp base
@@ -78,65 +106,127 @@ next_page:
     bra window
 :   rts
 
-; X and Y are the token length and output index during a copy.
-read:
+; Inline each read so only a page boundary needs a subroutine call.
+.macro next_byte
+    .local ready
     lda (src)
     inc src
-    bne :+
+    bne ready
     pha
     jsr next_page
     pla
-:   rts
+ready:
+.endmacro
+
 reset_output:
     stz dst
     lda #>base
     sta dst+1
     rts
 
-; Zero ends a block. Positive tokens are literal lengths. Negative
-; tokens copy 3..130 bytes from an earlier offset in this same block.
+; Shift a control bit into carry, preserving A. The low sentinel bit
+; reaches carry just when the next control byte must be fetched.
+.macro next_bit
+    .local ready
+    asl control
+    bne ready
+    jsr refill
+ready:
+.endmacro
+refill:
+    pha
+    next_byte
+    sec
+    rol
+    sta control
+    pla
+    rts
+
+; See pack() in run.py. Each stream begins on a fresh control byte.
 unpack:
     jsr reset_output
+    lda #$80
+    sta control
 token:
-    jsr read
-    tax
-    beq done
-    ldy #0
-    txa
-    bmi match
-literal:
-    jsr read
-    sta (dst),y
-    iny
-    dex
-    bne literal
-    bra advance
+    next_bit
+    bcs match
+    next_byte
+    sta (dst)
+    inc dst
+    bne token
+    inc dst+1
+    bra token
+
+; 00/01/10/11 select 5/8/11/16 bits of distance minus one. Consume
+; any whole bytes directly. A high byte of $ff terminates the block.
 match:
-    and #$7f
-    clc
-    adc #3
-    tax
-    jsr read
-    sta back
-    jsr read
-    clc
-    adc #>base
+    stz back+1
+    next_bit
+    bcs wide
+    next_bit
+    bcs low
+    lda #$08                  ; marker shifts out after five bits
+    jsr field
+    bra offset
+wide:
+    next_bit
+    bcs far
+    lda #$20                  ; or three high bits before a raw byte
+    jsr field
+    bra high
+far:
+    next_byte
+    cmp #$ff
+    beq done
+high:
     sta back+1
+low:
+    next_byte
+offset:
+    sta back
+    clc                       ; subtract the encoded offset plus one
+    lda dst
+    sbc back
+    sta back
+    lda dst+1
+    sbc back+1
+    sta back+1
+
+    ; The leading one of length minus one is implicit. Each zero
+    ; introduces another data bit. The final one ends the count.
+    lda #1
+length:
+    next_bit
+    bcs ready
+    next_bit
+    rol
+    bra length
+ready:
+    tax
+    inx                       ; 0 means copy a full 256 bytes
+    ldy #0
 repeat:
     lda (back),y
     sta (dst),y
     iny
     dex
     bne repeat
-advance:
     tya
+    beq page
     clc
     adc dst
     sta dst
-    bcc token
+    bcc again
+page:
     inc dst+1
-    bra token
+again:
+    jmp token
 done:
+    rts
+field:
+    next_bit
+    rol
+    bcc field
     rts
 
 .segment "PACKED"

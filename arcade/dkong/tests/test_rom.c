@@ -38,6 +38,17 @@ static void cb_step(uint8_t op, uint8_t *operand)
     z80_flags(&cpu, *operand, (uint8_t)((op & 8u) ? (value & 1u) : (value >> 7)));
 }
 
+/* The low byte of a 24-bit score comparison supplies the first borrow.
+ * SBC A,(HL) and the indexed forms use the same carry calculation. */
+static void sbc_byte(uint8_t operand)
+{
+    uint8_t old = cpu.a;
+    uint16_t rhs = (uint16_t)operand + (cpu.f & Z80_C);
+    cpu.a = (uint8_t)(old - rhs);
+    z80_flags(&cpu, cpu.a, (uint8_t)(Z80_N | (old < rhs ? Z80_C : 0u) |
+                                     ((old ^ operand ^ cpu.a) & Z80_H)));
+}
+
 /* Additional documented instructions used by this ROM. Retain the shared
  * runner's fail-closed handling for any other unsupported instruction. */
 static void step(void)
@@ -70,12 +81,15 @@ static void step(void)
         cpu.pc += 2u;
         break;
     case 0x33: ++cpu.sp; break;
+    case 0x9e: sbc_byte(cpu.memory[z80_hl(&cpu)]); break; /* SBC A,(HL) */
     case 0xa0: case 0xa4: case 0xa6: /* AND B/H/(HL) */
         cpu.a &= *z80_reg(&cpu, op);
         z80_flags(&cpu, cpu.a, Z80_H);
         break;
-    case 0xb0: cpu.a |= cpu.b; z80_flags(&cpu, cpu.a, 0u); break;
-    case 0xb1: cpu.a |= cpu.c; z80_flags(&cpu, cpu.a, 0u); break;
+    case 0xb0: case 0xb1: case 0xb6: /* OR B/C/(HL) */
+        cpu.a |= *z80_reg(&cpu, op);
+        z80_flags(&cpu, cpu.a, 0u);
+        break;
     case 0xae: /* XOR (HL) */
         cpu.a ^= cpu.memory[z80_hl(&cpu)];
         z80_flags(&cpu, cpu.a, 0u);
@@ -158,14 +172,7 @@ static void step(void)
             *operand = *z80_reg(&cpu, second); /* LD (IX/IY+d),r */
             break;
         case 0x8e: z80_add_a_carry(&cpu, *operand, cpu.f & Z80_C); break; /* ADC */
-        case 0x9e: { /* SBC, including a borrow from the low byte */
-            uint8_t old = cpu.a;
-            uint16_t rhs = (uint16_t)*operand + (cpu.f & Z80_C);
-            cpu.a = (uint8_t)(old - rhs);
-            z80_flags(&cpu, cpu.a, (uint8_t)(Z80_N | (old < rhs ? Z80_C : 0u) |
-                                             ((old ^ *operand ^ cpu.a) & Z80_H)));
-            break;
-        }
+        case 0x9e: sbc_byte(*operand); break; /* SBC A,(IX/IY+d) */
         case 0xbe: z80_sub_a(&cpu, *operand, 1u); break; /* CP */
         default: z80_step(&cpu); return;
         }
@@ -2746,6 +2753,233 @@ static void test_conveyor_route(void)
     }
 }
 
+/* $12F2..1614, $196B. An end-of-turn interrupt still runs the foreground
+ * queue and idle loop. Compare the stored scores and saved player state
+ * as well as the full tile and sprite buffers, even during a blank frame. */
+static void turn_frame(uint8_t first, uint8_t second, uint8_t switches)
+{
+    unsigned row;
+    frame(first, second, switches);
+    check(0x6046u, dk_game.saved[0].height);
+    check(0x6047u, dk_game.saved[0].last_stage);
+    check(0x604eu, dk_game.saved[1].height);
+    check(0x604fu, dk_game.saved[1].last_stage);
+    check(0x6082u, dk_game.impact);
+    check(0x6088u, dk_game.death_sound);
+    check(0x6089u, dk_game.music);
+    check(0x608au, dk_game.tune);
+    check(0x608bu, dk_game.tune_ticks);
+    check(0x622eu, dk_game.active.height);
+    check(0x622fu, dk_game.active.last_stage);
+    check(0x7d86u, dk_game.palette & 1u);
+    check(0x7d87u, dk_game.palette >> 1);
+    for (row = 0; row < 5u; ++row) {
+        unsigned base = 0x6100u + row * 34u;
+        check_region(base + 15u, dk_ranks[row].name, 3u);
+        check(base + 28u, dk_ranks[row].pending);
+        check_score(base + 29u, dk_ranks[row].score);
+    }
+    if (dk_game.phase == 21u && dk_game.wait_high) {
+        check(0x6030u, dk_entry.repeat);
+        check(0x6031u, dk_entry.hidden);
+        check(0x6032u, dk_entry.blink);
+        check(0x6033u, dk_entry.seconds);
+        check(0x6034u, dk_entry.ticks);
+        check(0x6035u, dk_entry.cursor);
+        assert(z80_word(&cpu, 0x6036u) == 0x75e8u - 32u * dk_entry.length);
+        assert(z80_word(&cpu, 0x6038u) == 0x611cu + 34u * dk_entry.row);
+        assert(z80_word(&cpu, 0x603au) == 0x610fu + 34u * dk_entry.row);
+    }
+    check_region(0x6900u, dk_sprites, sizeof dk_sprites);
+    check_region(0x7400u, dk_tiles, sizeof dk_tiles);
+    if (dk_game.phase >= 11u) check_motion();
+    record_display();
+}
+
+/* Keep the original level-three run going. Holding Right walks off the
+ * first ledge four times. 39,900 is earned entirely with cabinet inputs. */
+static void test_name_replay(void)
+{
+    static const uint8_t edit[][2] = {
+        {0, 1}, {DK_JUMP, 2},                            /* A, held */
+        {0, 1}, {DK_LEFT, 1}, {0, 1}, {DK_LEFT, 1},     /* wrap to DEL */
+        {DK_JUMP, 1}, {0, 1}, {DK_JUMP, 1},             /* erase twice */
+        {0, 1}, {DK_RIGHT, 1}, {0, 1}, {DK_RIGHT, 21},  /* END to C */
+        {DK_JUMP, 1}, {0, 1}, {DK_LEFT, 1}, {DK_JUMP, 1},
+        {0, 1}, {DK_LEFT, 1}, {DK_JUMP, 1},             /* CBA */
+        {0, 1}, {DK_JUMP, 1},                           /* fourth ignored */
+        {0, 1}, {DK_LEFT, 1}, {DK_JUMP, 1}              /* END */
+    };
+    unsigned tick, i;
+    assert(dk_game.active.lives == 4u && dk_game.score[0] == 0x039900u);
+    for (tick = 1u; tick <= 2272u; ++tick) {
+        turn_frame(dk_game.phase == 12u ? DK_RIGHT : 0u, 0u, 0u);
+        if (tick == 2079u) assert(dk_game.phase == 16u && dk_game.wait_high == 192u);
+        if (tick == 2271u) assert(dk_game.phase == 20u && dk_game.wait_high == 1u);
+    }
+    assert(dk_game.phase == 21u && dk_ranks[0].pending == 1u);
+    for (i = 0u; i < sizeof edit / sizeof *edit; ++i) {
+        for (tick = 0u; tick < edit[i][1]; ++tick) {
+            assert(dk_game.phase == 21u);
+            turn_frame(edit[i][0], 0u, 0u);
+        }
+    }
+    assert(dk_game.phase == 20u && dk_game.wait_high == 128u);
+    assert(!memcmp(dk_ranks[0].name, "\x13\x12\x11", 3u));
+    for (tick = 0u; tick < 128u; ++tick) turn_frame(0u, 0u, 0u);
+    assert(dk_game.mode == DK_ATTRACT && dk_game.no_credits);
+    turn_frame(0u, 0u, 0u);
+    turn_frame(0u, 0u, DK_COIN);
+    turn_frame(0u, 0u, 0u);
+    assert(dk_game.mode == DK_WAIT_START && dk_game.credits == 1u);
+    assert(dk_ranks[0].score == 0x039900u && !dk_ranks[0].pending);
+}
+
+/* A fresh upright game, with no writes to either machine's state. The
+ * barrel reaches each stationary player on tick 198 of all six lives. */
+static void test_turn_replay(void)
+{
+    unsigned i, spawns = 0u, ticks = frames;
+    boot(0x80u);
+    for (i = 0u; i < 2u; ++i) {
+        turn_frame(0u, 0u, DK_COIN);
+        turn_frame(0u, 0u, 0u);
+    }
+    turn_frame(0u, 0u, DK_START_TWO);
+    while (dk_game.mode == DK_PLAYING) {
+        uint8_t phase = dk_game.phase;
+        assert(frames - ticks < 7003u);
+        turn_frame(0u, 0u, 0u);
+        if (phase == 11u && dk_game.phase == 12u) {
+            assert(dk_game.turn == (spawns & 1u));
+            assert(dk_game.active.lives == 3u - spawns / 2u);
+            ++spawns;
+        }
+    }
+    assert(spawns == 6u && frames - ticks == 7003u);
+    assert(dk_game.mode == DK_ATTRACT && !dk_game.turn && dk_game.two_player);
+    turn_frame(0u, 0u, 0u);
+}
+
+/* Resume player one on the level-three elevators while player two still
+ * has the opening climb. Seed only the saved progress. Use real falls,
+ * barrel contact and turn changes to catch a shared board or height. */
+static void test_different_boards(void)
+{
+    unsigned i, turn;
+    boot(0x80u);
+    for (i = 0; i < 2u; ++i) {
+        turn_frame(0u, 0u, DK_COIN);
+        turn_frame(0u, 0u, 0u);
+    }
+    turn_frame(0u, 0u, DK_START_TWO);
+    assert(dk_game.mode == DK_PLAYING && !dk_game.phase);
+    dk_game.saved[0].level = cpu.memory[0x6041] = 3u;
+    dk_game.saved[0].stage_index = 7u;
+    z80_store_word(&cpu, 0x6042u, 0x3a6cu);
+    dk_game.saved[0].new_game = cpu.memory[0x6044] = 0u;
+    dk_game.saved[0].height = cpu.memory[0x6046] = 3u;
+    dk_game.saved[0].last_stage = cpu.memory[0x6047] = 0x6cu;
+    for (turn = 0; turn < 4u; ++turn) {
+        unsigned player = turn & 1u;
+        for (i = 0; dk_game.phase != 12u; ++i) {
+            assert(i < 1600u);
+            turn_frame(0u, 0u, 0u);
+        }
+        assert(dk_game.turn == player && dk_game.active.lives == 3u - turn / 2u);
+        assert(dk_game.screen == (player ? 1u : 3u));
+        assert(dk_game.active.stage_index == (player ? 0u : 7u));
+        assert(dk_game.active.height == (player ? 1u : 3u));
+        for (i = 0; dk_game.phase == 12u; ++i) {
+            assert(i < 400u);
+            turn_frame(player ? 0u : DK_RIGHT, 0u, 0u);
+        }
+        assert(dk_game.phase == 13u);
+    }
+}
+
+/* With both scores tied at 6100, player two ranks above player one,
+ * who signs first. The cocktail selects the second stick for player two.
+ * Only the two packed scores are injected at the final death dispatches. */
+static void test_paired_scores(void)
+{
+    unsigned i;
+    boot(0u);
+    for (i = 0u; i < 2u; ++i) {
+        turn_frame(0u, 0u, DK_COIN);
+        turn_frame(0u, 0u, 0u);
+    }
+    turn_frame(0u, 0u, DK_START_TWO);
+    for (i = 0u; dk_game.phase != 21u; ++i) {
+        assert(i < 7000u);
+        if ((dk_game.phase == 14u || dk_game.phase == 15u) && dk_game.active.lives == 1u)
+            set_score(dk_game.turn, 0x006100u);
+        turn_frame(0u, 0u, 0u);
+    }
+    assert(!dk_game.turn && dk_ranks[1].pending == 3u && dk_ranks[2].pending == 1u);
+    /* Visit all 30 cursor positions in both directions, then allow expiry. */
+    for (i = 0u; i < 1860u; ++i) {
+        assert(dk_game.phase == 21u);
+        turn_frame(i < 300u ? DK_RIGHT : i < 600u ? DK_LEFT : 0u, DK_JUMP, 0u);
+    }
+    assert(dk_game.phase == 20u && !dk_ranks[2].pending);
+    for (i = 0u; i < 128u; ++i) turn_frame(0u, 0u, 0u);
+    assert(dk_game.phase == 21u && dk_game.turn == 1u);
+    turn_frame(DK_RIGHT, 0u, 0u);
+    turn_frame(DK_RIGHT, DK_JUMP, 0u);
+    turn_frame(DK_RIGHT, 0u, 0u);
+    turn_frame(DK_RIGHT, DK_LEFT, 0u);
+    turn_frame(DK_RIGHT, DK_JUMP, 0u);
+    assert(dk_game.phase == 20u && !dk_ranks[1].pending);
+    assert(!memcmp(dk_ranks[1].name, "\x11\x10\x10", 3u));
+    turn_frame(0u, 0u, DK_COIN);
+    for (i = 1u; i < 128u; ++i) turn_frame(0u, 0u, 0u);
+    assert(dk_game.mode == DK_ATTRACT && dk_game.credits == 1u);
+    turn_frame(0u, 0u, 0u);
+    turn_frame(0u, 0u, 0u);
+    assert(dk_game.mode == DK_WAIT_START && !dk_game.no_credits);
+}
+
+/* Force the last-life decision with the bonus life already collected.
+ * Compare insertion immediately below, at and above every factory score,
+ * including 24-bit packed values and an earlier pending player dropped
+ * below fifth place by the second score. */
+static void test_rank_boundaries(void)
+{
+    static const uint32_t scores[] = {
+        0x000000u, 0x004299u, 0x004300u, 0x004301u, 0x005049u, 0x005050u,
+        0x005051u, 0x005949u, 0x005950u, 0x005951u, 0x006099u, 0x006100u,
+        0x006101u, 0x007649u, 0x007650u, 0x007651u, 0x010000u, 0x999999u
+    };
+    unsigned i, j, player;
+    for (i = 0u; i < sizeof scores / sizeof *scores; ++i) {
+        for (j = 0u; j < sizeof scores / sizeof *scores; ++j) {
+            boot(0x80u);
+            for (player = 0u; player < 2u; ++player) {
+                turn_frame(0u, 0u, DK_COIN);
+                turn_frame(0u, 0u, 0u);
+            }
+            turn_frame(0u, 0u, DK_START_TWO);
+            for (player = 0u; player < 2u; ++player) {
+                /* Dispatch after the active player has been restored. */
+                unsigned wait;
+                for (wait = 0u; dk_game.phase != 2u + 2u * player; ++wait) {
+                    assert(wait < 200u);
+                    turn_frame(0u, 0u, 0u);
+                }
+                assert(dk_game.turn == player);
+                set_score(player, scores[player ? j : i]);
+                cpu.memory[0x6228] = dk_game.active.lives = 1u;
+                cpu.memory[0x622d] = dk_game.active.extra_life = 1u;
+                cpu.memory[0x600a] = dk_game.phase = (uint8_t)(14u + player);
+                turn_frame(0u, 0u, 0u);
+                assert(dk_game.phase == 16u + player);
+            }
+            for (player = 0u; player < 194u; ++player) turn_frame(0u, 0u, 0u);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2771,7 +3005,12 @@ int main(int argc, char **argv)
     test_hammer_gap();
     record = trace != NULL;
     test_conveyor_route();
+    test_name_replay();
+    test_turn_replay();
     record = 0;
+    test_different_boards();
+    test_paired_scores();
+    test_rank_boundaries();
     test_rivets();
     test_rivet_pulses();
     test_rivet_jump();

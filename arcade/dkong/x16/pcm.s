@@ -11,7 +11,7 @@ source   = $32
 .segment "BSS"
 next_step: .res 1
 
-.segment "RODATA"
+.segment "PCM"
 steps:
     .incbin "walk.bin"
 .assert * - steps = 4 * 1024, error, "Expected four 1 KiB footfalls"
@@ -67,6 +67,11 @@ dk_pcm_stop:
 
 .proc upload
     jsr dk_pcm_stop
+    ; Input and game code can use any bank outside this IRQ-masked copy.
+    lda $00
+    pha
+    lda #PCM_BANK
+    sta $00
     ldy #0
 copy:
     ; Batch eight bytes so a simultaneous PSG ramp fits the tick budget.
@@ -79,5 +84,7 @@ copy:
     inc source+1
     dex
     bne copy
+    pla
+    sta $00
     rts
 .endproc

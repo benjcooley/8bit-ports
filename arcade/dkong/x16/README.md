@@ -21,14 +21,21 @@ load it in BASIC and type `RUN`. All assets are inside the PRG.
 | --- | --- | --- |
 | Coin | 5 or C | Select |
 | Start one player | 1 or Enter | Start |
+| Start two players with two credits | 2 | X |
 | Walk or climb | Arrows | D-pad |
-| Jump | Space | A, B or Y |
+| Jump or confirm a letter | Space | A, B or Y |
 | Restart at zero credits | R | |
 | Return to BASIC | Esc | Hold Select and Start for one second |
 
-The game starts in attract mode with zero credits. Invincibility is off.
-After the last life, press **R** to restart. The full game-over sequence,
-high-score entry and two-player handoff are still in progress.
+The game starts in attract mode with zero credits and invincibility off.
+Two players share the controls, alternating after each death. Each player
+keeps their own score, lives and stage.
+
+After GAME OVER, use **Left** and **Right** to choose letters and **Jump**
+to confirm. **RUB** erases a letter and **END** finishes the entry. With
+credits left, the game returns to the start prompt. Otherwise the attract
+loop resumes. The top five scores and initials survive new games until
+you reset with **R** or exit.
 
 For practice, run the following command and press **5**, then **1**.
 
@@ -43,19 +50,22 @@ ordinary lives again.
 
 ## How the package works
 
-[The loader](boot.s) stages the compressed blocks in banked RAM starting
-at bank 1. It expands the artwork into fixed RAM, copies it into VERA,
-then expands the resident program over the same temporary buffer.
-The bank window returns to bank 0 before the first KERNAL input call.
-The 37,683-byte build uses the following layout.
+[The packer](run.py) works backward through each block to find the
+smallest stream of literals and LZ matches. [The loader](boot.s) can
+stage the stream in banks 1 through 5. It expands each block at `$0A00`,
+copying the artwork into VERA and the samples into bank 6 before unpacking
+the resident program. The bank window returns to bank 0 before the first
+KERNAL call. During play, each PCM upload saves and restores the RAM bank.
+The 31,042-byte release uses the following layout.
 
 | Region | Use |
 | --- | --- |
 | CPU `$22–$3F` | Adapter scratch, shared with the loader at boot |
 | CPU `$40–$D3` | cc8b temporaries and static call frames |
 | CPU `$0801–$09FF` | BASIC stub and loader |
-| CPU `$0A00–$9485` | 35,462 bytes of resident code and constants |
-| CPU `$9486–$9DF8` | 2,419 bytes of zero-initialized state |
+| CPU `$0A00–$80CC` | 30,413 bytes of resident code and constants |
+| CPU `$80CD–$8A71` | 2,469 bytes of zero-initialized state |
+| Bank 6 `$A000–$BCFF` | 7,424 bytes of PCM samples |
 | VERA `$00000–$05FFF` | Characters, sprites, tile map and palette banks |
 | VERA `$1F9C0–$1FFFF` | PSG, active palette and sprite registers |
 
@@ -98,13 +108,19 @@ The input test stubs the KERNAL calls. The sound test checks the PSG
 ramps, footfall uploads, both call sequences, the 47 Hz peak and restart
 during a call. The display test compares 30 full frames against
 the desktop renderer at RGB444 precision. The package test executes the
-actual decompressor, checks both expanded blocks and compares 1,270
+actual decompressor, checks all three expanded blocks and compares 1,270
 snapshots of the game, actors, tiles and sprites against C through the
 first ladder climb. It supplies the two input bytes after device polling.
 It then expires the bonus timer to check that only practice survives.
-The measured peak after input was 59,357 cycles in active play and
-212,698 cycles for the initial board draw.
+For the normal build it sets the last life and a 6,200-point score, then
+checks GAME OVER, initial entry, the rankings and a new two-player start.
+The [native replay](../README.md#reference-and-test-boundaries) also earns
+a ranking through ordinary controls. Unpacking took 4,372,011 cycles.
+The measured peak after input was 59,092 cycles in active play and
+213,021 cycles for the initial board draw.
 
 A separate emulator run with R48 firmware verified the credit prompt,
 opening, first board, walking, jumping, restart, another start and exit
-to BASIC. Physical X16 hardware and a physical gamepad remain untested.
+to BASIC. A two-credit emulator run reached PLAYER II and the second
+opening after player one's death. Physical X16 hardware and a physical
+gamepad remain untested.

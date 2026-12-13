@@ -1,14 +1,14 @@
 # Donkey Kong arcade logic
 
-**[Unfinished · Current progress and next checkpoint](UNFINISHED.md)**
-
 [dkong_arcade.c](dkong_arcade.c) is a headless C99 translation of the
 1981 Nintendo US set 1 main program. It handles power-on, the rankings,
 scripted demo, title cycle, coin insertion, start prompt, one- and two-player
 setup, scoring and the opening climb. Play the girders and rivets, then
 ride the elevators and dodge the springs on level two. Level three adds
-conveyors, pies and retracting ladders. Losing a life plays the death
-animation and returns a solo player to the height screen for another turn.
+conveyors, pies and retracting ladders. In a two-player game the players take
+turns after each death. Each keeps their own score, lives, level and board.
+After the last turn, qualifying players can enter their initials in the
+top five. Rankings last until the cabinet is reset.
 
 ## Play on Commander X16
 
@@ -18,8 +18,9 @@ From the enclosing cc8b checkout, build and run the [single-file X16 port](x16/R
 python3 -B ports/arcade/dkong/x16/run.py
 ```
 
-Press **5** to insert a coin, **1** to start, **arrows** to move and
-**Space** to jump. Press **R** to restart or **Esc** to return to BASIC.
+Press **5** for a coin. Start with **1** for one player or insert two
+coins and press **2** for two players. Both use **arrows** to move and
+**Space** to jump. Press **R** to reset or **Esc** to return to BASIC.
 Add `--build-only` to create `build/dkong-x16/release/DKONG.PRG` without launching.
 
 ## Play the desktop preview
@@ -34,13 +35,22 @@ python3 -B ports/arcade/dkong/preview/run.py --fast
 Use **arrows** to move, **Space** to jump, **R** to restart and **Esc** to
 quit. Press **M** to mute or unmute [music and effects](preview/README.md#audio).
 Press **I** to toggle invincibility or launch with `--invincible`.
-Use **A** or `--attract` for the attract loop, then **5** and **1** to play.
+Use **A** or `--attract` to begin at zero credits. Coin and start keys
+match the X16 version.
 Omit `--fast` to see the credit prompt blink twice and hear the opening.
 To practice a 50 m board, use `--elevators --invincible` for level two
-or `--conveyors --invincible` for level three. The preview stops after
-your last life.
+or `--conveyors --invincible` for level three.
+
 The core runs as native C. The desktop adapter reads
 graphics, palettes, music tables and samples from the supplied archive.
+
+## Entering initials
+
+Use **Left** and **Right** to move the cursor and **Jump** to select up
+to three letters. **RUB** erases the last letter. **END** saves the name.
+Move left from A to reach END directly. If both scores qualify, player
+one enters initials first. The next screen asks for a start when credits
+remain or returns to the attract loop at zero credits.
 
 ## Hardware bindings
 
@@ -53,17 +63,47 @@ bindings release 1,358 bytes of
 presentation storage. Supply `EB_HW_ACTIONS` and
 `EB_HW_SYSTEM` for `dk_hw_frame(dip)`. The raw `dk_frame` entry remains
 available for original-board input traces. `EB_HW_AUDIO_COMMAND` delivers
-[ordered sound requests](UNFINISHED.md#audio-timing) to a target adapter.
+[ordered sound requests](#audio-timing) to a target adapter.
+
+## Audio timing
+
+Bind `EB_HW_AUDIO_COMMAND(id, value)` before including the C file. The
+adapter receives each trigger as it happens. Keep repeated commands in
+order, including those issued while draining the foreground task queue.
+
+| Command | When the game sends it | Value |
+| --- | --- | --- |
+| `DK_AUDIO_COIN` | On a new coin press outside play or a spring rebound | Initial counter 3 |
+| `DK_AUDIO_IMPACT` | Opening impacts, HELP poses, oil contact and player hits | Initial counter 3 |
+| `DK_AUDIO_TUNE` | Opening, height display, smash, rivets and board exits | Tune 1, 2, 5, 6, 7, 12, 13, 14 or 15 |
+| `DK_AUDIO_MUSIC` | On board setup, low bonus, hammer swing and expiry | Music 8 through 11, 3, 4 or the saved selection |
+| `DK_AUDIO_STEP`, `DK_AUDIO_JUMP`, `DK_AUDIO_FALL` | Footstep, takeoff, fatal fall or spring drop | Initial counter 3 |
+| `DK_AUDIO_REWARD` | Hammer pickup or award display | Initial counter 64 or 3 |
+| `DK_AUDIO_DEATH` | Start of death spin | Initial counter 3 |
+
+The footstep switch turns on one tick after `DK_AUDIO_STEP` and stays
+on for three ticks. The walk oscillator keeps running between triggers.
+Regular walking requests a step every 12 ticks, climbing up every 20
+and climbing down every 16.
+
+Holding a coin input, polling a counter, decrementing a timer and clearing
+state produce no commands. The counters run even without a binding. The
+tests check these requests and their order. The [desktop mixer](preview/README.md#audio)
+plays the supplied music and samples. Timed reference checks cover the
+five loops, silent elevator latch, rivets over music, the opening laugh and the complete heart
+sequence. The analog mix, other duets and some track transitions still
+need verification.
 
 ## Build and check
 
 Run from the enclosing cc8b checkout. The first command needs Python 3 and a C99
-compiler. The second also checks the original program supplied locally in
-`dkong.zip`. Use `--cc gcc-16` or `--cc clang` to select the host compiler.
+compiler. The second checks the original program in your local `dkong.zip`.
+The preview check also needs SDL2. Use `--cc gcc-16` or `--cc clang` to select the host compiler.
 
 ```sh
 python3 ports/arcade/dkong/tests/run.py
 python3 ports/arcade/dkong/tests/run.py ~/Downloads/dkong.zip
+python3 -B ports/arcade/dkong/preview/run.py --check
 ```
 
 For native execution, install Rust, ca65, ld65 and Pasmo. The following
@@ -141,7 +181,9 @@ clocks only once even when the idle loop repeats.
 | `$101F`, `$2207`, `$24EA`, `$25F2`, `$2AD3` | Conveyor setup, retracting ladders, pie launches, belt reversal and rider movement |
 | `$1087`, `$26FA`, `$29AF`, `$2E04` | Elevator setup, lift movement, platform contacts and spring trajectories |
 | `$1615..196A` | Heart, departure, collapse, reunion and level progression |
-| `$1E57`, `$1A07`, `$127C`, `$12F2` | Finish detection, timeout, death animation and solo retries |
+| `$1E57`, `$1A07`, `$127C` | Finish detection, timeout and death animation |
+| `$12F2..13C9`, `$196B` | Retry, game over, player handoff and board restoration |
+| `$13CA..1614` | Ranked scores, initials, cursor and registration timer |
 
 After draining the queue, read `dk_tiles` for the 1,024 tile IDs at
 `$7400..77FF`, `dk_sprites` for all 96 four-byte sprite records at
@@ -167,8 +209,15 @@ difference in the climb. Level three introduces the conveyors at 50 m.
 Kong rides the top belt back to the ladder before climbing away. The
 75 m card now leads to the elevators.
 
-The last life stops at phase 14, before the game-over decision. Player
-handoff, name entry, service mode and hardware DMA remain open.
+Phases 14 and 15 save the outgoing player. Phase 23 clears the field
+before phases 18 and 19 switch turns. A final death shows GAME OVER for
+192 ticks. Phases 20 and 21 handle qualifying scores. New ties take the
+higher place. The timer allows 30 counts of 62 ticks and each submission
+shows the updated table for 128 ticks.
+
+The port runs the game loop. The separate service program and cabinet DMA
+hardware are outside its scope. See the [X16 notes](x16/README.md) for
+sound approximations and hardware testing limits.
 
 ## Reference and test boundaries
 
@@ -182,7 +231,7 @@ Both local listings, `dkong_arcade.raw.asm` and `dkong_arcade.asm`,
 round-trip through `as8b` to the same 16 KiB image. Neither listing is
 needed to run the tests. The bank reader is local to [tests/run.py](tests/run.py).
 
-[tests/test_rom.c](tests/test_rom.c) compares 1,377,352 frames, including
+[tests/test_rom.c](tests/test_rom.c) compares 1,529,428 frames, including
 all 256 DIP settings with both start modes, a separate sweep of all 256
 initial interrupt counter values, all 65,536 pixel-coordinate pairs, cabinet
 switch edges, queue overflow, 1,600 score cases and 100 packed bonus values.
@@ -210,7 +259,18 @@ on the girders and 877 on the elevators, the player reaches the 75 m
 rivets with 20,100 points and four lives. From there the same replay
 clears the rivets in 1,845 ticks, level three's girders in 1,350 and the
 conveyors in 848. It reaches the level-three elevators with 39,900 points
-and four lives. These measurements use one foreground idle pass per tick.
+and four lives. The replay continues through four deaths, enters initials, confirms the
+ranking and inserts another coin. These measurements use one foreground
+idle pass per tick.
+
+A separate two-player replay follows six turns to the attract loop.
+Another test sets player one's saved progress to the level-three elevators
+and leaves player two at the opening. It follows four alternating turns
+through falls and barrel hits, checking each player's board and height.
+Additional tests inject 324 pairs of scores at the last-life decision to
+check ties, displaced entries and the cutoffs for all five places. A
+cocktail control test injects a tie at 6,100 points, exercises all thirty
+cursor positions, lets player one time out and submits player two's entry.
 
 Separate probes exercise all 65,536 rider positions, 50,880 airborne
 contacts, both jump widths over springs and every conveyor row. The jump
@@ -218,15 +278,15 @@ tests include overlapping fireballs and the two contact boxes at Kong's
 feet. Only girders award multiple hits on a single jump.
 
 With both the archive and `--native`, [tests/native.rs](tests/native.rs)
-replays eight original runs. Four cover the first 600 active ticks with
+replays nine original runs. Four cover the first 600 active ticks with
 both start modes at DIP values 0 and 255. One upright solo run follows
 a stationary player through the first hit, death and respawn. Two runs
-cover play through the level-three elevator spawn and two consecutive
-attract cycles. The last inserts a coin after the demo lights the oil
-drum, checks that the flame
-stays hidden and follows the blinking label through a second coin.
-Each linked target executes 30,049 frames, compares 27,884 complete tile and
-sprite snapshots, and checks 15,166 player and motion records. The archive-free
+cover the level-three route through registration and two consecutive
+attract cycles. Another inserts a coin after the demo lights the oil drum,
+checks that the flame stays hidden and follows the blinking label through
+a second coin. The final replay covers both players through game over.
+Each linked target executes 39,502 frames, compares 37,335 complete tile and
+sprite snapshots, and checks 20,877 player and motion records. The archive-free
 self-test also checks takeoff, landing, the first throw and level 22.
 
 ## Size and frame cost
@@ -237,10 +297,10 @@ were zero.
 
 | CPU | Code bytes | Constant bytes | Total bytes |
 | --- | ---: | ---: | ---: |
-| Z80 | 20,806 | 1,752 | 22,558 |
-| 6502 | 22,854 | 1,854 | 24,708 |
+| Z80 | 22,471 | 1,907 | 24,378 |
+| 6502 | 25,038 | 2,011 | 27,049 |
 
-The linked replay counts instructions and clocks for the 11,718 ticks that
+The linked replay counts instructions and clocks for the 13,122 ticks that
 **begin** in active play. This includes the test entry, interrupt logic,
 queue drain and one idle pass. The opening, death animation, video transfer
 and audio synthesis are outside the measurement. These figures describe
@@ -248,5 +308,5 @@ the tested routes and this compiler build.
 
 | CPU | Mean instructions | Clock unit | Mean | 95th percentile | Maximum |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Z80 | 2,533 | T-states | 22,672 | 33,871 | 48,322 |
-| 6502 | 3,484 | cycles | 10,384 | 15,257 | 21,989 |
+| Z80 | 2,500 | T-states | 22,342 | 33,511 | 48,322 |
+| 6502 | 3,475 | cycles | 10,346 | 15,133 | 21,991 |

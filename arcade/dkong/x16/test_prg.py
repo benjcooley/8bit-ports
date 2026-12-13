@@ -16,11 +16,12 @@ class Machine(Vera):
 
     def __init__(self):
         super().__init__()
-        self.banks = [bytearray(8192) for _ in range(6)]
+        self.banks = [bytearray(8192) for _ in range(run.PCM_BANK + 1)]
         self.loading = True
 
     def __getitem__(self, a):
         if 0xa000 <= a < 0xc000:
+            assert self.loading or self.ram[0] == run.PCM_BANK
             return self.banks[self.ram[0]][a - 0xa000]
         return super().__getitem__(a)
 
@@ -65,8 +66,8 @@ static void step(uint8_t stick, uint8_t switches)
 
 int main(void)
 {
-    printf("%zu %zu %zu %zu %zu\n", sizeof dk_game, sizeof dk_stage, sizeof dk_tiles,
-           sizeof dk_sprites, offsetof(dk_stage_t, timeout_phase));
+    printf("%zu %zu %zu %zu %zu %zu\n", sizeof dk_game, sizeof dk_stage, sizeof dk_tiles,
+           sizeof dk_sprites, offsetof(dk_stage_t, timeout_phase), offsetof(dk_game_t, score));
     dk_reset();
     step(0, 0);
     step(0, 0);
@@ -83,12 +84,49 @@ int main(void)
 """
 
 
+def check_unpack(prg, work):
+    """Exercise the linked decoder across each offset, page and bank boundary."""
+    labels = {name.lstrip("."): int(address, 16) for _, address, name in
+              (line.split() for line in (work / "boot.lbl").read_text().splitlines())}
+    # The unique prefix forces copies at each change of distance width.
+    # Long runs exercise overlap and the special 256-byte count.
+    prefix = bytes(range(16))
+    cases = [b"", b"A" * 3, b"A" * 257, b"xy" * 258, bytes(range(256)) * 2]
+    for distance in (32, 33, 256, 257, 2048, 2049):
+        cases.append(prefix.ljust(distance, b"\xff") + prefix)
+    for index, data in enumerate(cases):
+        bus = Machine()
+        bus.ram[0x801:0x801 + len(prg) - 2] = prg[2:]
+        base = labels["base"]
+        bus.ram[base:base + len(data) + 1] = b"\xa5" * (len(data) + 1)
+        stream = run.pack(data)
+        # Offset each test so that different control and payload bytes
+        # straddle the bank boundary and the block ends in bank 2.
+        split = 1 + index % (len(stream) - 1)
+        bus.banks[1][-split:] = stream[:split]
+        bus.banks[2][:len(stream)-split] = stream[split:]
+        bus.ram[0] = 1
+        src = labels["src"]
+        bus.ram[src:src+2] = (0xc000 - split).to_bytes(2, "little")
+        cpu = MPU(memory=bus, pc=labels["unpack"])
+        cpu.sp = 0xfd
+        bus.ram[0x1fe:0x200] = b"\xfe\xff"
+        while cpu.pc != 0xffff:
+            assert cpu.processorCycles < 200000
+            cpu.step()
+        assert bus.ram[base:base + len(data) + 1] == data + b"\xa5"
+        assert cpu.sp == 0xff and bus.ram[0] == 2
+        assert cpu.WordAt(src) == 0xa000 + len(stream) - split
+        assert cpu.WordAt(labels["dst"]) == base + len(data)
+
+
 def verify(archive, work, invincible=False):
     program = run.build(archive, work, invincible=invincible)
     work = program.parents[1]
     prg = program.read_bytes()
     assert prg[:2] == b'\x01\x08' and prg[6:12] == b'\x9e2061\0'
     assert 0x801 + len(prg) - 2 <= 0x9f00
+    check_unpack(prg, work)
     labels = {name.lstrip("."): int(address, 16) for _, address, name in
               (line.split() for line in (work / "game.lbl").read_text().splitlines())}
     bus = Machine()
@@ -102,17 +140,20 @@ def verify(archive, work, invincible=False):
             cpu.step()
         return cpu.processorCycles - start
 
-    until("dk_boot", 5000000)
+    boot_cycles = until("dk_boot", 5000000)
     game = (work / "game.bin").read_bytes()
     assert bus.ram[0xa00:0xa00 + len(game)] == game
     assert bus.vram[:0x6000] == video.assets(archive)[0][1]
+    samples = (work / "walk.bin").read_bytes() + (work / "call.bin").read_bytes()
+    assert bus.banks[run.PCM_BANK] == samples.ljust(8192, b"\0")
     assert bus.ram[0:2] == bytes(2) and not any(bus.banks[0])
+    print(f"Unpacked graphics, banked PCM and resident game in {boot_cycles} cycles.")
     bus.loading = False
     (work / "oracle.c").write_text(ORACLE)
     subprocess.run(["cc", "-std=c99", "-O2", "-I", run.ROOT / "compiler/include",
                     "-I", run.GAME.parent, "oracle.c", "-o", "oracle"], check=True, cwd=work)
     sizes, records = subprocess.check_output([work / "oracle"]).split(b"\n", 1)
-    *sizes, timeout_offset = map(int, sizes.split())
+    *sizes, timeout_offset, score_offset = map(int, sizes.split())
     fields = dict(zip(("dk_game", "dk_stage", "dk_tiles", "dk_sprites"), sizes))
     stride = 2 + sum(fields.values())
     assert len(records) % stride == 0
@@ -128,6 +169,7 @@ def verify(archive, work, invincible=False):
             phase = bus.ram[labels["DK_PHASE"]]
             mode = bus.ram[labels["DK_MODE"]]
             cycles = until("dk_ready", 300000)
+            assert bus.ram[0:2] == bytes(2)
             # The one-off board draw runs at the end of the height card.
             # It may borrow one refresh, which the polling loop catches up
             # on during the spawn delay. Keep the steady-state budget strict.
@@ -158,6 +200,51 @@ def verify(archive, work, invincible=False):
     until("dk_ready", 300000)
     assert bus.ram[labels["DK_PHASE"]] == (12 if invincible else 13)
     print("Timeout survived in practice." if invincible else "Timeout started normal death.")
+
+    if invincible:
+        return
+
+    # Finish this death as the last life with a qualifying score. The
+    # independent native replay also earns a place without injecting state.
+    bus.ram[labels["DK_LIVES"]] = 1
+    score = labels["dk_game"] + score_offset
+    bus.ram[score:score+4] = (0x006200).to_bytes(4, "little")
+
+    def tick(buttons=0, switches=0):
+        bus.ram[labels["dk_input_buttons"]] = buttons
+        bus.ram[labels["dk_input_system"]] = switches
+        cpu.pc = labels["dk_tick"]
+        until("dk_ready", 300000)
+        assert bus.ram[0:2] == bytes(2)
+        return bus.ram[labels["DK_PHASE"]]
+
+    for _ in range(310):
+        if tick() == 16:
+            break
+    else:
+        raise AssertionError("GAME OVER did not appear")
+    assert bus.ram[labels["dk_tiles"] + 0x296] == 0x17  # G
+    for _ in range(191):
+        assert tick() == 16
+    assert tick() == 20 and tick() == 21
+    # Let the cursor settle on A, choose it, wrap left to END and submit.
+    for buttons in (0, 16, 0, 2, 0):
+        assert tick(buttons) == 21
+    assert tick(16) == 20
+    for _ in range(128):
+        tick()
+    assert bus.ram[labels["DK_MODE"]] == 1
+    tick(switches=0x80)
+    tick()
+    assert bus.ram[labels["DK_MODE"]] == 2
+    assert bus.ram[labels["dk_tiles"] + 0x1f6] == 0x11  # A in second place
+    tick(switches=0x80)
+    tick()
+    for _ in range(4):
+        tick(switches=8)
+    assert bus.ram[labels["DK_MODE"]] == 3 and bus.ram[labels["DK_CREDITS"]] == 0
+    assert bus.ram[0xa00:0xa00 + len(game)] == game
+    print("GAME OVER, initials, rankings, attract and a new two-player start passed.")
 
 
 if __name__ == "__main__":

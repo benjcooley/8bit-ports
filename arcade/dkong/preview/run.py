@@ -67,7 +67,7 @@ def main():
     modes.add_argument("--fast", action="store_true", help="fast-forward through the opening")
     modes.add_argument("--elevators", action="store_true", help="start at level two's 50 m card")
     modes.add_argument("--conveyors", action="store_true", help="start at level three's 50 m card")
-    modes.add_argument("--attract", action="store_true", help="wait for a coin and Start (5 then 1)")
+    modes.add_argument("--attract", action="store_true", help="start at zero credits (5 then 1, or 5 twice then 2)")
     modes.add_argument("--check", action="store_true", help="check graphics and audio without a window or speakers")
     parser.add_argument("--mute", action="store_true", help="skip audio loading and playback")
     parser.add_argument("--invincible", action="store_true", help="start with invincibility on (I toggles)")

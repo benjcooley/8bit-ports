@@ -58,7 +58,7 @@ def main():
 
     # Every make and break code from neutral, including unmapped keys.
     movement = {89: 1, 79: 2, 83: 4, 84: 8, 61: 16}
-    switches = {6: 128, 48: 128, 2: 4, 43: 4}
+    switches = {6: 128, 48: 128, 2: 4, 43: 4, 3: 8}
     for key in range(256):
         assert tick(entry="init") == NEUTRAL
         expected = (movement.get(key, 0), switches.get(key, 0), key == 110, key == 20)
@@ -80,10 +80,16 @@ def main():
     assert tick(6, 48) == (0, 128, 0, 0)  # 5 and C
     assert tick(6 | 128) == (0, 128, 0, 0)
     assert tick(48 | 128) == NEUTRAL
-    assert tick(2, 2 | 128) == (0, 4, 0, 0)  # four-tick Start pulse
-    for _ in range(3):
-        assert tick() == (0, 4, 0, 0)
-    assert tick() == NEUTRAL
+    for key in (2, 43, 3):
+        pulse = (0, switches[key], 0, 0)
+        assert tick(key, key | 128) == pulse
+        for _ in range(3):
+            assert tick() == pulse
+        assert tick() == NEUTRAL
+    assert tick(2, 3) == (0, 12, 0, 0)  # Core rejects both Start switches together.
+    assert tick(2 | 128) == (0, 8, 0, 0)
+    assert tick(3 | 128, 2) == (0, 4, 0, 0)
+    assert tick(entry="init") == NEUTRAL
     assert tick(20) == (0, 0, 0, 1)
     assert tick(20) == NEUTRAL  # R repeat
     assert tick(20 | 128, 20) == (0, 0, 0, 1)
@@ -91,15 +97,24 @@ def main():
     assert tick() == (0, 0, 1, 0)  # Escape sticks until reset
     assert tick(entry="stop") == NEUTRAL
 
-    # Sweep the first pad byte with A released and pressed.
+    # Sweep the first pad byte with every combination of A and X.
     for pad in range(256):
-        for second in (0, 128):
+        for second in (0, 64, 128, 192):
             assert tick(entry="init") == NEUTRAL
             buttons = (pad & 3) | ((pad & 4) << 1) | ((pad & 8) >> 1)
-            if second or pad & 0xc0:
+            if second & 128 or pad & 0xc0:
                 buttons |= 16
-            system = {0: 0, 16: 4, 32: 128, 48: 0}[pad & 48]
+            system = {0: 8 if second & 64 else 0, 16: 4, 32: 128, 48: 0}[pad & 48]
             assert tick(pad=pad, second=second) == (buttons, system, 0, 0), (pad, second)
+
+    assert tick(entry="init") == NEUTRAL
+    assert tick(pad=32) == (0, 128, 0, 0)
+    assert tick() == NEUTRAL
+    assert tick(pad=32) == (0, 128, 0, 0)
+    assert tick(second=64) == (0, 8, 0, 0)
+    for _ in range(3):
+        assert tick() == (0, 8, 0, 0)
+    assert tick() == NEUTRAL
 
     # Select + Start must not trigger either switch on a staggered release.
     assert tick(entry="init") == NEUTRAL
@@ -110,7 +125,7 @@ def main():
     for _ in range(59):
         assert tick(pad=48) == NEUTRAL
     assert tick(pad=48) == (0, 0, 1, 0)
-    print("X16 input passed 256 key events, 512 pad combinations and held/released controls")
+    print("X16 input passed 256 key events, 1024 pad combinations and held/released controls")
 
 
 if __name__ == "__main__":

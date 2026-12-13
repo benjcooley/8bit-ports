@@ -9,7 +9,7 @@ its own graphics, sound, input and timing code.
 | Title | Current checkpoint | Inspect |
 | --- | --- | --- |
 | [Pac-Man](arcade/pacman/README.md) | Playable on desktop and Commander X16 | [Source](arcade/pacman/pacman_arcade.c) |
-| [Donkey Kong](arcade/dkong/UNFINISHED.md) | Unfinished. [Play on Commander X16](arcade/dkong/x16/README.md) or [desktop](arcade/dkong/preview/README.md). Game over and player handoff remain open. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
+| [Donkey Kong](arcade/dkong/README.md) | Playable on [Commander X16](arcade/dkong/x16/README.md) and [desktop](arcade/dkong/preview/README.md). All four boards, alternating two-player games and high-score entry. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
 | [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Inputs, sound commands, spawn and the first active-play interrupt. Movement remains open. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
 | [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. Both starts reach stage announcements, including challenge stages. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
 

@@ -165,6 +165,23 @@ typedef struct {
 
 static dk_stage_t dk_stage;
 static dk_game_t dk_game;
+
+/* $6100..61A9. Positions, rank labels, padding and display digits are
+ * derived when drawn. Only these eight bytes travel with a score. */
+typedef struct {
+    uint32_t score;             /* six packed decimal digits */
+    uint8_t name[3];            /* tile codes */
+    uint8_t pending;            /* 1 or 3 until the player signs, then 0 */
+} dk_rank_t;
+
+typedef struct {
+    uint8_t repeat, hidden, blink, seconds, ticks;
+    uint8_t cursor, length, row;
+} dk_entry_t;
+
+static dk_rank_t dk_ranks[5];
+static dk_entry_t dk_entry;
+
 /* Tile offsets retain the original column order. Ladder removal reads
  * the same tile store that receives the drawing commands. */
 #if defined(EB_HW_TILE_WRITE) != defined(EB_HW_TILE_READ)
@@ -348,18 +365,72 @@ static void dk_switches(uint8_t dip)
     dk_game.one_price = dk_game.coins_needed;
 }
 
+/* $025A, $3565. A power-on reset restores the five factory scores.
+ * A new credit or a player change must leave the table alone. */
+static void dk_seed_rankings(void)
+{
+    static const uint16_t seed[5] = {0x7650u, 0x6100u, 0x5950u, 0x5050u, 0x4300u};
+    uint8_t i;
+    for (i = 0u; i < 5u; ++i) {
+        dk_ranks[i].score = seed[i];
+        dk_ranks[i].pending = 0u;
+        dk_ranks[i].name[0] = 0x10u;
+        dk_ranks[i].name[1] = 0x10u;
+        dk_ranks[i].name[2] = 0x10u;
+    }
+}
+
+/* $056B..059A. Work from the least significant digit so the shift
+ * always extracts the low nibble. */
+static void dk_write_digits(uint16_t at, uint32_t value)
+{
+    uint8_t count = 6u;
+    do {
+        EB_HW_TILE_WRITE(at, (uint8_t)(value & 15u));
+        at += 32u;
+        value >>= 4;
+    } while (--count != 0u);
+}
+
+/* The five score rows are two tiles apart. The editable initials
+ * occupy the first three positions of a twelve-space name field. */
+static void dk_draw_rank(uint8_t row)
+{
+    static const uint8_t suffix[10] = {
+        0x23u, 0x24u, 0x1eu, 0x14u, 0x22u, 0x14u, 0x24u, 0x18u, 0x24u, 0x18u
+    };
+    uint8_t column;
+    uint8_t pair = (uint8_t)(row * 2u);
+    uint16_t at = 0x394u + pair;
+    EB_HW_TILE_WRITE(at, row + 1u);
+    EB_HW_TILE_WRITE(at - 32u, suffix[pair]);
+    EB_HW_TILE_WRITE(at - 64u, suffix[pair + 1u]);
+    EB_HW_TILE_WRITE(at - 96u, 0x10u);
+    EB_HW_TILE_WRITE(at - 128u, 0x10u);
+    dk_write_digits(at - 320u, dk_ranks[row].score);
+    EB_HW_TILE_WRITE(at - 352u, 0x10u);
+    EB_HW_TILE_WRITE(at - 384u, 0x10u);
+    at -= 416u;
+    for (column = 0u; column < 12u; ++column) {
+        uint8_t tile = 0x10u;
+        if (column < 3u) tile = dk_ranks[row].name[column];
+        EB_HW_TILE_WRITE(at, tile);
+        at -= 32u;
+    }
+}
+
 /* $05E9. Rows run from right to left in memory. The caption index
  * maps message IDs to a two-byte tile offset and a terminated run.
  * $14..18 are the five ranking rows, seeded from $3565 on reset. */
 static void dk_message(uint8_t id)
 {
-    static const uint8_t offset[32] = {
-        0x01u, 0x00u, 0x0eu, 0x1bu, 0x28u, 0x35u, 0x00u, 0x42u,
-        0x00u, 0x5cu, 0x73u, 0x00u, 0x8bu, 0x00u, 0x00u, 0x00u,
-        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
-        0x00u, 0x92u, 0x00u, 0xaau, 0xb9u, 0x00u, 0xccu, 0xd5u,
+    static const uint16_t offset[32] = {
+        0x001u, 0x000u, 0x00eu, 0x01bu, 0x028u, 0x035u, 0x000u, 0x042u,
+        0x000u, 0x05cu, 0x073u, 0x000u, 0x08bu, 0x0f0u, 0x104u, 0x10cu,
+        0x11bu, 0x131u, 0x147u, 0x15fu, 0x000u, 0x000u, 0x000u, 0x000u,
+        0x000u, 0x092u, 0x172u, 0x0aau, 0x0b9u, 0x000u, 0x0ccu, 0x0d5u,
     };
-    static const uint8_t caption[240] = {
+    static const uint8_t caption[398] = {
         0u,
         /* Game over */
         0x96u, 0x02u, 0x17u, 0x11u, 0x1du, 0x15u, 0x10u, 0x10u, 0x1fu, 0x26u,
@@ -406,26 +477,38 @@ static void dk_message(uint8_t id)
         0x7du, 0x03u, 0x1eu, 0x19u, 0x1eu, 0x24u, 0x15u, 0x1eu, 0x14u, 0x1fu,
         0x10u, 0x1fu, 0x16u, 0x10u, 0x11u, 0x1du, 0x15u, 0x22u, 0x19u, 0x13u,
         0x11u, 0x10u, 0x19u, 0x1eu, 0x13u, 0x2bu, 0x3fu,
+        /* Name registration */
+        0x06u, 0x03u, 0x1eu, 0x11u, 0x1du, 0x15u, 0x10u, 0x22u, 0x15u, 0x17u,
+        0x19u, 0x23u, 0x24u, 0x22u, 0x11u, 0x24u, 0x19u, 0x1fu, 0x1eu, 0x3fu,
+        /* Name */
+        0x88u, 0x02u, 0x1eu, 0x11u, 0x1du, 0x15u, 0x2eu, 0x3fu,
+        /* Underline */
+        0xe9u, 0x01u, 0x2du, 0x2du, 0x2du, 0x10u, 0x10u, 0x10u, 0x10u, 0x10u,
+        0x10u, 0x10u, 0x10u, 0x10u, 0x3fu,
+        /* A to J */
+        0x0bu, 0x03u, 0x11u, 0x10u, 0x12u, 0x10u, 0x13u, 0x10u, 0x14u, 0x10u,
+        0x15u, 0x10u, 0x16u, 0x10u, 0x17u, 0x10u, 0x18u, 0x10u, 0x19u, 0x10u,
+        0x1au, 0x3fu,
+        /* K to T */
+        0x0du, 0x03u, 0x1bu, 0x10u, 0x1cu, 0x10u, 0x1du, 0x10u, 0x1eu, 0x10u,
+        0x1fu, 0x10u, 0x20u, 0x10u, 0x21u, 0x10u, 0x22u, 0x10u, 0x23u, 0x10u,
+        0x24u, 0x3fu,
+        /* U to Z, punctuation, erase and end */
+        0x0fu, 0x03u, 0x25u, 0x10u, 0x26u, 0x10u, 0x27u, 0x10u, 0x28u, 0x10u,
+        0x29u, 0x10u, 0x2au, 0x10u, 0x2bu, 0x10u, 0x2cu, 0x44u, 0x45u, 0x46u,
+        0x47u, 0x48u, 0x10u, 0x3fu,
+        /* Registration timer */
+        0xf2u, 0x02u, 0x22u, 0x15u, 0x17u, 0x19u, 0x10u, 0x24u, 0x19u, 0x1du,
+        0x15u, 0x10u, 0x10u, 0x30u, 0x03u, 0x00u, 0x31u, 0x10u, 0x3fu,
+        /* Registration complete */
+        0x72u, 0x03u, 0x29u, 0x1fu, 0x25u, 0x22u, 0x10u, 0x1eu, 0x11u, 0x1du,
+        0x15u, 0x10u, 0x27u, 0x11u, 0x23u, 0x10u, 0x22u, 0x15u, 0x17u, 0x19u,
+        0x23u, 0x24u, 0x15u, 0x22u, 0x15u, 0x14u, 0x42u, 0x3fu,
     };
-    static const uint8_t ranking[55] = {
-        0x01u, 0x23u, 0x24u, 0x10u, 0x10u, 0x00u, 0x00u, 0x07u, 0x06u, 0x05u, 0x00u,
-        0x02u, 0x1eu, 0x14u, 0x10u, 0x10u, 0x00u, 0x00u, 0x06u, 0x01u, 0x00u, 0x00u,
-        0x03u, 0x22u, 0x14u, 0x10u, 0x10u, 0x00u, 0x00u, 0x05u, 0x09u, 0x05u, 0x00u,
-        0x04u, 0x24u, 0x18u, 0x10u, 0x10u, 0x00u, 0x00u, 0x05u, 0x00u, 0x05u, 0x00u,
-        0x05u, 0x24u, 0x18u, 0x10u, 0x10u, 0x00u, 0x00u, 0x04u, 0x03u, 0x00u, 0x00u,
-    };
-    uint8_t i, next, tile;
-    uint16_t at;
+    uint8_t tile;
+    uint16_t at, next;
     if (id >= 0x14u && id <= 0x18u) {
-        uint8_t row = (uint8_t)(id - 0x14u);
-        at = 0x394u + row * 2u;
-        next = (uint8_t)(row * 11u);
-        for (i = 0u; i < 25u; ++i) {
-            tile = 0x10u;
-            if (i < 11u) tile = ranking[next++];
-            EB_HW_TILE_WRITE(at, tile);
-            at -= 32u;
-        }
+        dk_draw_rank((uint8_t)(id - 0x14u));
         return;
     }
     if (id >= 32u) return;
@@ -488,6 +571,7 @@ static void dk_startup(uint8_t dip)
     dk_game.active.lives = 1u;
     dk_draw_up(1u);
     dk_switches(dip);
+    dk_seed_rankings();
     dk_game.mode = DK_ATTRACT;
     dk_game.screen = 1u;
     dk_enqueue(DK_TEXT, 4u);
@@ -3555,17 +3639,179 @@ static void dk_death(void)
                        dk_stage.death_tile, dk_stage.death_color);
 }
 
-/* $12F2..1307, $1334. Another life on the same board skips the
- * opening and keeps the height. Last-life and player handoff follow
- * separate branches that still need the remaining game-over logic. */
+/* $13CA. The original bubbles a 25-byte display record up from the
+ * bottom of the table. An equal score moves ahead of the older one.
+ * Keep the owner attached until both players have finished. */
+static void dk_rank_score(void)
+{
+    uint32_t score = dk_game.score[dk_game.turn];
+    uint8_t row = 4u;
+    if (score < dk_ranks[row].score) return;
+    while (row && score >= dk_ranks[row - 1u].score) {
+        dk_ranks[row] = dk_ranks[row - 1u];
+        --row;
+    }
+    dk_ranks[row].score = score;
+    dk_ranks[row].pending = dk_game.turn ? 3u : 1u;
+    dk_ranks[row].name[0] = 0x10u;
+    dk_ranks[row].name[1] = 0x10u;
+    dk_ranks[row].name[2] = 0x10u;
+}
+
+/* $12F2..138E. Preserve board and height across a handoff. A retry
+ * without a handoff skips the opening and the PLAYER n card. */
 static void dk_retry(void)
 {
-    if (dk_game.active.lives <= 1u) return;
+    uint16_t at;
+    uint8_t column, row;
     dk_silence();
     dk_game.active.new_game = 0u;
     --dk_game.active.lives;
-    dk_game.saved[0] = dk_game.active;
-    dk_game.phase = dk_game.two_player ? 23u : 8u;
+    dk_game.saved[dk_game.turn] = dk_game.active;
+    if (dk_game.active.lives) {
+        if (dk_game.turn ? dk_game.saved[0].lives : dk_game.two_player)
+            dk_game.phase = 23u;
+        else dk_game.phase = 8u;
+        return;
+    }
+
+    dk_rank_score();
+    /* $1826. Clear fourteen columns behind the game-over caption. */
+    at = 0x2d4u;
+    if (dk_game.two_player) {
+        dk_enqueue(DK_TEXT, (uint8_t)(2u + dk_game.turn));
+        --at;
+    }
+    for (column = 0u; column < 14u; ++column) {
+        for (row = 0u; row < 5u; ++row) EB_HW_TILE_WRITE(at + row, 0x10u);
+        at -= 32u;
+    }
+    dk_enqueue(DK_TEXT, 0u);
+    dk_game.wait_high = 192u;
+    dk_game.phase = (uint8_t)(16u + dk_game.turn);
+}
+
+/* $141E. Scan for player one before player two, even if player two
+ * placed higher. A later score can have pushed the first off the list. */
+static void dk_check_rankings(void)
+{
+    uint8_t owner, row, id;
+    dk_draw_credits();
+    if (--dk_game.wait_high) return;
+    dk_clear_field();
+    dk_game.turn = dk_game.score_player = 0u;
+    for (owner = 1u; owner <= 3u; owner += 2u) {
+        for (row = 0u; row < 5u; ++row) {
+            if (dk_ranks[row].pending != owner) continue;
+            dk_entry.row = row;
+            dk_game.turn = dk_game.score_player = (uint8_t)(owner >> 1);
+            dk_game.phase = 21u;
+            for (id = 0x0du; id <= 0x18u; ++id) dk_enqueue(DK_TEXT, id);
+            return;
+        }
+    }
+    dk_game.mode = DK_ATTRACT;
+    dk_game.no_credits = 1u;
+    dk_game.phase = 0u;
+}
+
+/* $15FA, $360F. A single ring of thirty choices spans three rows.
+ * Left and right cross row boundaries as well as wrapping at the ends. */
+static void dk_name_cursor(void)
+{
+    uint8_t column = dk_entry.cursor;
+    uint8_t y = 0x5cu;
+    while (column >= 10u) {
+        column -= 10u;
+        y += 16u;
+    }
+    EB_HW_SPRITE_WRITE(29u, (uint8_t)(0x3bu + (column << 4)), y, 0x72u, 0x0cu);
+}
+
+/* $15C6. Three editable letters sit at the start of the name field.
+ * Show the completed table for 128 frames before looking for another
+ * player. The second scan also handles a coin inserted during entry. */
+static void dk_register_name(void)
+{
+    uint8_t i;
+    uint8_t row = dk_entry.row;
+    dk_ranks[row].pending = 0u;
+    for (i = 0u; i < 3u; ++i)
+        dk_ranks[row].name[i] = EB_HW_TILE_READ(0x1e8u - (uint16_t)i * 32u);
+    dk_game.wait_high = 128u;
+    dk_game.phase = 20u;
+    for (i = 0x14u; i <= 0x18u; ++i) dk_enqueue(DK_TEXT, i);
+    dk_enqueue(DK_TEXT, 0x1au);
+}
+
+/* $1486..15F9. The first frame also counts toward the 62-tick
+ * second. Jump is edge triggered. Holding a direction repeats every
+ * ten frames, releasing it arms an immediate step on the next press. */
+static void dk_enter_initials(void)
+{
+    uint8_t seconds, tens, repeat;
+    dk_draw_credits();
+    if (!dk_game.wait_high) {
+        dk_game.palette = 0u;
+        dk_game.wait_high = 1u;
+        dk_entry.repeat = 10u;
+        dk_entry.hidden = 0u;
+        dk_entry.blink = 16u;
+        dk_entry.seconds = 30u;
+        dk_entry.ticks = 62u;
+        dk_entry.cursor = dk_entry.length = 0u;
+        dk_name_cursor();
+    }
+    if (!--dk_entry.ticks) {
+        dk_entry.ticks = 62u;
+        if (!--dk_entry.seconds) {
+            dk_register_name();
+            return;
+        }
+        seconds = dk_entry.seconds;
+        tens = 0u;
+        while (seconds >= 10u) {
+            ++tens;
+            seconds -= 10u;
+        }
+        EB_HW_TILE_WRITE(0x152u, seconds);
+        EB_HW_TILE_WRITE(0x172u, tens);
+    }
+
+    repeat = dk_entry.repeat;
+    dk_entry.repeat = 10u;
+    if (dk_game.input & DK_JUMP_EDGE) {
+        if (dk_entry.cursor == 29u) {
+            dk_register_name();
+            return;
+        }
+        if (dk_entry.cursor == 28u) {
+            if (dk_entry.length) --dk_entry.length;
+            EB_HW_TILE_WRITE(0x1e8u - (uint16_t)dk_entry.length * 32u, 0x10u);
+        } else if (dk_entry.length < 3u) {
+            EB_HW_TILE_WRITE(0x1e8u - (uint16_t)dk_entry.length * 32u,
+                             (uint8_t)(0x11u + dk_entry.cursor));
+            ++dk_entry.length;
+        }
+    } else if (!(dk_game.input & (DK_RIGHT | DK_LEFT))) {
+        dk_entry.repeat = 1u;
+    } else if (--repeat) {
+        dk_entry.repeat = repeat;
+    } else {
+        if (dk_game.input & DK_LEFT) {
+            if (!dk_entry.cursor) dk_entry.cursor = 30u;
+            --dk_entry.cursor;
+        } else if (++dk_entry.cursor == 30u) dk_entry.cursor = 0u;
+        dk_name_cursor();
+    }
+
+    /* The blink uses six blank score digits from the power-on table. */
+    if (!--dk_entry.blink) {
+        dk_entry.blink = 16u;
+        dk_entry.hidden ^= 1u;
+        dk_write_digits(0x254u + dk_entry.row * 2u,
+                        dk_entry.hidden ? 0xaaaaaau : dk_ranks[dk_entry.row].score);
+    }
 }
 
 /* $123C. The life counter excludes the player now on the board. */
@@ -3652,13 +3898,13 @@ static void dk_prepare_turn(void)
     switch (dk_game.phase) {
     case 0:
         dk_clear_screen();
-        dk_game.coin_sound = 0u;
+        dk_silence();
         dk_game.phase = dk_game.turn == 0u ? 1u : 3u;
         break;
     case 1:
     case 3:
         dk_game.active = dk_game.saved[dk_game.turn];
-        dk_game.screen = 1u; /* First entry in the stage sequence. */
+        dk_game.screen = dk_boards[dk_game.active.stage_index];
         dk_game.wait_high = 120u;
         if (dk_game.turn != 0u) dk_game.phase = 4u;
         else if (dk_game.two_player != 0u) dk_game.phase = 2u;
@@ -3669,6 +3915,7 @@ static void dk_prepare_turn(void)
         break;
     case 2:
     case 4:
+        dk_game.palette = 0u;
         dk_draw_up(2u);
         dk_enqueue(DK_TEXT, dk_game.phase == 2u ? 2u : 3u);
         dk_enqueue(DK_SHOW_SCORE, 1u);
@@ -3696,10 +3943,30 @@ static void dk_prepare_turn(void)
     case 11: dk_spawn(); break;
     case 12: dk_play_frame(); break;
     case 13: dk_death(); break;
-    case 14: dk_retry(); break;
+    case 14:
+    case 15: dk_retry(); break;
+    case 16:
+    case 17:
+        /* $138F. The score check consumes the restored tick. */
+        if (--dk_game.wait_high) return;
+        dk_game.wait_high = 1u;
+        dk_game.phase = dk_game.saved[dk_game.turn ^ 1u].lives ? 23u : 20u;
+        break;
+    case 18:
+    case 19:
+        dk_game.turn ^= 1u;
+        dk_game.score_player = dk_game.turn;
+        dk_game.phase = 0u;
+        break;
+    case 20: dk_check_rankings(); break;
+    case 21: dk_enter_initials(); break;
     case 22:
         if (dk_game.screen == 4u) dk_rivet_clear();
         else dk_climb_clear();
+        break;
+    case 23: /* $196B. One blank field precedes the input change. */
+        dk_clear_screen();
+        dk_game.phase = (uint8_t)(18u + dk_game.turn);
         break;
     }
 }
@@ -3767,18 +4034,10 @@ void dk_hw_frame(uint8_t dip)
 }
 #endif
 
-/* $056B..059A. Work from the least significant digit so the shift
- * always extracts the low nibble. */
 static void dk_draw_score(uint8_t id)
 {
-    uint8_t count = 6u;
     uint16_t at = id == 0u ? 0x2e1u : (id == 1u ? 0x081u : 0x1a1u);
-    uint32_t value = id == 2u ? dk_game.high_score : dk_game.score[id];
-    do {
-        EB_HW_TILE_WRITE(at, (uint8_t)(value & 15u));
-        at += 32u;
-        value >>= 4;
-    } while (--count != 0u);
+    dk_write_digits(at, id == 2u ? dk_game.high_score : dk_game.score[id]);
 }
 
 /* $06B8. An in-play caller can subtract the current life from the

@@ -21,15 +21,37 @@ regions from the sound data. All gameplay runs in the [C core](../dkong_arcade.c
 
 Press **A** or use `--attract` to start with the rankings, watch the
 scripted demo and see the title screen. Press **5** or **C** for a coin,
-then **1** or **Enter** for one player. The demo ignores gameplay inputs
-and invincibility. Inserting a coin interrupts any part of the demo.
+then **1** or **Enter** for one player. For two players, insert two
+coins and press **2**. Players alternate after a death and share the
+upright controls. Each keeps their own score, lives and stage. The demo
+ignores gameplay inputs and invincibility. Inserting a coin interrupts
+any part of the demo.
 The rankings stay still for 512 frames. After a credit, the active player
 label alternates between visible and blank every 16 frames.
 
 By default the adapter inserts a coin, shows two full **1UP** blink cycles
 and presses one-player Start. Press **1** or **Enter** to start sooner.
-Use **F** or `--fast` to skip to the first spawn. The arrow
-keys walk and climb, **Space** jumps, **R** restarts and **Esc** exits.
+Inserting a second coin during the prompt cancels automatic Start.
+Use **F** or `--fast` to skip to the first spawn. **R** restarts and
+**Esc** exits. The first connected SDL game controller can share the
+keyboard controls.
+
+| Action | Keyboard | SDL game controller |
+| --- | --- | --- |
+| Coin | 5 or C | Back or Select |
+| Start one player | 1 or Enter | Start |
+| Start two players | 2 | Top face button (SDL Y, SNES X) |
+| Walk or climb | Arrows | D-pad |
+| Jump or select a letter | Space | Bottom, right or left face button |
+
+After **GAME OVER**, players with a top-five score can register up to
+three initials. Use **Left** and **Right** to move over the letters
+and **Jump** to select. Select **RUB** to erase or **END** to finish.
+Left from A wraps directly to END. If both qualify, player one signs
+first. The game returns to the credit prompt if a coin remains or the
+attract loop otherwise. Rankings stay in memory across credited games.
+**R** and **A** reset the cabinet and restore the original table.
+
 Walk right from spawn to the first full ladder at X = 203 and hold **Up**.
 If you stay still, the opening blue barrel hits you. After the death
 animation the core returns to the height screen and respawns the player
@@ -41,12 +63,11 @@ the middle platforms, then watch the springs before the final ladder.
 The next board is the 75 m rivets. At 50 m on level three the conveyors
 appear. Move against the belt to reach an outer ladder, then hold **Up**
 while the ladder extends. The upper belt carries Kong back to the ladder
-on the way to the 75 m elevators. The preview holds after the final life.
+on the way to the 75 m elevators.
 
 Use `--elevators` or `--conveyors` to start a fresh game on the 50 m card
 of level two or three with three lives and zero points. **R** preserves
-the starting option. In
-practice mode, falling into the pit or riding into a shaft cap returns
+the starting option. In practice mode, falling into the pit or riding into a shaft cap returns
 you to the left ledge with the board and score intact.
 
 Press **I** to toggle invincibility, or start with `--invincible`. The title
@@ -118,7 +139,7 @@ cabinet. Colors and sprite composition are approximate.
 
 ## Headless replay
 
-`--check` exercises normal play and practice mode. It writes 43 BMPs and
+`--check` exercises normal play and practice mode. It writes 49 BMPs and
 the executable under the ignored `build/dkong-preview/` directory at the
 root of the tools checkout. Ticks below count from the first spawn.
 
@@ -136,8 +157,13 @@ root of the tools checkout. Ticks below count from the first spawn.
   on tick 400 after landing and walking along the girder.
 * The stationary route checks the hit on tick 198, the rotating sprite,
   the final pose and a return to play with one fewer life. It runs through
-  both respawns and the last death, then checks the frozen frame and a
-  fresh three-life restart.
+  both respawns and the last death, waits through **GAME OVER** and
+  checks the silent return to attract mode and a fresh three-life restart.
+* A [two-player replay](check_cabinet.h) simulates keyboard and controller
+  input through six stationary deaths. It injects scores of 6,200 and 6,500
+  at each player's first spawn to exercise both name prompts. It checks
+  the order of the initials on screen, spends a credit banked during play
+  and verifies that the next game keeps both rankings.
 * Practice mode repeats the first hit, then uses only direction inputs to
   climb all six ladders and reach board clear on tick 1,065 with three
   lives. The replay follows both board transitions, removes all eight

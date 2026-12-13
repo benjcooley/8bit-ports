@@ -15,6 +15,8 @@ CC8B = ROOT / "compiler/target/release/cc8b"
 BUILD = ROOT / "build/dkong-x16"
 EMU = ROOT / "emulator"
 ARCHIVE = Path.home() / "Downloads/dkong.zip"
+PCM_BANK = 6  # The packed PRG stages in banks 1 through 5.
+PAYLOAD_LIMIT = 0x9f00 - 0x0a00  # End before the first I/O register.
 
 
 def layout(out):
@@ -45,38 +47,101 @@ def layout(out):
     (out / "layout.inc").write_text(header)
 
 
-def pack(data):
-    """Literal runs and forward copies from earlier positions in this block."""
-    stream, literals = bytearray(), bytearray()
+def distance_width(distance):
+    if distance <= 32:
+        return 5
+    if distance <= 256:
+        return 8
+    return 11 if distance <= 2048 else 16
 
-    def flush():
-        if literals:
-            stream.append(len(literals))
-            stream.extend(literals)
-            literals.clear()
+
+def pack(data):
+    """Choose the least costly LZ tokens at each byte, working backwards.
+
+    Each literal costs nine bits. A copy uses a flag, two distance selector
+    bits, distance minus one and an interleaved gamma code for length minus
+    one. The loader supports 2..256 bytes per copy, including overlapping
+    forward copies, so a run of equal bytes can use distance one.
+    """
+    n = len(data)
+    if n > PAYLOAD_LIMIT:
+        raise ValueError("Unpacked block exceeds the fixed RAM window")
+    cost = [0] * (n + 1)
+    choices = [(0, 1)] * n
+    for pos in range(n - 1, -1, -1):
+        cost[pos] = 9 + cost[pos + 1]
+        limit = min(n - pos, 256)
+        longest = 1
+        while longest < limit:
+            # Find the closest match that improves on the previous length.
+            # Exclude the current starting byte but allow overlap at the end.
+            length = longest + 1
+            source = data.rfind(data[pos:pos+length], 0, pos+length-1)
+            if source < 0:
+                break
+            distance = pos - source
+            while length < limit and data[pos+length] == data[source+length]:
+                length += 1
+
+            # Within each equal-price gamma range only the longest match
+            # can win. Dropping the first byte of an encoded suffix never
+            # increases its price (the cheapest two-byte copy costs 9 bits).
+            width = distance_width(distance)
+            size = length
+            while size > longest:
+                power = (size - 1).bit_length() - 1
+                price = 4 + width + 2 * power + cost[pos + size]
+                if price < cost[pos]:
+                    cost[pos] = price
+                    choices[pos] = distance, size
+                size = 1 << power
+            longest = length
+
+    # Insert each fresh control byte immediately before its first bit is
+    # needed. The loader can then read whole literal and offset bytes intact.
+    stream = bytearray()
+    slot = mask = 0
+
+    def bits(value, count):
+        nonlocal slot, mask
+        for shift in reversed(range(count)):
+            if not mask:
+                slot = len(stream)
+                stream.append(0)
+                mask = 128
+            if value >> shift & 1:
+                stream[slot] |= mask
+            mask >>= 1
 
     pos = 0
-    while pos < len(data):
-        # Overlap is legal. A single zero followed by a copy can clear a run.
-        size, source = 3, None
-        while size < 130 and pos + size < len(data):
-            found = data.rfind(data[pos:pos + size + 1], 0, pos + size)
-            if found < 0:
-                break
-            source = found
-            size += 1
-        if source is None:
-            literals.append(data[pos])
-            if len(literals) == 127:
-                flush()
-            pos += 1
+    while pos < n:
+        distance, length = choices[pos]
+        delta = distance - 1
+        if not distance:
+            bits(0, 1)
+            stream.append(data[pos])
         else:
-            flush()
-            stream.append(128 + size - 3)
-            stream.extend(source.to_bytes(2, "little"))
-            pos += size
-    flush()
-    stream.append(0)
+            width = distance_width(distance)
+            if width == 5:
+                bits(0b100, 3)
+                bits(delta, 5)
+            elif width == 8:
+                bits(0b101, 3)
+                stream.append(delta)
+            elif width == 11:
+                bits(0b110, 3)
+                bits(delta >> 8, 3)
+                stream.append(delta & 255)
+            else:
+                bits(0b111, 3)
+                stream.extend(delta.to_bytes(2, "big"))
+            code = length - 1
+            for shift in reversed(range(code.bit_length() - 1)):
+                bits((code >> shift) & 1, 2)  # zero then one more data bit
+            bits(1, 1)
+        pos += length
+    bits(0b111, 3)
+    stream.append(255)  # impossible high byte of a distance in fixed RAM
     return stream
 
 
@@ -105,24 +170,32 @@ def build(archive=ARCHIVE, out=BUILD, *, invincible=False):
 
     def assemble(name):
         obj = name + ".o"
-        subprocess.run(["ca65", "-I", out, "--bin-include-dir", out, HERE / (name + ".s"),
-                        "-o", obj], cwd=out, check=True)
+        subprocess.run(["ca65", "-D", f"PCM_BANK={PCM_BANK}", "-I", out, "--bin-include-dir", out,
+                        HERE / (name + ".s"), "-o", obj], cwd=out, check=True)
         return obj
 
     objects = [assemble(n) for n in ("main", "input", "audio", "pcm", "video")]
     subprocess.run(["ld65", "-C", HERE / "game.cfg", "-o", "game.bin", "-Ln", "game.lbl",
                     "-m", "game.map", *objects, "core.o"], cwd=out, check=True)
     game = (out / "game.bin").read_bytes()
-    packed = pack(graphics) + pack(game)
+    pcm = (out / "pcm.bin").read_bytes()
+    if not 0 < len(pcm) <= 8192 or len(pcm) % 256:
+        raise ValueError("Expected whole PCM pages fitting in one RAM bank")
+    packed = pack(graphics) + pack(pcm) + pack(game)
+    if len(packed) > PAYLOAD_LIMIT:
+        excess = len(packed) - PAYLOAD_LIMIT
+        raise ValueError(f"Packed data exceeds the X16 load window by {excess} bytes")
     (out / "payload.bin").write_bytes(packed)
     (out / "payload.inc").write_text(f"PACKED_PAGES = {(len(packed) + 255) // 256}\n"
+                                     f"PCM_PAGES = {len(pcm) // 256}\n"
                                      f"VIDEO_PAGES = {len(graphics) // 256}\n")
     release = out / "release"
     release.mkdir(exist_ok=True)
     prg = release / "DKONG.PRG"
     subprocess.run(["ld65", "-C", HERE / "boot.cfg", "-o", prg, "-Ln", "boot.lbl",
                     "-m", "boot.map", assemble("boot")], cwd=out, check=True)
-    print(f"{prg} ({prg.stat().st_size} bytes, {len(game)} resident + {len(graphics)} VRAM)",
+    print(f"{prg} ({prg.stat().st_size} bytes, {len(game)} resident + "
+          f"{len(pcm)} banked PCM + {len(graphics)} VRAM)",
           flush=True)
     return prg
 

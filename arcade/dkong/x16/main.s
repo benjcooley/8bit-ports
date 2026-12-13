@@ -1,4 +1,4 @@
-; Single-player Commander X16 driver. The C core owns the rules, display
+; Upright Commander X16 driver. The C core owns the rules, display
 ; shadows and cabinet state. All calls are synchronous with IRQs masked.
 .setcpu "65C02"
 .include "layout.inc"
