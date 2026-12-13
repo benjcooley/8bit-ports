@@ -144,6 +144,9 @@ def generate_layout_inc(source_text: str, out_dir: Path) -> None:
         ("IM_ROBOT_TURN_SFX", "robot_turn_sfx"),
         ("IM_ROBOT_PLASMA", "robot_plasma"),
         ("IM_SPEECH_REQ", "speech_req"),
+        ("IM_TIMEOUT", "timeout"),
+        ("IM_DEATH_TIMER", "death_timer"),
+        ("IM_DEATH_VOL", "death_vol"),
     ]
     spr_fields = [
         ("IM_SPR_X_LO", "x_lo"),

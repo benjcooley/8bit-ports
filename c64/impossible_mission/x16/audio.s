@@ -30,7 +30,46 @@ x16_audio_silence:
 ; Synthesize Impossible Mission's logical sound events into C64 SID registers
 ; and feed them to the shared VERA PSG shim.
 x16_audio_update:
+    ; Electrocution / fall-scream death sequence ($95E8..$97D6)
+    lda IM_DEATH_TIMER
+    beq @alive
+    stz im_x16_sid_regs+$04
+    lda IM_TIMEOUT
+    cmp #$02
+    beq @death_quiet
+    lda IM_DEATH_TIMER
+    cmp #$07
+    bcc @death_quiet
+    lda IM_DEATH_VOL
+    asl a
+    sta im_x16_sid_regs+$18
+    stz im_x16_sid_regs+$07
+    lda #$04
+    sta im_x16_sid_regs+$08
+    stz im_x16_sid_regs+$09
     lda #$0F
+    sta im_x16_sid_regs+$0A
+    stz im_x16_sid_regs+$0C
+    lda #$F0
+    sta im_x16_sid_regs+$0D
+    lda #$41                ; Voice 2 Pulse gate on ($0400, PW=$0F00)
+    sta im_x16_sid_regs+$0B
+    stz im_x16_sid_regs+$0E
+    lda #$E0
+    sta im_x16_sid_regs+$0F
+    stz im_x16_sid_regs+$13
+    lda #$70
+    sta im_x16_sid_regs+$14
+    lda #$81                ; Voice 3 Noise gate on ($E000)
+    sta im_x16_sid_regs+$12
+    jmp c64_sid_x16_update
+@death_quiet:
+    stz im_x16_sid_regs+$0B
+    stz im_x16_sid_regs+$12
+    jmp c64_sid_x16_update
+
+@alive:
+    lda #$0A
     sta im_x16_sid_regs+$18
 
     ; Voice 1 & 2: Elevator motor hum ($85B3) when elev_motor_on != 0

@@ -25,10 +25,12 @@ static void ab_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t vol);
 static void ab_pulse(uint8_t ch, uint16_t width);
 static void ab_env(uint8_t ch, uint8_t a, uint8_t d, uint8_t s, uint8_t r);
 static void ab_gate(uint8_t ch, uint8_t on);
+static void ab_volume(uint8_t level);
 #define EB_HW_VOICE_WRITE ab_voice
 #define EB_HW_VOICE_PULSE ab_pulse
 #define EB_HW_VOICE_ENVELOPE ab_env
 #define EB_HW_VOICE_GATE ab_gate
+#define EB_HW_AUDIO_VOLUME ab_volume
 
 #include "../impossible_mission_c64.c"
 #include "../../shared/mos6502_ref.h"
@@ -77,6 +79,11 @@ static void ab_gate(uint8_t ch, uint8_t on)
     uint8_t *ctrl = &ab_sid_regs[7u * ch + 4u];
     *ctrl = (uint8_t)((*ctrl & 0xfeu) | (on & 1u));
     c64_sid_gate(&ab_sid, ch, (uint8_t)(on & 1u));
+}
+
+static void ab_volume(uint8_t level)
+{
+    ab_sid_regs[0x18] = (uint8_t)(level & 0x0fu);
 }
 
 static int load_prg(const char *path)
@@ -427,7 +434,7 @@ int main(int argc, char **argv)
         c64_sid_render(&ab_sid, ab_sid_regs, pcm, 2400);
         hum_rms = calc_rms(pcm, 2400);
         assert((ab_sid_regs[4] & 0x41u) == 0x41u);
-        assert(hum_rms > 200.0);
+        assert(hum_rms > 100.0);
 
         /* Run left/right in Room 0 without falling off the entry ledge -> verify footsteps ($8E77) */
         for (f = 0; f < 100; ++f) {
@@ -441,7 +448,7 @@ int main(int argc, char **argv)
                 if (calc_rms(pcm, 2400) > foot_rms) foot_rms = calc_rms(pcm, 2400);
             }
         }
-        assert(foot_ons >= 2 && foot_rms > 400.0);
+        assert(foot_ons >= 2 && foot_rms > 150.0);
 
         /* Verify plasma pulse audio ($9265) */
         im_state.timeout = 0u;
@@ -451,23 +458,37 @@ int main(int argc, char **argv)
         im_hw_stage_audio();
         c64_sid_render(&ab_sid, ab_sid_regs, pcm, 2400);
         plasma_rms = calc_rms(pcm, 2400);
-        assert(plasma_rms > 600.0);
+        assert(plasma_rms > 200.0);
         im_state.robot_plasma = 0u;
 
-        /* Verify electrocution death sequence ($9610..$97D6) on BOTH odd and even frames! */
+        /* Verify electrocution death sequence ($9610..$97D6) on BOTH odd and even frames,
+         * 140-frame (~2.33s) duration, and 30 Hz choppy random master volume (0..7). */
         im_state.frame = 1u; /* next frame is EVEN (2) */
         im_state.timeout = 0u;
         im_state.death_timer = 0u;
         im_step_frame(0u, 0x12u, 0x40u); /* robot 4 + agent 1 overlap on EVEN frame */
         assert(im_state.timeout == IM_DEATH_ENEMY);
         im_step_frame(0u, 0u, 0x41u);
-        assert(im_state.death_timer == 56u);
-        im_step_frame(0u, 0u, 0x42u);
-        im_hw_stage_audio();
-        c64_sid_render(&ab_sid, ab_sid_regs, pcm, 2400);
-        assert(calc_rms(pcm, 2400) > 600.0);
-        for (f = 0; f < 60; ++f) im_step_frame(0u, 0u, (uint8_t)(0x43u + f));
-        assert(im_state.timeout == 0u && im_state.death_timer == 0u);
+        assert(im_state.death_timer == 140u);
+        {
+            uint8_t vol_mask = 0u;
+            double max_zap_rms = 0.0;
+            for (f = 0; f < 142; ++f) {
+                im_step_frame(0u, 0u, (uint8_t)(0x42u + f));
+                im_hw_stage_audio();
+                if (im_state.death_timer > 6u) {
+                    double r;
+                    vol_mask |= (uint8_t)(1u << (im_state.death_vol & 7u));
+                    c64_sid_render(&ab_sid, ab_sid_regs, pcm, 800);
+                    r = calc_rms(pcm, 800);
+                    if (r > max_zap_rms) max_zap_rms = r;
+                }
+            }
+            /* Must modulate across multiple volume levels (choppy zzzap) & finish cleanly */
+            assert(vol_mask != 0u && (vol_mask & (vol_mask - 1u)) != 0u);
+            assert(max_zap_rms > 250.0);
+            assert(im_state.timeout == 0u && im_state.death_timer == 0u);
+        }
 
         /* Verify pit-fall death triggers ESS phrase 7 ("Aaaaargh!") & waits 220 frames */
         im_state.timeout = IM_DEATH_FALL;

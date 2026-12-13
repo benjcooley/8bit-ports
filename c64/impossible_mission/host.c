@@ -23,10 +23,12 @@ static void im_host_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t volum
 static void im_host_pulse(uint8_t ch, uint16_t width);
 static void im_host_env(uint8_t ch, uint8_t a, uint8_t d, uint8_t s, uint8_t r);
 static void im_host_gate(uint8_t ch, uint8_t on);
+static void im_host_volume(uint8_t level);
 #define EB_HW_VOICE_WRITE im_host_voice
 #define EB_HW_VOICE_PULSE im_host_pulse
 #define EB_HW_VOICE_ENVELOPE im_host_env
 #define EB_HW_VOICE_GATE im_host_gate
+#define EB_HW_AUDIO_VOLUME im_host_volume
 #include "impossible_mission_c64.c"
 #include "../shared/c64_vic.h"
 #include "../shared/c64_sid.h"
@@ -52,6 +54,8 @@ static c64_row_split_t host_splits[25];
 static c64_sid_t host_sid;
 static c64_ess_t host_ess;
 static uint8_t host_intro_active;
+static uint8_t host_death_stage_timer;
+static uint32_t host_erode_rng = 0x12345678u;
 
 static int load_game_assets(const char *path)
 {
@@ -194,26 +198,71 @@ static void im_host_sync_vic(c64_vic_view_t *view)
     host_vic_regs[0x17] = im_sprites.expand_y;
     host_vic_regs[0x1c] = im_sprites.multicolor;
     host_vic_regs[0x1d] = im_sprites.expand_x;
-    for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-        uint8_t img = im_sprites.image[i];
-        host_vic_regs[i * 2u] = im_sprites.x_lo[i];
-        host_vic_regs[i * 2u + 1u] = im_sprites.y[i];
-        host_vic_regs[0x27 + i] = im_sprites.color[i] & 0x0fu;
-        /* Mirror horizontal sprite flips (sprites 1..3 facing right, $87A8) into
-         * unused scratch slots $F9..$FB (< sprite_count 255) without modifying vic_bank1. */
-        if ((im_sprites.flip_x & im_bit_mask[i]) != 0u && i >= 1u && i <= 3u) {
-            uint8_t dst_slot = (uint8_t)(0xf8u + i);
-            const uint8_t *src = &vic_bank1[(uint16_t)img * 64u];
-            uint8_t *dst = &host_sprites[(uint16_t)dst_slot * 64u];
-            uint8_t row;
-            for (row = 0u; row < 21u; ++row) {
-                dst[row * 3u + 0u] = im_bitrev[src[row * 3u + 2u]];
-                dst[row * 3u + 1u] = im_bitrev[src[row * 3u + 1u]];
-                dst[row * 3u + 2u] = im_bitrev[src[row * 3u + 0u]];
+    {
+        uint8_t electro = (uint8_t)(im_state.death_timer > 6u && im_state.timeout != IM_DEATH_FALL);
+        if (electro != 0u && host_death_stage_timer == 0u) {
+            /* $9720: snapshot agent sprites 1..3 (already H-flipped if facing right)
+             * into scratch slots $F9..$FB for pixel-by-pixel disintegration ($961D). */
+            for (i = 1u; i <= 3u; ++i) {
+                uint8_t dst_slot = (uint8_t)(0xf8u + i);
+                const uint8_t *src = &vic_bank1[(uint16_t)im_sprites.image[i] * 64u];
+                uint8_t *dst = &host_sprites[(uint16_t)dst_slot * 64u];
+                if ((im_sprites.flip_x & im_bit_mask[i]) != 0u) {
+                    uint8_t row;
+                    for (row = 0u; row < 21u; ++row) {
+                        dst[row * 3u + 0u] = im_bitrev[src[row * 3u + 2u]];
+                        dst[row * 3u + 1u] = im_bitrev[src[row * 3u + 1u]];
+                        dst[row * 3u + 2u] = im_bitrev[src[row * 3u + 0u]];
+                    }
+                    dst[63] = 0u;
+                } else {
+                    memcpy(dst, src, 64u);
+                }
             }
-            img = dst_slot;
+            host_death_stage_timer = im_state.death_timer;
+        } else if (electro != 0u && im_state.death_timer != host_death_stage_timer) {
+            /* $961D..$964A: during final 33 steps (death_timer <= 72, even ticks),
+             * clear 49 random bits per sprite in $F9..$FB so agent dissolves into static. */
+            if (im_state.death_timer <= 72u && (im_state.death_timer & 1u) == 0u) {
+                uint8_t k;
+                for (k = 0u; k < 49u; ++k) {
+                    for (i = 1u; i <= 3u; ++i) {
+                        uint8_t *dst = &host_sprites[(uint16_t)(0xf8u + i) * 64u];
+                        uint8_t bidx, mask;
+                        host_erode_rng = host_erode_rng * 1664525u + 1013904223u;
+                        mask = (uint8_t)~(1u << ((host_erode_rng >> 24) & 7u));
+                        bidx = (uint8_t)((host_erode_rng >> 16) & 63u);
+                        dst[bidx] &= mask;
+                    }
+                }
+            }
+            host_death_stage_timer = im_state.death_timer;
+        } else if (electro == 0u) {
+            host_death_stage_timer = 0u;
         }
-        host_spr_ptrs[i] = img;
+        for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
+            uint8_t img = im_sprites.image[i];
+            host_vic_regs[i * 2u] = im_sprites.x_lo[i];
+            host_vic_regs[i * 2u + 1u] = im_sprites.y[i];
+            host_vic_regs[0x27 + i] = im_sprites.color[i] & 0x0fu;
+            if (electro != 0u && i >= 1u && i <= 3u) {
+                img = (uint8_t)(0xf8u + i);
+            } else if ((im_sprites.flip_x & im_bit_mask[i]) != 0u && i >= 1u && i <= 3u) {
+                /* Mirror horizontal sprite flips (sprites 1..3 facing right, $87A8) into
+                 * unused scratch slots $F9..$FB (< sprite_count 255) without modifying vic_bank1. */
+                uint8_t dst_slot = (uint8_t)(0xf8u + i);
+                const uint8_t *src = &vic_bank1[(uint16_t)img * 64u];
+                uint8_t *dst = &host_sprites[(uint16_t)dst_slot * 64u];
+                uint8_t row;
+                for (row = 0u; row < 21u; ++row) {
+                    dst[row * 3u + 0u] = im_bitrev[src[row * 3u + 2u]];
+                    dst[row * 3u + 1u] = im_bitrev[src[row * 3u + 1u]];
+                    dst[row * 3u + 2u] = im_bitrev[src[row * 3u + 0u]];
+                }
+                img = dst_slot;
+            }
+            host_spr_ptrs[i] = img;
+        }
     }
 
     /* Row 15..24 raster split for the pocket computer when in elevator mode
@@ -294,6 +343,11 @@ static void im_host_gate(uint8_t ch, uint8_t on)
     uint8_t *control = &host_sid_regs[7u * ch + 4u];
     *control = (uint8_t)((*control & 0xfeu) | (on & 1u));
     c64_sid_gate(&host_sid, ch, (uint8_t)(on & 1u));
+}
+
+static void im_host_volume(uint8_t level)
+{
+    host_sid_regs[0x18] = (uint8_t)(level & 0x0fu);
 }
 
 #ifndef IM_SDL
@@ -457,6 +511,14 @@ int main(int argc, char **argv)
             if (adev != 0 && SDL_GetQueuedAudioSize(adev) < 48000u / 2u) {
                 int i;
                 c64_sid_render(&host_sid, host_sid_regs, pcm, 800);
+                /* Boost SID output to match C64 line level alongside ESS speech
+                 * ($D418=5 normal gameplay, 0..7 modulated during electrocution). */
+                for (i = 0; i < 800; ++i) {
+                    int32_t s = (int32_t)pcm[i] * 7;
+                    if (s > 32767) s = 32767;
+                    if (s < -32768) s = -32768;
+                    pcm[i] = (int16_t)s;
+                }
                 if (host_ess.active || ess_lp != 0) {
                     for (i = 0; i < 800; ++i) {
                         int32_t interp;

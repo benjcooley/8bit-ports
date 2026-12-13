@@ -399,7 +399,46 @@ c64_present:
 ; c64_update_sid: drive native C64 SID ($D400) from logical audio flags
 ; =========================================================================
 c64_update_sid:
+    lda IM_DEATH_TIMER
+    beq @alive
+    lda #$00
+    sta SID_BASE+$04
+    lda IM_TIMEOUT
+    cmp #$02
+    beq @death_off
+    lda IM_DEATH_TIMER
+    cmp #$07
+    bcc @death_off
+    lda #$00
+    sta SID_BASE+$07
+    sta SID_BASE+$09
+    sta SID_BASE+$0C
+    sta SID_BASE+$0E
+    sta SID_BASE+$13
+    lda #$04
+    sta SID_BASE+$08
     lda #$0F
+    sta SID_BASE+$0A
+    lda #$F0
+    sta SID_BASE+$0D
+    lda #$E0
+    sta SID_BASE+$0F
+    lda #$70
+    sta SID_BASE+$14
+    lda IM_DEATH_VOL
+    sta SID_BASE+$18
+    lda #$41
+    sta SID_BASE+$0B
+    lda #$81
+    sta SID_BASE+$12
+    rts
+@death_off:
+    lda #$00
+    sta SID_BASE+$0B
+    sta SID_BASE+$12
+    rts
+@alive:
+    lda #$05
     sta SID_BASE+$18
     lda IM_ELEV_MOTOR_ON
     beq @m_off

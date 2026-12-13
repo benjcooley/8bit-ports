@@ -106,6 +106,7 @@ typedef struct {
     uint8_t speed_val;      /* $40: timing scalar ($03) */
     uint8_t timeout;        /* $43: $FF clock timeout, $01 enemy, $02 fall, $03 lift */
     uint8_t death_timer;    /* Nonzero during $95E8..$966B electrocution / fall-scream pause */
+    uint8_t death_vol;      /* $97C4..$97C9: 0..7 random master volume during electrocution */
     uint8_t jump_state;     /* $47: $FF grounded/vulnerable to robots, else jumping */
     uint8_t elev_dir;       /* $50: agent facing ($80 right, $00 left) */
     uint8_t fire_action;    /* $51: fire-edge jump/action latch */
@@ -5167,28 +5168,37 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
                     im_sprites.enabled &= 0xf1u;
                     im_request_speech(7u);
                     im_state.death_timer = 220u;
+                    im_state.death_vol = 0u;
                 } else {
-                    im_state.death_timer = 56u;
+                    /* $9610..$966B: 34f ($0F/$0C) + 34f ($01/$0B) + 66f pixel
+                     * disintegration ($01/$0B) + 6f blank before respawn (~2.33s). */
+                    im_state.death_timer = 140u;
+                    im_state.death_vol = (uint8_t)(im_prng(raster) & 0x07u);
                 }
             } else if (im_state.death_timer == 1u) {
                 im_agent_respawn();
                 im_state.death_timer = 0u;
+                im_state.death_vol = 5u;
             } else {
                 im_state.death_timer = (uint8_t)(im_state.death_timer - 1u);
                 if (im_state.timeout != IM_DEATH_FALL) {
-                    if (im_state.death_timer > 10u) {
-                        uint8_t c0 = (im_state.death_timer > 32u) ? 0x0fu : 0x01u;
-                        uint8_t c1 = (im_state.death_timer > 32u) ? 0x0cu : 0x0bu;
-                        if ((im_state.death_timer & 2u) != 0u) {
+                    if (im_state.death_timer > 6u) {
+                        uint8_t c0 = (im_state.death_timer > 106u) ? 0x0fu : 0x01u;
+                        uint8_t c1 = (im_state.death_timer > 106u) ? 0x0cu : 0x0bu;
+                        if ((im_state.death_timer & 1u) != 0u) {
                             uint8_t t = c0;
                             c0 = c1;
                             c1 = t;
+                        } else {
+                            /* $975E/$97C4: re-roll $D418 volume (0..7) every 2 frames (~30 Hz). */
+                            im_state.death_vol = (uint8_t)(im_prng(raster) & 0x07u);
                         }
                         im_sprites.color[1] = c0;
                         im_sprites.color[2] = c1;
                         im_sprites.color[3] = c1;
                     } else {
                         im_sprites.enabled &= 0xf1u;
+                        im_state.death_vol = 0u;
                     }
                 }
             }
@@ -5351,16 +5361,19 @@ void im_hw_stage_audio(void)
     uint8_t g2 = 0u;
     if (im_state.death_timer != 0u) {
         EB_HW_VOICE_WRITE(0u, EB_WAVE_NONE, 0u, 0u);
-        if (im_state.timeout != IM_DEATH_FALL && im_state.death_timer > 10u) {
-            /* $979A..$97D6: Electrocution sizzle (Voice 1 pulse + Voice 2 noise). */
+        if (im_state.timeout != IM_DEATH_FALL && im_state.death_timer > 6u) {
+            /* $979A..$97D6: Electrocution sizzle (Voice 1 narrow pulse + Voice 2
+             * high-freq noise, modulated by 30 Hz random $D418 volume 0..7). */
             g1 = 1u;
             g2 = 1u;
+            EB_HW_AUDIO_VOLUME(im_state.death_vol);
             EB_HW_VOICE_WRITE(1u, EB_WAVE_PULSE, 0x0400u, 15u);
             EB_HW_VOICE_PULSE(1u, 0x0f00u);
             EB_HW_VOICE_ENVELOPE(1u, 0u, 0u, 15u, 0u);
             EB_HW_VOICE_WRITE(2u, EB_WAVE_NOISE, 0xe000u, 10u);
             EB_HW_VOICE_ENVELOPE(2u, 0u, 0u, 7u, 0u);
         } else {
+            EB_HW_AUDIO_VOLUME(0u);
             EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
             EB_HW_VOICE_WRITE(2u, EB_WAVE_NONE, 0u, 0u);
         }
@@ -5370,6 +5383,7 @@ void im_hw_stage_audio(void)
         EB_HW_AUDIO_COMMIT();
         return;
     }
+    EB_HW_AUDIO_VOLUME(5u);
     if (im_state.elev_motor_on != 0u) {
         uint8_t jitter = (uint8_t)(im_state.lfsr_a >> 2);
         uint16_t lo = (im_state.lfsr_a & 1u) ? 0x0080u : 0x0000u;

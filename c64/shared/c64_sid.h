@@ -78,6 +78,8 @@ static void c64_sid_render(c64_sid_t *s, const uint8_t *regs, int16_t *out, int 
                     if (vc->env > sust) vc->env--;
                     else vc->env_stage = 3u;
                 }
+            } else if (vc->env_stage == 3u) {
+                if (vc->env > sust) vc->env_stage = 2u;
             } else if (vc->env_stage == 4u) {
                 uint32_t th = (uint32_t)rate_ms[sr & 15u] * ms_scale * 3u;
                 if (vc->env_acc >= th) {
@@ -87,9 +89,11 @@ static void c64_sid_render(c64_sid_t *s, const uint8_t *regs, int16_t *out, int 
                 }
             }
 
+            uint32_t step = (uint32_t)freq * clk_mul;
             uint32_t old_ph = vc->phase;
-            vc->phase = (vc->phase + (uint32_t)freq * clk_mul) & 0xFFFFFFu;
-            if (((old_ph ^ vc->phase) & 0x080000u) && (vc->phase & 0x080000u)) {
+            uint32_t edges = (((old_ph + 0x080000u) & 0xFFFFFu) + step) >> 20;
+            vc->phase = (old_ph + step) & 0xFFFFFFu;
+            while (edges--) {
                 uint32_t bit = ((vc->lfsr >> 22) ^ (vc->lfsr >> 17)) & 1u;
                 vc->lfsr = ((vc->lfsr << 1) | bit) & 0x7FFFFFu;
             }
@@ -104,7 +108,12 @@ static void c64_sid_render(c64_sid_t *s, const uint8_t *regs, int16_t *out, int 
                 uint16_t t = (top12 & 0x800u) ? (uint16_t)(~top12 & 0x7FFu) : (uint16_t)(top12 & 0x7FFu);
                 wave = (int32_t)(t >> 3) - 128;
             } else if (ctrl & 0x80u) {
-                wave = (int32_t)((vc->lfsr >> 15) & 0xFFu) - 128;
+                uint32_t r = vc->lfsr;
+                uint32_t n = ((r >> 15) & 0x80u) | ((r >> 14) & 0x40u) |
+                             ((r >> 11) & 0x20u) | ((r >> 9)  & 0x10u) |
+                             ((r >> 8)  & 0x08u) | ((r >> 5)  & 0x04u) |
+                             ((r >> 3)  & 0x02u) | ((r >> 2)  & 0x01u);
+                wave = (int32_t)n - 128;
             }
             mix += (wave * (int32_t)vc->env) >> 4;
         }
