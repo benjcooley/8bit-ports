@@ -220,6 +220,15 @@ static int player_visible(void)
 static int check_facing(void)
 {
     const uint32_t *pens = &palette[dk_game.palette * 64];
+    /* The life icon is tile $FF. It shares the player's color group,
+     * but the two character chips are separate from the sprite chips. */
+    for (int x = 8; x <= 16; x += 8) {
+        if (screen[24][x + 2] != pens[10] || screen[26][x + 2] != pens[9] ||
+            screen[31][x + 2] != pens[11]) {
+            fputs("Unexpected cap, face or boot color in the lives display\n", stderr);
+            return 0;
+        }
+    }
     if (screen[65][25] != pens[33] || screen[65][61] != pens[33] ||
         screen[82][25] != pens[34] || screen[82][62] != pens[34]) {
         fputs("Kong's arms or feet are misaligned at spawn\n", stderr);

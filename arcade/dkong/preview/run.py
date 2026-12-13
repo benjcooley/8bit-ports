@@ -11,11 +11,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 BUILD = ROOT / "build" / "dkong-preview"
 
-# Character planes, the top and bottom halves of the two sprite planes,
-# then the two color nibbles and tile-color selector. Names may vary.
+# Character planes (5H low bit, 3P high bit), then both halves of the
+# sprite planes, the two color nibbles and tile-color selector.
 CHIPS = (
-    (2048, 0x15E9C5E9, "976eb1e18c74018193a35aa86cff482ebfc5cc4e"),
     (2048, 0x12C8C95D, "a57ff5a231c45252a63b354137c920a1379b70a3"),
+    (2048, 0x15E9C5E9, "976eb1e18c74018193a35aa86cff482ebfc5cc4e"),
     (2048, 0x59F8054D, "793dba9bf5a5fe76328acdfb90815c243d2a65f1"),
     (2048, 0x672E4714, "92e5d379f4838ac1fa44d448ce7d142dae42102f"),
     (2048, 0xFEAA59EE, "ecf95db5a20098804fc8bd59232c66e2e0ed3db4"),
