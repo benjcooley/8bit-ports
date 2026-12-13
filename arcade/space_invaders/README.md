@@ -1,8 +1,8 @@
 # Space Invaders arcade
 
-[Unfinished](UNFINISHED.md) · [Controls and SDL setup](preview/README.md)
+[Commander X16](x16/README.md) · [Wildbits K2](k2/README.md) · [Desktop](preview/README.md) · [Unfinished](UNFINISHED.md)
 
-The one-player desktop build runs a [portable C game](space_invaders_arcade.c)
+All three builds run the same [one-player C game](space_invaders_arcade.c)
 with a 55-alien formation, destructible shields, enemy shots, a flying
 saucer and successive waves. From a cc8b checkout with Python 3, a C99
 compiler and SDL2 development tools installed, run
@@ -20,6 +20,21 @@ The launcher expects the four 2 KiB shooter chips in
 It verifies the chip CRCs and the combined SHA-256. The desktop program
 receives just 1,389 bytes of graphics, lettering and tables. Keep the
 archive, listings and generated builds local.
+
+## Native builds
+
+Run either launcher from the cc8b checkout. The X16 opens upright. The K2
+launcher rotates the portrait monitor clockwise. Both use the controls
+above. Press **R** to reset. Close the K2 window to quit.
+
+```sh
+python3 -B ports/arcade/space_invaders/x16/run.py
+python3 -B ports/arcade/space_invaders/k2/run.py
+```
+
+See the [X16](x16/README.md#checks) and [K2](k2/README.md) notes for
+build dependencies, controls and packaged replays. The table below
+measures the headless cores separately from these complete programs.
 
 ## Hardware bindings
 
