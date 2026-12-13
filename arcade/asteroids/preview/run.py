@@ -102,6 +102,7 @@ def main():
     parser.add_argument("archive", type=Path, nargs="?", default=ARCHIVE,
                         help="local data ZIP (default ~/Downloads/asteroid.zip)")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--paused", action="store_true", help="wait for P on the opening frame")
     mode.add_argument("--check", action="store_true", help="run 300 scripted game frames offscreen")
     mode.add_argument("--calibration", action="store_true", help="display a synthetic alignment chart")
     mode.add_argument("--list", dest="display_list", type=Path, help="1–4096 little-endian DVG words")
@@ -117,7 +118,7 @@ def main():
             else:
                 memory = display_memory(calibration())
         else:
-            action = "--check" if args.check else "--play"
+            action = "--check" if args.check else "--paused" if args.paused else "--play"
             memory = vector_chip(args.archive)
     except (ValueError, OSError, BadZipFile) as error:
         parser.error(str(error))

@@ -76,10 +76,12 @@ python3 "$game/tests/sound.py"
   scales with a generated second operand. Native execution checks 196,632
   beam snapshots, including one scale per first word and boundary cases.
   Inactive stack entries are ignored. Separate host checks inject collisions,
-  a score rollover, a final fragment and a ship death. After reset, 1,024
-  uninjected game ticks plus the initial snapshot compare live game state,
-  every object slot and every emitted display word. The script finished with
-  160 points and two ships.
+  a score rollover, a final fragment and a ship death. Two input replays
+  compare live game state, every object slot and every emitted display
+  word across 1,881 snapshots. The first uses steering, firing, thrust
+  and hyperspace for 1,024 ticks. After a warm reset, a second replay
+  steers and fires for 855 ticks. It clears the first field with three
+  ships and 2,080 points and verifies that six rocks start the next wave.
 - `vector.py` checks geometry, fault handling, SDL event handling and a
   separate 300-frame display replay. `sound.py` exercises the synthesizer
   and dummy audio device. [Preview checks](preview/README.md#checks)
@@ -116,13 +118,13 @@ repeated random draws during wave launch.
 ### Linked core cost
 
 `-O1` code sizes include the list reader. The run totals cover only
-`asteroid_frame` over the 1,024-tick test. They exclude display-list
+`asteroid_frame` over the two replays (1,879 ticks). They exclude display-list
 execution, rasterization, audio, reset and caller setup.
 
 | Target | Code bytes | Instructions | Total clocks | Peak clocks per tick |
 | --- | ---: | ---: | ---: | ---: |
-| NMOS 6502 | 5,232 | 10,048,288 | 29,177,843 | 43,411 |
-| Z80 | 3,791 | 7,163,464 | 60,910,992 | 89,983 |
+| NMOS 6502 | 5,232 | 17,685,825 | 51,451,019 | 59,650 |
+| Z80 | 3,791 | 12,592,269 | 107,048,582 | 122,040 |
 | 65816 | 5,290 | Link only | — | — |
 
 A target still needs enough time for drawing and clearing lines. The

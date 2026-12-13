@@ -1,36 +1,7 @@
-//! Execute linked cc8b code on the independent test CPUs from the tools checkout.
-#![allow(dead_code)]
-#[path = "../../../../compiler/tests/support/mod.rs"]
-mod mos;
-#[path = "../../../../compiler/tests/z80_support/mod.rs"]
-mod z80;
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
-
-enum Cpu {
-    Mos(mos::Cpu),
-    Z80(z80::Cpu),
-}
-
-impl Cpu {
-    fn memory(&mut self) -> &mut [u8] {
-        match self {
-            Self::Mos(cpu) => &mut cpu.memory,
-            Self::Z80(cpu) => &mut cpu.memory,
-        }
-    }
-    fn call(&mut self, address: usize) -> (usize, u64) {
-        match self {
-            Self::Mos(cpu) => {
-                let (_, steps) = cpu.call_with_limit(address as u16, &[], 1_000_000).unwrap();
-                (steps, cpu.last_cycles())
-            }
-            Self::Z80(cpu) => {
-                cpu.call(address as u16).unwrap();
-                (cpu.steps, cpu.cycles)
-            }
-        }
-    }
-}
+//! Compare a linked DVG and game core against independent host snapshots.
+#[path = "../../../tests/support/linked.rs"]
+mod linked;
+use std::{env, fs};
 
 fn word(bytes: &[u8]) -> usize {
     u16::from_le_bytes([bytes[0], bytes[1]]) as usize
@@ -38,36 +9,7 @@ fn word(bytes: &[u8]) -> usize {
 
 fn main() {
     let mut args = env::args().skip(1);
-    let target = args.next().unwrap();
-    let path = PathBuf::from(args.next().unwrap());
-    let mut number = || args.next().unwrap().parse::<u16>().unwrap();
-    let (origin, ram, bytes) = (number(), number(), usize::from(number()));
-    let image = fs::read(&path).unwrap();
-    let mut cpu = match target.as_str() {
-        "6502" => {
-            let mut cpu = mos::Cpu::new(&image, origin);
-            cpu.allow_user_memory(ram, bytes).unwrap();
-            Cpu::Mos(cpu)
-        }
-        "z80" => {
-            let mut cpu = z80::Cpu::new(&image, origin);
-            cpu.allow_memory(ram, bytes);
-            Cpu::Z80(cpu)
-        }
-        _ => panic!("unknown target {target}"),
-    };
-    let labels = fs::read_to_string(path.with_extension("lbl")).unwrap();
-    let symbols: BTreeMap<_, _> = labels
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            if words.next()? != "al" {
-                return None;
-            }
-            let address = usize::from_str_radix(words.next()?, 16).ok()?;
-            Some((words.next()?.trim_start_matches('.'), address))
-        })
-        .collect();
+    let (target, mut cpu, symbols) = linked::load(&mut args);
     let state = symbols["dvg"];
     let display = symbols["dvg_words"];
     let trace = fs::read(args.next().unwrap()).unwrap();
@@ -99,7 +41,8 @@ fn main() {
     let mut cycles = 0;
     let mut worst = 0;
     while let Some((&button, rest)) = records.split_first() {
-        if ticks == 0 {
+        if ticks == 0 || ticks == 1025 {
+            assert_eq!(button, if ticks == 0 { 0 } else { 255 });
             cpu.call(symbols["asteroid_reset"]);
         } else {
             cpu.memory()[symbols["asteroid_frame__arg0"]] = button;
@@ -129,7 +72,7 @@ fn main() {
         }
         ticks += 1;
     }
-    assert_eq!(ticks, 1025);
+    assert_eq!(ticks, 1881);
     assert_eq!(&cpu.memory()[display + 4096..display + 6144], data);
-    println!("{target} passed {} DVG snapshots, {ticks} board snapshots, {steps} instructions and {cycles} cycles over 1024 ticks, peak {worst} cycles", trace.len()/23);
+    println!("{target} passed {} DVG snapshots, {ticks} board snapshots, {steps} instructions and {cycles} cycles over 1879 ticks, peak {worst} cycles", trace.len()/23);
 }

@@ -108,6 +108,43 @@ static void collision_checks(void)
     assert(kind[SHIP] == 1);
 }
 
+/* Turn continuously and fire when a straight shot should intercept
+ * a moving rock. No writes to game state or calls to the hit test. */
+static uint8_t aim(void)
+{
+    if (kind[SHIP] != 1 || (asteroid.previous & AST_FIRE)) return AST_LEFT;
+    int dx = asteroid_sine((uint8_t)(asteroid.angle + 64)) / 2;
+    int dy = asteroid_sine(asteroid.angle) / 2;
+    for (unsigned i = 0; i < ROCK_COUNT; ++i) {
+        if (!kind[i] || kind[i] >= 128) continue;
+        int radius = kind[i] & 4 ? 170 : kind[i] & 2 ? 95 : 58;
+        for (int t = 1; t <= 68; ++t) {
+            int x = position_x[SHIP] - position_x[i] + dx * (t + 1) - t * speed_x[i];
+            int y = position_y[SHIP] - position_y[i] + dy * (t + 1) - t * speed_y[i];
+            if (x * x + y * y <= radius * radius) return AST_LEFT | AST_FIRE;
+        }
+    }
+    return AST_LEFT;
+}
+
+static void clear_wave(void)
+{
+    asteroid_reset();
+    snapshot(255);
+    unsigned tick = 0;
+    while (tick < 10000 && asteroid.lives && asteroid.wave_size == 4) {
+        uint8_t buttons = aim();
+        asteroid_frame(buttons);
+        snapshot(buttons);
+        check_board();
+        ++tick;
+    }
+    fprintf(stderr, "Clear replay: %u ticks, %u ships, %u rocks, %04X0 points\n",
+            tick, asteroid.lives, asteroid.rocks, asteroid.score);
+    assert(tick == 855 && asteroid.score == 0x0208 && asteroid.lives == 3);
+    assert(asteroid.wave_size == 6 && asteroid.rocks == 6);
+}
+
 int main(void)
 {
     for (uint16_t i = 0; i < 1024; ++i) {
@@ -133,5 +170,6 @@ int main(void)
     }
     fprintf(stderr, "1,024 frames passed, final score %04X0 with %u lives\n",
             (unsigned)asteroid.score, (unsigned)asteroid.lives);
+    clear_wave();
     return ferror(stdout);
 }

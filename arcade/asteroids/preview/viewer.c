@@ -138,7 +138,7 @@ static void update_title(SDL_Window *window, int paused)
     SDL_SetWindowTitle(window, title);
 }
 
-static int show(SDL_Surface *image, int play)
+static int show(SDL_Surface *image, int play, int paused)
 {
     if (SDL_Init(SDL_INIT_VIDEO) < 0) return 0;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
@@ -148,7 +148,7 @@ static int show(SDL_Surface *image, int play)
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, -1, 0) : NULL;
     SDL_Texture *screen = renderer ? SDL_CreateTexture(renderer,
         SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, VECTOR_WIDTH, VECTOR_HEIGHT) : NULL;
-    int ok = 0, paused = 0, dirty = 1;
+    int ok = 0, dirty = 1;
     uint8_t taps = 0;
     uint64_t frequency = SDL_GetPerformanceFrequency();
     uint64_t last, elapsed = frequency;
@@ -157,6 +157,10 @@ static int show(SDL_Surface *image, int play)
     if (play) {
         update_title(window, paused);
         if (!cabinet_sound_open()) fprintf(stderr, "Sound unavailable: %s\n", SDL_GetError());
+        if (paused) {
+            cabinet_sound_pause(1u);
+            elapsed = 0;
+        }
     }
     last = SDL_GetPerformanceCounter();
     for (;;) {
@@ -261,7 +265,8 @@ static int exercise_game(void)
 
 int main(int argc, char **argv)
 {
-    int play = argc >= 2 && !strcmp(argv[1], "--play");
+    int paused = argc >= 2 && !strcmp(argv[1], "--paused");
+    int play = paused || (argc >= 2 && !strcmp(argv[1], "--play"));
     int check = argc >= 2 && !strcmp(argv[1], "--check");
     if (argc < 2 || argc > 3 || (!play && !check && strcmp(argv[1], "--list")))
         return EXIT_FAILURE;
@@ -270,7 +275,7 @@ int main(int argc, char **argv)
         asteroid_reset();
         if (check && !exercise_game()) return EXIT_FAILURE;
         if (check && argc == 2) return EXIT_SUCCESS;
-        if (play && argc == 3) {
+        if (play && (paused || argc == 3)) {
             asteroid_frame(0);
             if (!draw_list()) return EXIT_FAILURE;
         }
@@ -286,7 +291,7 @@ int main(int argc, char **argv)
     if (image && argc == 3) {
         present_pixels(image, play || check);
         ok = SDL_SaveBMP(image, argv[2]) == 0;
-    } else if (image) ok = show(image, play);
+    } else if (image) ok = show(image, play, paused);
     if (!ok) fprintf(stderr, "SDL display error: %s\n", SDL_GetError());
     if (image) SDL_FreeSurface(image);
     SDL_Quit();

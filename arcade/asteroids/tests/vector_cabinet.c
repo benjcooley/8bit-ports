@@ -6,6 +6,7 @@
 
 static int scripted_event(SDL_Event *event);
 static uint64_t counter;
+static int waiting;
 #define SDL_GetPerformanceCounter() counter
 #define SDL_GetPerformanceFrequency() 60000u
 #define SDL_PollEvent(event) scripted_event(event)
@@ -25,6 +26,22 @@ static int scripted_event(SDL_Event *event)
         consumed = 0;
         ++step;
         return 0;
+    }
+    if (waiting && step < 2) {
+        assert(asteroid.tick == 1);
+        assert(asteroid.display_end > 1);
+        counter += 1000;
+        SDL_zero(*event);
+        event->type = SDL_KEYDOWN;
+        event->key.keysym.scancode = step ? SDL_SCANCODE_P : SDL_SCANCODE_H;
+        consumed = 1;
+        return 1;
+    }
+    if (waiting && step == 2) {
+        assert(asteroid.tick == 2 && !asteroid.warp);
+        counter += 1000; /* Give the next tap a full frame after resuming. */
+        waiting = 0;
+        step = 0;
     }
     assert(step < sizeof script / sizeof script[0]);
     if (step == 1) {
@@ -48,7 +65,7 @@ static int scripted_event(SDL_Event *event)
     return 1;
 }
 
-int main(void)
+int main(int argc, char **args)
 {
     static const SDL_Scancode keys[] = {
         SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP,
@@ -65,7 +82,8 @@ int main(void)
     assert(cabinet_button(SDL_SCANCODE_D) == AST_RIGHT);
     assert(cabinet_button(SDL_SCANCODE_W) == AST_THRUST);
     assert(!cabinet_button(SDL_SCANCODE_ESCAPE));
-    char *argv[] = {"viewer", "--play", NULL};
+    waiting = argc == 2 && !strcmp(args[1], "--paused");
+    char *argv[] = {"viewer", waiting ? "--paused" : "--play", NULL};
     int status = preview_main(2, argv);
     if (!status) puts("SDL dummy video, input latch, pause, reset and quit passed");
     return status;

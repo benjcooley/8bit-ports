@@ -107,7 +107,8 @@ def check_play(cc, exe, archive, tmp):
     print(summary.decode().strip(), flush=True)
     cabinet = viewer["build"](cc, HERE / "vector_cabinet.c")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
-    subprocess.run([cabinet], input=chip, env=env, timeout=10, check=True)
+    for flags in ([], ["--paused"]):
+        subprocess.run([cabinet, *flags], input=chip, env=env, timeout=10, check=True)
 
 
 def main():

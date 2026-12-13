@@ -15,6 +15,7 @@ outlines, font and lookup tables. The program runs natively. Generated files
 stay under `build/asteroids-vector/`.
 
 The [unfinished preview](../UNFINISHED.md) starts directly in one-player play.
+Use `--paused` to wait on the first frame until you press **P**.
 The window title shows points, ships and credits. Sound effects are synthesized
 approximations. Gameplay continues if the audio device cannot open.
 
