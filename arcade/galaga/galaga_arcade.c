@@ -1,5 +1,6 @@
 /*
- * Galaga main CPU display routines, translated from the supplied program.
+ * Galaga display, controls and entry waves, translated from the supplied
+ * main and motion processor programs. Each interrupt becomes a frame step.
  * Addresses are Z80 board addresses. The two video planes are contiguous.
  * The caller supplies the message table so no ROM assets are compiled in.
  */
@@ -19,7 +20,11 @@ enum {
 #if !defined(EB_HW_TILE_WRITE) || !defined(EB_HW_COLOR_WRITE)
 uint8_t galaga_video[0x800];
 #endif
+#if defined(EB_HW_TILE_WRITE) && !defined(EB_HW_TILE_READ)
+#error Badge and reserve drawing require tile readback
+#endif
 #ifndef EB_HW_TILE_WRITE
+#define EB_HW_TILE_READ(index) (galaga_video[(index)])
 #define EB_HW_TILE_WRITE(index, value) (galaga_video[(index)] = (value))
 #endif
 #ifndef EB_HW_COLOR_WRITE
@@ -117,6 +122,7 @@ galaga_front_t galaga_front;
 enum {
     GALAGA_SOUND_START = 11,
     GALAGA_SOUND_CHALLENGE = 13,
+    GALAGA_SOUND_BADGE = 21,
     GALAGA_SOUND_MODE = 23,
     GALAGA_SOUND_COIN = 24
 };
@@ -346,6 +352,7 @@ void galaga_start_prompt(const uint8_t *table, uint8_t first, uint8_t second)
  * first bank therefore holds the current player's stage and bonus. */
 enum {
     GALAGA_STAGE_NUMBER = 0, /* $9821 */
+    GALAGA_WAVE_CURSOR = 1,  /* $9822, offset relative to $8920 */
     GALAGA_STAGE_PHASE = 4,  /* $9825 */
     GALAGA_FIRST_BONUS = 29  /* $983e and $987e */
 };
@@ -356,7 +363,7 @@ typedef struct {
     uint8_t player_two[31];       /* $9861..987f */
     uint8_t stage[48];            /* $9880..98af */
     uint8_t work[48];             /* $98b0..98df */
-    uint8_t timers[16];           /* $9290..929f */
+    uint8_t score_events[16];     /* $9290..929f, hit counts by award */
     uint8_t delay;                /* $92af */
     uint8_t task;                 /* $9012 */
     uint8_t stage_flag;           /* $98f2 */
@@ -428,7 +435,7 @@ uint8_t galaga_finish_start(const uint8_t *table, uint8_t first_bonus)
 {
     uint8_t i;
     if (galaga_start.delay != 0u) return 0u;
-    for (i = 0u; i < 16u; ++i) galaga_start.timers[i] = 0u;
+    for (i = 0u; i < 16u; ++i) galaga_start.score_events[i] = 0u;
     for (i = 0u; i < 48u; ++i) galaga_start.work[i] = 0u;
     galaga_draw_message(table, 11u, 0x83b0u);
     galaga_start.stage[0] = 1u;
@@ -459,4 +466,1435 @@ void galaga_announce_stage(const uint8_t *table)
     }
     galaga_start.stage_delay = 3u;
     galaga_prompt.display_phase = 3u;
+}
+
+/* Shared clocks run across foreground transitions. Only a cabinet reset
+ * clears the frame divider. A "half second" here means 32 video frames. */
+typedef struct {
+    uint8_t frame;          /* $92a0, including the eight-frame badge wait */
+    uint8_t half_seconds;   /* $92a1, wraps independently of the phase */
+    uint8_t timer_phase;    /* $92a2, even for the countdown tick */
+    uint8_t wave_delay;     /* $92ac, challenge group spacing */
+    uint8_t capture_delay;  /* $92ad, fighter capture and return */
+} galaga_clock_t;
+
+CC8B_HOT galaga_clock_t galaga_clock;
+
+/* Sub CPU $051f..0539. On the boundary force the phase odd before the
+ * increment. The next frame increments it again to end the pulse. */
+static void galaga_advance_clock(void)
+{
+    uint8_t position;
+    ++galaga_clock.frame;
+    position = galaga_clock.frame & 31u;
+    if (position == 0u) {
+        ++galaga_clock.half_seconds;
+        galaga_clock.timer_phase |= 1u;
+    }
+    if (position < 2u) ++galaga_clock.timer_phase;
+}
+
+/* Main IRQ slot 23, $1dd8..1deb. The four counters stop at zero.
+ * A newly armed timer shares the current divider, even late in a period. */
+static void galaga_count_down(void)
+{
+    if (galaga_clock.timer_phase & 1u) return;
+    if (galaga_clock.wave_delay) --galaga_clock.wave_delay;
+    if (galaga_clock.capture_delay) --galaga_clock.capture_delay;
+    if (galaga_start.stage_delay) --galaga_start.stage_delay;
+    if (galaga_start.delay) --galaga_start.delay;
+}
+
+void galaga_tick_timers(void)
+{
+    galaga_advance_clock();
+    galaga_count_down();
+}
+
+/* $137e..13b2. Each of the four passes writes one quadrant of the row
+ * of reserve fighters. Leave overlapping stage badges intact. Above
+ * eight reserves the byte comparison never blanks any fighter. */
+void galaga_draw_reserves(void)
+{
+    static const uint8_t first[4] = {0x1du, 0x1cu, 0x3du, 0x3cu};
+    uint8_t part, index;
+    for (part = 0u; part < 4u; ++part) {
+        uint8_t cell = first[part];
+        uint8_t tile = 0x4au + part;
+        for (index = 0u; index < 8u; ++index) {
+            uint8_t old = EB_HW_TILE_READ(cell);
+            if (index == galaga_front.reserves[0]) tile = 0x24u;
+            if (old < 0x36u || old >= 0x4au) EB_HW_TILE_WRITE(cell, tile);
+            cell -= 2u;
+        }
+    }
+}
+
+/* $117f..1241. The original waits on the video frame counter between
+ * emblems. Save the cursor and denominations instead of spinning in a
+ * poll. Each column of an emblem occupies two cells in the rotated map. */
+typedef struct {
+    uint8_t column, fifties, tens, ones, due;
+} galaga_badges_t;
+
+static CC8B_BSS galaga_badges_t galaga_badges;
+
+static void galaga_badge_column(uint8_t tile)
+{
+    uint8_t cell = galaga_badges.column;
+    uint8_t color = ((tile + 2u) & 12u) == 8u ? 1u : 2u;
+    EB_HW_TILE_WRITE(cell, tile);
+    EB_HW_TILE_WRITE(cell + 32u, tile + 1u);
+    EB_HW_COLOR_WRITE(cell + 32u, color);
+    EB_HW_COLOR_WRITE(cell, color);
+    --galaga_badges.column;
+}
+
+static void galaga_draw_badge(void)
+{
+    uint8_t tile;
+    if (galaga_badges.fifties) {
+        --galaga_badges.fifties;
+        tile = 0x46u;
+    } else if (galaga_badges.tens) {
+        /* Forty is a thirty followed by a ten, each with its own wait. */
+        uint8_t tens = galaga_badges.tens;
+        if (tens > 3u) tens = 3u;
+        galaga_badges.tens -= tens;
+        tile = (uint8_t)(0x36u + (tens << 2));
+    } else if (galaga_badges.ones >= 5u) {
+        galaga_badges.ones -= 5u;
+        tile = 0x38u;
+    } else {
+        --galaga_badges.ones;
+        tile = 0x36u;
+    }
+    galaga_badge_column(tile);
+    if (tile >= 0x3au) galaga_badge_column(tile + 2u);
+}
+
+/* $01bc enters with the stage phase in the alternate accumulator.
+ * $05e6 sets the alternate carry for a silent, immediate player swap.
+ * Return one when the caller can proceed to the stage timer poll. */
+uint8_t galaga_begin_badges(uint8_t frame, uint8_t immediate)
+{
+    uint8_t cell, row;
+    uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    for (row = 0u; row < 64u; row += 32u) {
+        for (cell = row + 2u; cell < row + 20u; ++cell) {
+            if (EB_HW_TILE_READ(cell) < 0x4au) EB_HW_TILE_WRITE(cell, 0x24u);
+        }
+    }
+    galaga_badges.column = 1u;
+    galaga_badges.fifties = galaga_badges.tens = 0u;
+    while (stage >= 50u) {
+        stage -= 50u;
+        ++galaga_badges.fifties;
+        galaga_badges.column += 2u;
+    }
+    while (stage >= 10u) {
+        stage -= 10u;
+        ++galaga_badges.tens;
+    }
+    if (galaga_badges.tens == 4u) galaga_badges.column += 4u;
+    else if (galaga_badges.tens) galaga_badges.column += 2u;
+    galaga_badges.ones = stage;
+    if (stage >= 5u) stage -= 4u;
+    galaga_badges.column += stage;
+    if (galaga_badges.column > 1u && !immediate) {
+        galaga_badges.due = frame + 8u;
+        return 0u;
+    }
+    while (galaga_badges.column > 1u) galaga_draw_badge();
+    galaga_draw_reserves();
+    return 1u;
+}
+
+uint8_t galaga_step_badges(uint8_t frame)
+{
+    uint8_t phase;
+    if (galaga_badges.column <= 1u) return 1u;
+    if (frame != galaga_badges.due) return 0u;
+    phase = galaga_start.player_one[GALAGA_STAGE_PHASE];
+    galaga_front.requests[GALAGA_SOUND_BADGE] = phase;
+    EB_HW_AUDIO_COMMAND(GALAGA_SOUND_BADGE, phase);
+    galaga_draw_badge();
+    if (galaga_badges.column > 1u) {
+        galaga_badges.due = frame + 8u;
+        return 0u;
+    }
+    galaga_draw_reserves();
+    return 1u;
+}
+
+/* Pairs in the shared object planes. The first coordinate is horizontal,
+ * the next is the low byte of the nine-bit vertical coordinate. */
+enum {
+    GALAGA_WINGMAN = 0x60, GALAGA_FIGHTER = 0x62,
+    GALAGA_FIRST_SHOT = 0x64, GALAGA_SECOND_SHOT = 0x66,
+    GALAGA_CAPTURE_ACTIVE = 10,        /* $982b */
+    GALAGA_DUAL = 6,                   /* $9827 in player_one */
+    GALAGA_SHOTS_FIRED = 5,            /* $9846..47 in player_one_tail */
+    GALAGA_SOUND_FIRE = 15
+};
+
+typedef struct {
+    uint8_t loss;                      /* $9213, lost or captured fighter */
+    uint8_t stride;                    /* $92a3, alternate 1 and 2 pixels */
+    uint8_t direction[2];              /* $92a4..a5, one per shot */
+} galaga_pilot_t;
+
+CC8B_HOT galaga_pilot_t galaga_pilot;
+
+/* Main $1355..137d. The foreground has already waited for $9287 to
+ * clear and redrawn the reserves. The upright fighter starts at Y=297,
+ * the opposite orientation at Y=55. No control or shot state is reset. */
+void galaga_spawn_fighter(uint8_t flipped)
+{
+    galaga_prompt.code_color[GALAGA_FIGHTER] = 6u;
+    galaga_prompt.code_color[GALAGA_FIGHTER + 1u] = 9u;
+    galaga_prompt.position[GALAGA_FIGHTER] = 122u;
+    galaga_prompt.position[GALAGA_FIGHTER + 1u] = flipped ? 55u : 41u;
+    galaga_prompt.attributes[GALAGA_FIGHTER + 1u] = flipped ? 0u : 1u;
+    galaga_prompt.attributes[GALAGA_FIGHTER] = 0u;
+    galaga_pilot.loss = 0u;
+    galaga_start.credit_flag = 1u;
+}
+
+/* Main $1f8f..1fe6. Read the active-low directional bits of the selected
+ * input port. The demo enters at $1f9c with the same two bits. Stopping
+ * resets the stride. A blocked step still advances it. */
+void galaga_move_fighter(uint8_t controls, uint8_t flipped)
+{
+    uint8_t x, step;
+    uint8_t dual = galaga_start.player_one[GALAGA_DUAL] & 1u;
+    if ((controls & 0x0au) == 0x0au) {
+        galaga_pilot.stride = 0u;
+        return;
+    }
+    galaga_pilot.stride ^= 1u;
+    step = galaga_pilot.stride ? 1u : 2u;
+    x = galaga_prompt.position[GALAGA_FIGHTER];
+    if (!x) return;
+    if (flipped) controls ^= 0x0au;
+    if (controls & 2u) {
+        if (x < 18u) return;
+        x -= step;
+    } else {
+        if (x >= 225u || (dual && x >= 209u)) return;
+        x += step;
+    }
+    galaga_prompt.position[GALAGA_FIGHTER] = x;
+    if (dual) galaga_prompt.position[GALAGA_WINGMAN] = x + 15u;
+}
+
+/* Main $1f0e..1f8e. Bit 4 is an active-low fire pulse. The demo can
+ * bypass the input test by passing zero. X=0 marks an available slot.
+ * A dual fighter launches one wide shot and counts it once. */
+void galaga_fire(uint8_t controls, uint8_t flipped)
+{
+    uint8_t slot = GALAGA_FIRST_SHOT;
+    uint8_t flags, angle, motion;
+    if (controls & 0x10u) return;
+    if (galaga_prompt.position[GALAGA_FIRST_SHOT]) {
+        if (galaga_prompt.position[GALAGA_SECOND_SHOT]) return;
+        slot = GALAGA_SECOND_SHOT;
+    }
+    if (galaga_prompt.attributes[GALAGA_FIGHTER + 1u] & 4u) return;
+    galaga_prompt.attributes[slot + 1u] = galaga_prompt.attributes[GALAGA_FIGHTER + 1u];
+    galaga_prompt.position[slot] = galaga_prompt.position[GALAGA_FIGHTER];
+    galaga_prompt.position[slot + 1u] = galaga_prompt.position[GALAGA_FIGHTER + 1u];
+    flags = galaga_prompt.attributes[GALAGA_FIGHTER];
+    galaga_prompt.attributes[slot] = flags | ((galaga_start.player_one[GALAGA_DUAL] & 1u) << 3);
+    angle = galaga_prompt.code_color[GALAGA_FIGHTER] & 7u;
+    galaga_prompt.code_color[slot] = angle >= 5u ? 0x30u : (angle >= 2u ? 0x31u : 0x33u);
+
+    /* The fighter's rotation selects both the slope and the faster axis.
+     * Bits 6 and 5 negate X and Y respectively, bit 7 selects a fast Y. */
+    motion = (uint8_t)((flags & 3u) << 5);
+    if (!flipped) motion ^= 0x60u;
+    if (angle >= 4u) angle = 0x46u - angle;
+    galaga_pilot.direction[slot == GALAGA_SECOND_SHOT] = motion | (angle << 1);
+    galaga_prompt.enabled[slot] = 6u;
+    galaga_front.requests[GALAGA_SOUND_FIRE] = 1u;
+    EB_HW_AUDIO_COMMAND(GALAGA_SOUND_FIRE, 1u);
+    if (!++galaga_start.player_one_tail[GALAGA_SHOTS_FIRED])
+        ++galaga_start.player_one_tail[GALAGA_SHOTS_FIRED + 1u];
+}
+
+/* Ten columns followed by six rows. Each pair in motion stores a
+ * displacement then its anchor. Position holds the corresponding screen
+ * coordinate. Columns use the low byte only, rows use nine bits. */
+typedef struct {
+    uint8_t motion[32];          /* $9900..991f */
+    uint8_t position[32];        /* $9800..981f */
+    uint8_t direction;           /* $920f, initial horizontal motion */
+    uint8_t group_hundreds;      /* $9284, challenge group award */
+    uint8_t group_image;         /* $9285, score popup */
+} galaga_grid_t;
+
+CC8B_BSS galaga_grid_t galaga_grid;
+
+/* $12d5..1330. Offsets wrap before doubling. The odd column bytes are
+ * untouched on the board. Retain the full orientation for the motion task. */
+void galaga_formation(uint8_t flipped, uint8_t offset)
+{
+    static const uint8_t anchor[16] = {
+        0x31u, 0x41u, 0x51u, 0x61u, 0x71u, 0x81u, 0x91u, 0xa1u, 0xb1u, 0xc1u,
+        0x92u, 0x8au, 0x82u, 0x7cu, 0x76u, 0x70u
+    };
+    uint8_t cell;
+    for (cell = 0u; cell < 32u; cell += 2u) {
+        uint8_t position = anchor[cell >> 1];
+        galaga_grid.motion[cell] = 0u;
+        galaga_grid.motion[cell + 1u] = position;
+        if (cell < 20u) {
+            if (flipped & 1u) position = 0xf2u - position;
+            galaga_grid.position[cell] = position;
+        } else {
+            position += offset;
+            if (!(flipped & 1u)) position = 0xb0u - position;
+            galaga_grid.position[cell] = position << 1;
+            galaga_grid.position[cell + 1u] = position >> 7;
+        }
+    }
+    galaga_grid.direction = flipped;
+}
+
+/* $2896..2915. A continuous bit stream selects the high flag of the
+ * image for each of 44 slots, even across the three group boundaries.
+ * Only the image byte changes. Colors are assigned during the waves. */
+void galaga_seed_enemies(void)
+{
+    static const uint8_t flags[6] = {0xa5u, 0x5au, 0xa9u, 0x0fu, 0x0au, 0x50u};
+    static const uint8_t challenge[8] = {0x1bu, 0x12u, 0x6au, 0x5du, 0x72u, 0x66u, 0x54u, 0x7au};
+    static const uint8_t hundreds[4] = {10u, 15u, 20u, 30u};
+    static const uint8_t popup[4] = {0xb8u, 0xb9u, 0xbcu, 0xbdu};
+    uint8_t slot, bits = 0u;
+    uint8_t image = 0x1bu, last = 0x12u;
+    /* Store the wave cursor relative to the stream beginning at $8920. */
+    galaga_start.player_one[GALAGA_WAVE_CURSOR] = 0u;
+    galaga_start.player_one[GALAGA_WAVE_CURSOR + 1u] = 0u;
+    if (galaga_start.player_one[GALAGA_STAGE_PHASE] == 0u) {
+        uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+        uint8_t tier = stage >> 3;
+        if (tier > 3u) tier = 3u;
+        galaga_grid.group_hundreds = hundreds[tier];
+        galaga_grid.group_image = popup[tier];
+        image = challenge[(stage >> 2) & 7u];
+        last = image;
+    }
+    for (slot = 0u; slot < 88u; slot += 2u) {
+        if (slot == 40u) image = 8u;
+        if (slot == 56u) image = last;
+        if ((slot & 15u) == 0u) bits = flags[slot >> 4];
+        galaga_prompt.code_color[slot + 8u] = image | (bits & 0x80u);
+        bits <<= 1;
+    }
+}
+
+/* $8920 stores alternating path and object selectors, with one gate
+ * before each group. The active player's stream cursor is relative to
+ * this array, so a target pointer never enters saved game state. */
+typedef struct {
+    uint8_t stream[128];
+    uint8_t interval;     /* $92e2 */
+    uint8_t bomb_mask;    /* $92e3 */
+} galaga_wave_t;
+
+CC8B_BSS galaga_wave_t galaga_wave;
+
+/* $25a2..26a7. At difficulty zero the first two stages, stages 6 and 14,
+ * and every challenge use fixed pairs. Later mixed groups require the
+ * secondary insertion loop at $2612 and its two refresh-register reads.
+ * Leave those stages explicitly stopped until that input is available. */
+void galaga_first_wave(void)
+{
+    /* $26f4, $2706, then the eight challenge plans at $27de. Each row
+     * gives the path selectors for five pairs of four-ship flights. */
+    static const uint8_t paths[100] = {
+        0x00,0xc0, 0x01,0x01, 0x41,0x41, 0x40,0x40, 0x00,0x00,
+        0x42,0x82, 0x03,0x85, 0x43,0xc5, 0x42,0xc4, 0x02,0x84,
+        0x06,0xc6, 0x07,0x07, 0x47,0x47, 0x46,0x46, 0x06,0x06,
+        0x08,0xc8, 0x09,0xc9, 0x09,0xc9, 0x48,0x48, 0x08,0x08,
+        0x0a,0x4a, 0x0b,0xcb, 0x0b,0xcb, 0x0a,0x4a, 0x16,0x56,
+        0x0c,0xcc, 0x0d,0x0d, 0x4d,0x4d, 0x0c,0xcc, 0x17,0xd7,
+        0x0e,0x0e, 0x0f,0x0f, 0x4f,0x4f, 0x0e,0x0e, 0x4e,0x4e,
+        0x10,0x10, 0x11,0xd1, 0x11,0xd1, 0x50,0x50, 0x10,0x10,
+        0x12,0x12, 0x13,0x13, 0x53,0x53, 0x52,0x52, 0x12,0x12,
+        0x14,0xd4, 0x15,0x15, 0x55,0x55, 0x14,0xd4, 0x14,0xd4
+    };
+    /* $286e. Interleave the two halves of each group at build time. */
+    static const uint8_t slots[40] = {
+        0x58,0x28,0x5a,0x2a,0x5c,0x2c,0x5e,0x2e,
+        0x30,0x50,0x34,0x52,0x36,0x54,0x32,0x56,
+        0x42,0x4a,0x46,0x4e,0x40,0x48,0x44,0x4c,
+        0x1a,0x22,0x1e,0x26,0x20,0x18,0x24,0x1c,
+        0x08,0x10,0x0c,0x14,0x12,0x0a,0x16,0x0e
+    };
+    uint8_t stage = galaga_start.player_one[GALAGA_STAGE_NUMBER];
+    uint8_t path, i, out = 0u;
+    galaga_wave.bomb_mask = 0u;
+    galaga_wave.interval = 20u;
+    if ((stage & 3u) == 3u) {
+        path = 20u + ((stage >> 2) & 7u) * 10u;
+        galaga_wave.interval = 0xffu;
+    } else if (stage == 2u) {
+        path = 10u;
+        galaga_wave.bomb_mask = 1u;
+    } else if (stage == 1u || stage == 6u || stage == 14u) {
+        path = 0u;
+    } else {
+        galaga_wave.stream[0] = 0x7fu;
+        return;
+    }
+
+    for (i = 0u; i < 40u; ++i) {
+        if ((i & 7u) == 0u) galaga_wave.stream[out++] = 0x7eu;
+        galaga_wave.stream[out++] = paths[path];
+        galaga_wave.stream[out++] = slots[i];
+        path ^= 1u;
+        if ((i & 7u) == 7u) path += 2u;
+    }
+
+    /* $2681. A captured fighter can follow the last left-side path
+     * when the current ship is single and the stage is ordinary. */
+    if (((galaga_start.player_one[GALAGA_DUAL] - 1u) & galaga_start.player_one[GALAGA_CAPTURE_ACTIVE]) &&
+        galaga_start.player_one[GALAGA_STAGE_PHASE]) {
+        galaga_wave.stream[out] = galaga_wave.stream[out - 4u];
+        ++out;
+        galaga_wave.stream[out++] = 4u;
+        galaga_prompt.code_color[4] = 0x87u;
+    }
+    galaga_wave.stream[out] = 0x7fu;
+}
+
+/* $9100..91ef. The two processors share twelve 20-byte motion records.
+ * Position units are half-resolution coordinates with eight fraction bits.
+ * A quarter turn changes angle by 256. The low two whole bits select the
+ * quadrant. Slot is the pair offset in the shared object planes. */
+typedef struct {
+    uint16_t y, x, angle;
+    uint8_t target_y, target_x;
+    uint16_t path;
+    uint8_t odd_speed, even_speed, turn, ticks;
+    uint8_t bomb_ticks, bomb_mask;
+    uint8_t slot, offset_x, offset_y, flags;
+} galaga_flight_t;
+
+CC8B_BSS galaga_flight_t galaga_flights[12];
+
+/* Updated on the second CPU before the first CPU reads the count.
+ * A newly occupied record counts even on the frame that it lands. */
+CC8B_HOT uint8_t galaga_flying;           /* $9286 */
+CC8B_HOT uint8_t galaga_previous_flying;  /* $9287 */
+
+/* $9822 in the active bank is a pointer into a short stream. Only the
+ * low offset is needed in C. $9842 opens the first group after READY. */
+enum {
+    GALAGA_FORMED = 3,
+    GALAGA_GROUP_NUMBER = 5,
+    GALAGA_ATTACK_PARITY = 11, /* $982c */
+    GALAGA_ATTACK_PHASE = 0,   /* $9841 */
+    GALAGA_ENTRY_OPEN = 1,
+    GALAGA_GROUP_BREAK = 0x7e,
+    GALAGA_ENTRY_END = 0x7f
+};
+
+/* $2974..29d0. Most sprites take the palette from the low three bits of
+ * the seeded image. A bonus group insertion instead chooses its species
+ * from the stream marker and whether this is the second group. */
+static void galaga_launch_image(uint8_t flight, uint8_t actor)
+{
+    uint8_t slot = actor;
+    uint8_t sprite;
+    if ((actor & 0x78u) == 0x78u) slot &= 0xbfu;
+    galaga_flights[flight].slot = slot;
+    galaga_prompt.enabled[slot] = 7u;
+    galaga_prompt.enabled[slot + 1u] = flight * 20u;
+    galaga_flights[flight].bomb_mask = 0u;
+    if ((slot & 0x38u) == 0x38u) {
+        if (actor & 0x40u) sprite = 0x12u;
+        else if (galaga_start.player_one[GALAGA_GROUP_NUMBER] == 2u) sprite = 8u;
+        else sprite = 0x1bu;
+    } else {
+        sprite = galaga_prompt.code_color[slot];
+        if (sprite & 0x80u) galaga_flights[flight].bomb_mask = galaga_wave.bomb_mask;
+    }
+    galaga_prompt.code_color[slot] = sprite & 0x78u;
+    galaga_prompt.code_color[slot + 1u] = sprite & 7u;
+}
+
+/* $29d1..2a28. The upper three bits of each path word select a pair of
+ * starting poses. $29eb reads the high nibble with RLD. Its write to the
+ * program bank is ignored, so the following load sees the original byte.
+ * The path value identifies movement data consumed by the second CPU. */
+static void galaga_launch_path(uint8_t flight, uint8_t command)
+{
+    static const uint16_t paths[24] = {
+        0x001d, 0x2067, 0x409f, 0x20d4, 0x017b, 0x61b0, 0x01e8, 0x21f5,
+        0x020b, 0x221b, 0x822b, 0x2241, 0x825d, 0x2279, 0x029e, 0x22ba,
+        0x02d9, 0x22fb, 0x031d, 0x2333, 0x0fda, 0x2ff0, 0xa22b, 0xa25d
+    };
+    static const uint8_t poses[36] = {
+        155,52,3, 155,68,3, 35,0,0, 35,120,2,
+        155,44,3, 155,76,3, 43,0,0, 43,120,2,
+        155,52,3, 155,52,3, 155,68,3, 155,68,3
+    };
+    uint16_t path = paths[command & 0x3fu];
+    uint8_t pose = (uint8_t)((path >> 13) * 6u);
+    if (command & 0x40u) pose += 3u;
+    galaga_flights[flight].path = path & 0x1fffu;
+    galaga_flights[flight].y = (uint16_t)poses[pose] << 8;
+    galaga_flights[flight].x = (uint16_t)poses[pose + 1u] << 8;
+    galaga_flights[flight].angle = (uint16_t)poses[pose + 2u] << 8;
+    galaga_flights[flight].ticks = 1u;
+    galaga_flights[flight].bomb_ticks = (command & 1u) ? 68u : 8u;
+    galaga_flights[flight].flags = (command & 0x40u) ? 0x81u : 1u;
+}
+
+/* Main task 8, $2916..2a3b. A command with bit 7 set can launch on
+ * the very next tick. Otherwise it waits for an eight-frame boundary.
+ * A full motion pool defers the command without advancing the cursor. */
+void galaga_launch_tick(uint8_t frame, uint8_t airborne)
+{
+    uint8_t cursor = galaga_start.player_one[GALAGA_WAVE_CURSOR];
+    uint8_t flight, actor, command;
+    if (cursor >= 128u) return;
+    command = galaga_wave.stream[cursor];
+    if (command == GALAGA_ENTRY_END) {
+        if (!airborne) galaga_start.player_one[GALAGA_FORMED] = 1u;
+        return;
+    }
+    if (command == GALAGA_GROUP_BREAK) {
+        if (!galaga_start.player_one_tail[GALAGA_ENTRY_OPEN]) return;
+        if (airborne) {
+            galaga_clock.wave_delay = 2u;
+            return;
+        }
+        if (!galaga_start.player_one[GALAGA_STAGE_PHASE] && galaga_clock.wave_delay) {
+            if (galaga_clock.wave_delay == 1u) galaga_start.challenge_targets = 8u;
+            return;
+        }
+        ++galaga_start.player_one[GALAGA_GROUP_NUMBER];
+        ++galaga_start.player_one[GALAGA_WAVE_CURSOR];
+        return;
+    }
+    if (!(command & 0x80u) && (frame & 7u)) return;
+    if (cursor == 127u || (command & 0x3fu) >= 24u) return;
+    actor = galaga_wave.stream[cursor + 1u];
+    if (actor & 0x81u) return;
+    for (flight = 0u; flight < 12u; ++flight) {
+        if (!(galaga_flights[flight].flags & 1u)) {
+            /*@ assert(flight < 12u); @*/
+            galaga_launch_image(flight, actor);
+            galaga_launch_path(flight, command);
+            galaga_start.player_one[GALAGA_WAVE_CURSOR] += 2u;
+            return;
+        }
+    }
+}
+
+/* Second CPU $0e5f..0ec0. The angle is linear inside each octant.
+ * Mirroring a fraction uses a complement, including exact diagonals. */
+static uint16_t galaga_bearing(uint8_t x, uint8_t y, uint8_t tx, uint8_t ty)
+{
+    uint8_t octant = 0u, small, large, fraction;
+    uint8_t dx = tx - x;
+    uint8_t dy = ty - y;
+    if (tx < x) {
+        octant = 1u;
+        dx = 0u - dx;
+    }
+    if (ty < y) {
+        octant ^= 3u;
+        dy = 0u - dy;
+    }
+    if (dy < dx) {
+        small = dy;
+        large = dx;
+        octant = (octant << 1) | (octant & 1u);
+    } else {
+        small = dx;
+        large = dy;
+        octant = (octant << 1) | ((octant ^ 1u) & 1u);
+    }
+    if (small == large) fraction = large ? 255u : 0u;
+    else {
+        /* The low byte of (small * 256) / large. */
+        uint8_t n = 8u;
+        fraction = 0u;
+        do {
+            uint8_t carry = small >> 7;
+            small <<= 1;
+            fraction <<= 1;
+            if (carry || small >= large) {
+                small -= large;
+                ++fraction;
+            }
+        } while (--n);
+    }
+    if (octant & 1u) fraction ^= 255u;
+    return ((uint16_t)octant << 7) | (fraction >> 1);
+}
+
+/* $0100. Each object slot names a row and a column in the grid. */
+static const uint8_t galaga_anchors[96] = {
+    20,6,20,12,20,8,20,10,28,0,28,18,30,0,30,18,
+    28,2,28,16,30,2,30,16,28,4,28,14,30,4,30,14,
+    28,6,28,12,30,6,30,12,28,8,28,10,30,8,30,10,
+    22,6,22,12,22,8,22,10,24,0,24,18,26,0,26,18,
+    24,2,24,16,26,2,26,16,24,4,24,14,26,4,26,14,
+    24,6,24,12,26,6,26,12,24,8,24,10,26,8,26,10
+};
+
+/* $0aa0..0b15. The target pair ($0100) names the row and column
+ * anchors. Subtract the moving grid's displacement before aiming,
+ * then add it back to each displayed position during the approach. */
+static void galaga_return_to_grid(galaga_flight_t *f, uint8_t flipped)
+{
+    uint8_t slot = f->slot;
+    uint8_t row = galaga_anchors[slot], column = galaga_anchors[slot + 1u];
+    uint8_t dx = galaga_grid.motion[column], dy = galaga_grid.motion[row];
+    galaga_prompt.enabled[slot] = 9u;
+    f->offset_x = dx;
+    f->offset_y = dy;
+    if (flipped) {
+        dx = 0u - dx;
+        dy = 0u - dy;
+    }
+    f->x -= (uint16_t)(int8_t)dx << 7;
+    f->y += (uint16_t)(int8_t)dy << 7;
+    f->target_x = galaga_grid.motion[column + 1u] >> 1;
+    f->target_y = galaga_grid.motion[row + 1u];
+    f->angle = galaga_bearing(f->x >> 8, f->y >> 8, f->target_x, f->target_y);
+    f->flags |= 0x40u;
+}
+
+/* $090e, $0bdc. Stage-one routes $001d (top) and $0067 (side).
+ * Each row gives the path offset, turn per tick and duration.
+ * Keep the three-byte gaps after $f7 for direct indexing. */
+static uint8_t galaga_flight_segment(galaga_flight_t *f, uint8_t flipped)
+{
+    static const uint8_t segments[48] = {
+        0x1d,    6, 22,  0x20,    0, 25,  0x23, 0xf0,  2,  0, 0, 0,
+        0x29,    0,  1,  0x2c, 0xf0, 36,  0x2f,    0,255,
+        0x67,    8,  8,  0x6a,    3, 27,  0x6d,    8, 15,  0x70, 22, 21,
+        0x73,   22,  3,  0, 0, 0,
+        0x79,    0,  1,  0x7c,   22, 25,  0x7f,    0,255
+    };
+    uint8_t index, turn;
+    uint8_t offset = (uint8_t)f->path;
+    uint8_t next = offset + 3u;
+    if (f->path > 0x7fu) return 0u;
+    if (offset < 0x67u) index = offset - 0x1du;
+    else index = offset - 0x67u + 21u;
+    if (index > 45u || segments[index] != offset) return 0u;
+    if (offset == 0x23u || offset == 0x73u) {
+        /* $f7 branches away from the regular route for special targets. */
+        if ((f->slot & 0x38u) == 0x38u) return 0u;
+        next += 3u;
+    }
+    if (offset == 0x2fu || offset == 0x7fu) {
+        galaga_return_to_grid(f, flipped);
+        ++next;
+    }
+    f->ticks = segments[index + 2u];
+    f->path = next;
+    /* $f0. The stage-one option is clear and consumes a single tick. */
+    if (offset == 0x29u || offset == 0x79u) return 2u;
+    f->odd_speed = 3u;
+    f->even_speed = 2u;
+    turn = segments[index + 1u];
+    f->turn = (f->flags & 0x80u) ? 0u - turn : turn;
+    return 1u;
+}
+
+/* $0c46..0d02. Use the pre-turn heading for this frame. Move at the
+ * requested speed on the major axis and by a proportional amount on
+ * the other. The slope folds about the middle of each quadrant. */
+static void galaga_steer(galaga_flight_t *f, uint8_t frame)
+{
+    static const uint8_t flip[4] = {2u, 0u, 1u, 3u};
+    uint8_t slot = f->slot;
+    uint8_t angle = (uint8_t)f->angle;
+    uint8_t quadrant = (f->angle >> 8) & 3u;
+    uint8_t octant = (quadrant << 1) | (angle >> 7);
+    uint8_t speed = (frame & 1u) ? f->odd_speed : f->even_speed;
+    uint8_t pose = (quadrant & 1u) ? angle ^ 255u : angle;
+    uint16_t major, minor;
+    f->angle += (uint16_t)(int8_t)f->turn;
+    if (pose >= 235u) pose = 6u;
+    else {
+        pose += 21u;
+        pose = ((pose >> 1) + (pose >> 2)) >> 5;
+    }
+    galaga_prompt.code_color[slot] = (galaga_prompt.code_color[slot] & 0xf8u) | pose;
+    galaga_prompt.attributes[slot] = flip[quadrant];
+    major = (uint16_t)speed << 7;
+    if ((octant + 1u) & 4u) major = 0u - major;
+    if (angle & 0x80u) angle ^= 255u;
+    minor = (uint16_t)angle * speed;
+    if (((octant ^ 2u) - 1u) & 4u) minor = 0u - minor;
+    if ((quadrant ^ octant) & 1u) {
+        f->y += major;
+        f->x += minor;
+    } else {
+        f->x += major;
+        f->y += minor;
+    }
+}
+
+/* $0d03..0d65. Screen Y is nine bits. Upright play mirrors the
+ * half-pixel row before restoring the low bit. */
+static void galaga_project_flight(galaga_flight_t *f, uint8_t flipped)
+{
+    uint8_t slot = f->slot;
+    uint8_t x = (uint8_t)(f->x >> 7);
+    uint16_t y = f->y >> 7;
+    if (flipped) x = 0xf2u - x;
+    else y = 0x161u - y;
+    if (f->flags & 0x40u) {
+        x += f->offset_x;
+        y += (uint16_t)(int8_t)f->offset_y;
+    }
+    galaga_prompt.position[slot] = x;
+    ++slot;
+    galaga_prompt.position[slot] = (uint8_t)y;
+    galaga_prompt.attributes[slot] = (galaga_prompt.attributes[slot] & 0xfeu) | ((y >> 8) & 1u);
+    if (!--f->bomb_ticks) f->bomb_ticks = galaga_wave.interval;
+}
+
+/* $08d3. Count records on entry to the pass. The main CPU observes
+ * the previous count. Return zero on an unsupported path or attack. */
+uint8_t galaga_move_flights(uint8_t frame, uint8_t flipped)
+{
+    uint8_t i;
+    galaga_previous_flying = galaga_flying;
+    galaga_flying = 0u;
+    for (i = 0u; i < 12u; ++i) {
+        galaga_flight_t *f = &galaga_flights[i];
+        uint8_t slot, status;
+        if (!(f->flags & 1u)) continue;
+        ++galaga_flying;
+        slot = f->slot;
+        if (slot >= 96u || (slot & 1u) || f->bomb_mask) return 0u;
+        status = galaga_prompt.enabled[slot];
+        if (status != 7u && status != 9u && status != 3u) {
+            galaga_prompt.enabled[slot] = 0x80u;
+            galaga_prompt.position[slot] = 0u;
+            f->flags = 0u;
+            continue;
+        }
+        if (!--f->ticks) {
+            uint8_t result = galaga_flight_segment(f, flipped);
+            if (!result) return 0u;
+            if (result == 2u) continue;
+        }
+        if ((f->flags & 0x40u) &&
+            (uint8_t)((f->y >> 8) - f->target_y + 1u) <= 2u &&
+            (uint8_t)((f->x >> 8) - f->target_x + 1u) <= 2u) {
+            /* $0e0c. Snap to the anchor and give the formation task
+             * ownership. Keep the final angle and sprite flags. */
+            f->flags &= 0xfeu;
+            f->y = (uint16_t)f->target_y << 8;
+            f->x = (uint16_t)f->target_x << 8;
+            galaga_prompt.enabled[slot] = 2u;
+        } else galaga_steer(f, frame);
+        galaga_project_flight(f, flipped);
+    }
+    return 1u;
+}
+
+/* Even slots in the object planes also index pending hits. An odd byte
+ * at the same board address belongs to an unrelated control register. */
+typedef struct {
+    uint8_t pending[96];         /* $9200, $9202, ... $925e */
+    uint8_t airborne;            /* $9288, hits on flying enemies */
+    uint8_t rescuing;            /* $901d, skip the captured fighters */
+    uint8_t rescue_step;         /* $928b */
+    uint8_t rescue_spin;         /* $928d */
+    uint8_t trio_left;           /* $99b0..b2, transformed group award */
+    uint8_t trio_hundreds;
+    uint8_t trio_image;
+} galaga_hits_t;
+
+CC8B_BSS galaga_hits_t galaga_hits;
+
+enum {
+    GALAGA_SHOTS_HIT = 3,        /* $9844 in player_one_tail */
+    GALAGA_CAPTIVE = 7,          /* $9828 in player_one, 1 if absent */
+    GALAGA_TRIO_LEADER = 12,     /* $982d */
+    GALAGA_BOSS_AWARD = 15,      /* $9830, four pairs of points and image */
+    GALAGA_HUNDREDS = 15,        /* $929f in the pending score counters */
+    GALAGA_HIT_NORMAL = 0x81
+};
+
+/* The byte after a moving object's state holds the offset into twelve
+ * 20-byte records. Clear only the motion flags so the slot can be reused. */
+static void galaga_stop_flight(uint8_t enemy)
+{
+    uint8_t offset = galaga_prompt.enabled[enemy + 1u];
+    if (offset < 240u) galaga_flights[offset / 20u].flags = 0u;
+}
+
+/* Sub $081e..08c9. Return the pending explosion or points image. A
+ * completed challenge group takes precedence over a single target. */
+static uint8_t galaga_air_hit(uint8_t enemy, uint8_t color)
+{
+    uint8_t boss;
+    galaga_stop_flight(enemy);
+    ++galaga_hits.airborne;
+    if (!--galaga_start.challenge_targets) {
+        galaga_start.score_events[GALAGA_HUNDREDS] += galaga_grid.group_hundreds;
+        return galaga_grid.group_image;
+    }
+    if (color == 7u) return 0xb8u;
+    if (galaga_start.player_one[GALAGA_TRIO_LEADER] == enemy || (enemy & 0x38u) == 0x38u) {
+        if (--galaga_hits.trio_left) return GALAGA_HIT_NORMAL;
+        galaga_start.score_events[GALAGA_HUNDREDS] += galaga_hits.trio_hundreds;
+        return galaga_hits.trio_image;
+    }
+    if (color != 1u) return GALAGA_HIT_NORMAL;
+
+    /* A diving boss may have a fighter in tow. Its matching slot in the
+     * first four pairs begins the rescue sequence on this very hit. */
+    boss = enemy & 7u;
+    if (galaga_prompt.enabled[boss] == 9u) {
+        galaga_stop_flight(boss);
+        galaga_prompt.code_color[boss + 1u] = 9u;
+        galaga_start.player_one[GALAGA_CAPTIVE] = boss;
+        galaga_prompt.enabled[boss] = 0u;
+        galaga_hits.rescue_step = 0u;
+        galaga_hits.rescuing = 1u;
+        galaga_hits.rescue_spin = 1u;
+        galaga_front.requests[17] = 1u;
+        EB_HW_AUDIO_COMMAND(17u, 1u);
+    }
+    galaga_clock.capture_delay = 6u;
+    galaga_start.score_events[GALAGA_HUNDREDS] += galaga_start.player_one[GALAGA_BOSS_AWARD + boss];
+    return galaga_start.player_one[GALAGA_BOSS_AWARD + boss + 1u];
+}
+
+/* Sub $07d7..0814. The main CPU collects these score counters later.
+ * States 1 and 2 occupy the formation. Flying targets count twice. */
+static void galaga_destroy_enemy(uint8_t enemy, uint8_t color, uint8_t state)
+{
+    uint8_t sound, points = 1u, image = GALAGA_HIT_NORMAL;
+    if ((uint8_t)(state - 1u) > 1u) {
+        image = galaga_air_hit(enemy, color);
+        points = 2u;
+    }
+    galaga_hits.pending[enemy] = image;
+    if (galaga_start.player_one[GALAGA_CAPTIVE] == enemy) {
+        galaga_start.player_one[GALAGA_CAPTURE_ACTIVE] = 0u;
+        galaga_start.player_one[GALAGA_CAPTIVE] = 1u;
+    }
+    sound = 1u + ((color - 1u) & 3u);
+    if (color == 7u) {
+        sound = 7u;
+        galaga_start.player_one[GALAGA_CAPTURE_ACTIVE] = 0u;
+    }
+    galaga_front.requests[sound] = 1u;
+    EB_HW_AUDIO_COMMAND(sound, 1u);
+    galaga_start.score_events[color] += points;
+}
+
+/* Sub $0749..07d6. Keep the original shot coordinates throughout the
+ * scan. A single shot can hit several overlapping enemies. A collision
+ * clears the shot's Y pair, and the movement task retires it later. */
+void galaga_shot_contacts(uint8_t slot)
+{
+    uint8_t x = galaga_prompt.position[slot];
+    uint8_t y = (galaga_prompt.position[slot + 1u] >> 1)
+              | (galaga_prompt.attributes[slot + 1u] << 7);
+    uint8_t dual = galaga_start.player_one[GALAGA_DUAL];
+    uint8_t enemy, state, dx, dy, color;
+    for (enemy = galaga_hits.rescuing ? 8u : 0u; enemy < 96u; enemy += 2u) {
+        state = galaga_prompt.enabled[enemy];
+        if ((galaga_hits.pending[enemy] | state) & 0x80u) continue;
+        if ((state & 0xfeu) == 4u) continue;
+        dy = (galaga_prompt.position[enemy + 1u] >> 1)
+           | (galaga_prompt.attributes[enemy + 1u] << 7);
+        if ((uint8_t)(dy - y + 3u) >= 6u) continue;
+        dx = galaga_prompt.position[enemy] - x;
+        if (dual) {
+            /* Two separate eleven-pixel windows with a four-pixel gap. */
+            if ((uint8_t)(dx + 6u) >= 11u && (uint8_t)(dx - 9u) >= 11u) continue;
+        } else if ((uint8_t)(dx + 5u) >= 11u) continue;
+
+        if (!++galaga_start.player_one_tail[GALAGA_SHOTS_HIT])
+            ++galaga_start.player_one_tail[GALAGA_SHOTS_HIT + 1u];
+        galaga_prompt.position[slot + 1u] = 0u;
+        galaga_prompt.attributes[slot + 1u] = 0u;
+        color = galaga_prompt.code_color[enemy + 1u] & 15u;
+        if (!color) {
+            /* First boss hit only damages its armor. */
+            galaga_prompt.code_color[enemy + 1u] = 1u;
+            galaga_front.requests[4] = 1u;
+            EB_HW_AUDIO_COMMAND(4u, 1u);
+        } else if (color == 11u) {
+            galaga_prompt.position[enemy] = 0u;
+            galaga_prompt.enabled[enemy] = 0x80u;
+            return;
+        } else {
+            galaga_destroy_enemy(enemy, color, state);
+        }
+    }
+}
+
+/* Second CPU $0704..0769. Preserve the ninth Y bit inside the shared
+ * attribute byte. Crossing a vertical edge hides the shot by clearing
+ * its X and flags, leaving the final Y and its high bit available. */
+static void galaga_step_shot(uint8_t slot, uint8_t motion)
+{
+    uint8_t x = galaga_prompt.position[slot];
+    uint8_t y, before, slow;
+    if (!x) return;
+    slow = motion & 7u;
+    y = motion & 0x80u ? slow : 6u;
+    if (motion & 0x40u) x -= y;
+    else x += y;
+    if (x < 240u) {
+        galaga_prompt.position[slot] = x;
+        before = galaga_prompt.position[slot + 1u];
+        y = motion & 0x80u ? 6u : slow;
+        if (motion & 0x20u) {
+            y = before - y;
+            if (y > before) galaga_prompt.attributes[slot + 1u] ^= 1u;
+        } else {
+            y += before;
+            if (y < before) galaga_prompt.attributes[slot + 1u] ^= 1u;
+        }
+        galaga_prompt.position[slot + 1u] = y;
+        if ((galaga_prompt.attributes[slot + 1u] & 1u) ? y < 56u : y >= 40u) {
+            galaga_shot_contacts(slot);
+            return;
+        }
+    }
+    galaga_prompt.position[slot] = 0u;
+    galaga_prompt.attributes[slot] = 0u;
+}
+
+/* Second CPU $06f5. Advance both shots in launch-slot order. */
+void galaga_move_shots(void)
+{
+    galaga_step_shot(GALAGA_FIRST_SHOT, galaga_pilot.direction[0]);
+    galaga_step_shot(GALAGA_SECOND_SHOT, galaga_pilot.direction[1]);
+}
+
+/* The entry task and the two grid tasks can overlap while the last
+ * enemies settle. Publish the running total once per four-frame scan. */
+typedef struct {
+    uint8_t entry, pulsing, drifting; /* $9008..900a */
+    uint8_t counting, alive;          /* $92a6..92a7 */
+} galaga_swarm_t;
+
+CC8B_HOT galaga_swarm_t galaga_swarm;
+
+void galaga_formation_start(void)
+{
+    uint8_t i;
+    /* $01d9..0224. Odd object offsets cannot name a fighter. The board
+     * uses one for "none" and seeds each boss with a 100-point award. */
+    for (i = 0u; i < 96u; i += 2u) galaga_hits.pending[i] = 0u;
+    galaga_hits.airborne = galaga_hits.trio_left = 0u;
+    galaga_start.player_one[GALAGA_ATTACK_PARITY] = 0u;
+    galaga_start.player_one_tail[GALAGA_ATTACK_PHASE] = 0u;
+    galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 0u;
+    galaga_start.player_one[GALAGA_GROUP_NUMBER] = 0u;
+    galaga_start.player_one[GALAGA_FORMED] = 0u;
+    galaga_start.player_one[GALAGA_TRIO_LEADER] = 1u;
+    galaga_start.player_two[GALAGA_TRIO_LEADER] = 1u;
+    galaga_start.player_one[GALAGA_CAPTIVE] = 1u;
+    for (i = 0u; i < 8u; i += 2u) {
+        galaga_start.player_one[GALAGA_BOSS_AWARD + i] = 1u;
+        galaga_start.player_one[GALAGA_BOSS_AWARD + i + 1u] = 0xb5u;
+    }
+    galaga_swarm.entry = galaga_swarm.drifting = 1u;
+    galaga_swarm.pulsing = galaga_swarm.counting = galaga_swarm.alive = 0u;
+}
+
+/* Main $1dec. The upright grid expands for 32 steps and contracts
+ * for 32. One bit per step controls each of ten columns and six rows.
+ * Select that bit directly from the pattern, saving the board's
+ * sixteen-byte rotating copy at $9920. */
+static void galaga_pulse(void)
+{
+    static const uint8_t pattern[64] = {
+        0xff,0x77,0x55,0x14,0x10,0x10,0x14,0x55,0x77,0xff,0x00,0x10,0x14,0x55,0x77,0xff,
+        0xff,0x77,0x55,0x51,0x10,0x10,0x51,0x55,0x77,0xff,0x00,0x10,0x51,0x55,0x77,0xff,
+        0xff,0x77,0x57,0x15,0x10,0x10,0x15,0x57,0x77,0xff,0x00,0x10,0x15,0x57,0x77,0xff,
+        0xff,0xf7,0xd5,0x91,0x10,0x10,0x91,0xd5,0xf7,0xff,0x00,0x10,0x91,0xd5,0xf7,0xff
+    };
+    uint8_t phase = galaga_grid.direction;
+    uint8_t delta, mask, index, axis;
+    if (phase & 0x80u) {
+        delta = 1u;
+        mask = 1u << ((0u - phase) & 7u);
+        --phase;
+        index = (phase & 24u) << 1;
+        if (phase == 0x80u) phase = 0u;
+    } else {
+        delta = 255u;
+        mask = 1u << (phase & 7u);
+        index = (phase & 24u) << 1;
+        ++phase;
+        if (phase == 32u) phase = 0xa0u;
+    }
+    galaga_grid.direction = phase;
+    for (axis = 0u; axis < 32u; axis += 2u) {
+        if (axis == 10u) delta = 0u - delta;
+        if (pattern[index++] & mask) {
+            galaga_grid.motion[axis] += delta;
+            galaga_grid.position[axis] += delta;
+            if (galaga_grid.position[axis] == (delta == 1u ? 0u : 255u))
+                galaga_grid.position[axis + 1u] ^= 1u;
+        }
+    }
+}
+
+/* Main $2a90. Sweep all ten columns by one pixel every fourth frame.
+ * Once everyone has returned, hand off at the next center crossing. */
+static void galaga_drift(void)
+{
+    uint8_t column, delta;
+    if (!(galaga_swarm.entry | galaga_swarm.alive)) {
+        galaga_swarm.drifting = 0u;
+        return;
+    }
+    delta = galaga_grid.direction ? 255u : 1u;
+    for (column = 0u; column < 20u; column += 2u) {
+        galaga_grid.motion[column] += delta;
+        galaga_grid.position[column] += delta;
+    }
+    if (galaga_start.player_one[GALAGA_FORMED] && !galaga_grid.motion[0]) {
+        galaga_grid.direction = galaga_swarm.drifting = 0u;
+        galaga_swarm.pulsing = galaga_front.requests[0] = 1u;
+        EB_HW_AUDIO_COMMAND(0u, 1u);
+    } else if (galaga_grid.motion[0] == 32u) galaga_grid.direction = 1u;
+    else if (galaga_grid.motion[0] == 224u) galaga_grid.direction = 0u;
+}
+
+/* Main $245f. Rotate a landing enemy through the mirrored poses first,
+ * then forward to pose six. Its wings start moving on the next visit. */
+static void galaga_settle(uint8_t slot)
+{
+    uint8_t pose = galaga_prompt.code_color[slot] & 7u;
+    if (galaga_prompt.attributes[slot] & 1u) {
+        if (pose) --galaga_prompt.code_color[slot];
+        else galaga_prompt.attributes[slot] &= 0xfeu;
+    } else if (pose == 6u) galaga_prompt.enabled[slot] = 1u;
+    else ++galaga_prompt.code_color[slot];
+}
+
+static void galaga_place_enemy(uint8_t slot)
+{
+    uint8_t row = galaga_anchors[slot], column = galaga_anchors[slot + 1u];
+    galaga_prompt.position[slot] = galaga_grid.position[column];
+    galaga_prompt.position[slot + 1u] = galaga_grid.position[row];
+    galaga_prompt.attributes[slot + 1u] = galaga_grid.position[row + 1u];
+}
+
+/* Main $2422. A returning flight still aims at the unshifted grid.
+ * Only its displayed position follows the moving column and row. */
+static void galaga_track_grid(uint8_t slot)
+{
+    uint8_t flight = galaga_prompt.enabled[slot + 1u] / 20u;
+    if (flight >= 12u) return;
+    galaga_flights[flight].offset_x = galaga_grid.motion[galaga_anchors[slot + 1u]];
+    galaga_flights[flight].offset_y = galaga_grid.motion[galaga_anchors[slot]];
+}
+
+static void galaga_hide_effect(uint8_t slot)
+{
+    galaga_prompt.enabled[slot] = 0x80u;
+    galaga_prompt.position[slot] = 0u;
+    galaga_prompt.attributes[slot] = 0u;
+}
+
+/* Main $24b2. The last two blast images occupy four tiles. Recenter
+ * on the original target when the blast gives way to a points tile. */
+static void galaga_explosion(uint8_t slot)
+{
+    uint8_t next = slot + 1u;
+    uint8_t image = galaga_prompt.enabled[next];
+    if (image != 0x45u) {
+        ++image;
+        galaga_prompt.enabled[next] = image;
+        if (image == 0x44u) {
+            galaga_prompt.position[slot] -= 8u;
+            if (galaga_prompt.position[next] < 8u) galaga_prompt.attributes[next] ^= 1u;
+            galaga_prompt.position[next] -= 8u;
+            galaga_prompt.attributes[slot] = 12u;
+        }
+        galaga_prompt.code_color[slot] = image == 0x45u ? 0x48u : image;
+        return;
+    }
+    image = galaga_hits.pending[slot];
+    if (image == 1u) {
+        galaga_hide_effect(slot);
+        return;
+    }
+    galaga_prompt.code_color[slot] = image;
+    if (image >= 0x37u) galaga_prompt.code_color[next] = image < 0x3au ? 13u : 14u;
+    if (image < 0x3bu) {
+        galaga_prompt.position[slot] += 8u;
+        galaga_prompt.attributes[slot] = 0u;
+    } else galaga_prompt.attributes[slot] = 8u;
+    galaga_prompt.position[next] += 8u;
+    if (galaga_prompt.position[next] < 8u) galaga_prompt.attributes[next] ^= 1u;
+    galaga_prompt.enabled[slot] = 5u;
+    galaga_prompt.enabled[next] = 19u;
+}
+
+/* $254d reads the sprite copies made by both CPUs before motion. Only
+ * states 3 and 6 need those old coordinates, and only on odd frames.
+ * Save one visibility byte per object due on this pass. In particular,
+ * a shot whose Y is cleared by a hit must stay occupied until next tick. */
+static CC8B_BSS uint8_t galaga_visible[32];
+
+void galaga_latch_bounds(uint8_t frame)
+{
+    uint8_t slot, state, y;
+    if (!(frame & 1u)) return;
+    for (slot = frame & 2u; slot < 128u; slot += 4u) {
+        state = galaga_prompt.enabled[slot];
+        if (state != 3u && state != 6u) continue;
+        y = (galaga_prompt.position[slot + 1u] >> 1)
+          | (galaga_prompt.attributes[slot + 1u] << 7);
+        galaga_visible[slot >> 2] = galaga_prompt.position[slot] < 244u
+                                  && y >= 11u && y < 165u;
+    }
+}
+
+/* Main $1db9, $23dd. Consume hits every frame. On odd frames update
+ * alternating pairs of objects. Explosions and shots do not count
+ * toward the number of enemies remaining. */
+void galaga_formation_step(uint8_t frame)
+{
+    uint8_t slot, state, timer, wings;
+    if (galaga_swarm.pulsing && !(frame & 3u)) galaga_pulse();
+    if (galaga_swarm.drifting && (frame & 3u) == 1u) galaga_drift();
+    for (slot = 0u; slot < 96u; slot += 2u) {
+        if (!(galaga_hits.pending[slot] & 0x80u)) continue;
+        galaga_hits.pending[slot] &= 0x7fu;
+        galaga_prompt.enabled[slot] = 4u;
+        galaga_prompt.enabled[slot + 1u] = 0x40u;
+        galaga_prompt.code_color[slot + 1u] = 10u;
+    }
+    if (!(frame & 1u)) {
+        if (frame & 2u) {
+            galaga_swarm.alive = galaga_swarm.counting;
+            galaga_swarm.counting = 0u;
+        }
+        return;
+    }
+    wings = (galaga_clock.timer_phase >> 1) & 1u;
+    for (slot = frame & 2u; slot < 128u; slot += 4u) {
+        state = galaga_prompt.enabled[slot];
+        switch (state) {
+        case 1u:
+            galaga_prompt.code_color[slot] = (galaga_prompt.code_color[slot] & 0xfeu) | wings;
+            if (slot < 96u && galaga_prompt.display_phase) galaga_place_enemy(slot);
+            ++galaga_swarm.counting;
+            break;
+        case 2u:
+            galaga_settle(slot);
+            if (slot < 96u) galaga_place_enemy(slot);
+            ++galaga_swarm.counting;
+            break;
+        case 3u:
+        case 6u:
+            if (!galaga_visible[slot >> 2]) {
+                if (state == 3u) galaga_stop_flight(slot);
+                galaga_prompt.enabled[slot] = 0x80u;
+                galaga_prompt.position[slot] = 0u;
+            } else if (state == 3u) ++galaga_swarm.counting;
+            break;
+        case 4u:
+            if (slot < 96u) galaga_explosion(slot);
+            break;
+        case 5u:
+            if (!--galaga_prompt.enabled[slot + 1u]) galaga_hide_effect(slot);
+            break;
+        case 7u:
+            galaga_prompt.enabled[slot] = 3u;
+            ++galaga_swarm.counting;
+            break;
+        case 8u:
+            timer = galaga_prompt.enabled[slot + 1u] - 1u;
+            if (!timer) galaga_hide_effect(slot);
+            else {
+                galaga_prompt.enabled[slot + 1u] = timer;
+                if (!(timer & 3u)) galaga_prompt.code_color[slot] += 4u;
+            }
+            break;
+        case 9u:
+            if (slot < 96u) galaga_track_grid(slot);
+            ++galaga_swarm.counting;
+            break;
+        }
+    }
+}
+
+/* $99ea..eb. The cabinet audit counts bonus fighters in packed decimal.
+ * Keep it across games, independent of which player's bank is active. */
+CC8B_BSS uint16_t galaga_bonus_audit;
+
+/* $07d8. Tile $24 is an unused leading digit. Carry goes to the
+ * next higher cell because the rotated display runs right to left. */
+static void galaga_add_digit(uint8_t cell, uint8_t add)
+{
+    uint8_t digit;
+    if (!add) return;
+    digit = EB_HW_TILE_READ(0x300u + cell) + add;
+    if (digit >= 0x24u) digit -= 0x24u;
+    while (digit >= 10u) {
+        EB_HW_TILE_WRITE(0x300u + cell, digit - 10u);
+        ++cell;
+        digit = EB_HW_TILE_READ(0x300u + cell);
+        if (digit == 0x24u) digit = 0u;
+        ++digit;
+    }
+    EB_HW_TILE_WRITE(0x300u + cell, digit);
+}
+
+/* $0771. The high score compares only six cells, even though the
+ * player's field can show a seventh. A blank loses to any digit. */
+static void galaga_high_score(uint8_t cell)
+{
+    uint8_t high = 0xf2u;
+    uint8_t replace = 0u;
+    do {
+        uint8_t digit = EB_HW_TILE_READ(0x300u + cell);
+        if (!replace) {
+            uint8_t old = EB_HW_TILE_READ(0x300u + high);
+            if (digit != old) {
+                if (digit == 0x24u || (old != 0x24u && digit < old)) return;
+                replace = 1u;
+            }
+        }
+        if (replace) EB_HW_TILE_WRITE(0x300u + high, digit);
+        --cell;
+        --high;
+    } while (high >= 0xedu);
+}
+
+/* $0728..07d7. Drain the secondary CPU's sixteen score counters in
+ * order. $07fb..080a is indexed backwards, with a BCD value in tens.
+ * The active player always occupies the first bank after a swap. */
+void galaga_collect_points(uint8_t repeat_bonus)
+{
+    static const uint8_t tens[16] = {
+        0u, 0x15u, 8u, 5u, 8u, 8u, 8u, 0x50u,
+        0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x10u
+    };
+    uint8_t cell = galaga_front.active_player ? 0xe4u : 0xf9u;
+    uint8_t i, high, low, next;
+    for (i = 0u; i < 16u; ++i) {
+        uint8_t count = galaga_start.score_events[i];
+        if (!count) continue;
+        do {
+            --galaga_start.score_events[i];
+            galaga_add_digit(cell, tens[i] & 15u);
+            galaga_add_digit(cell + 1u, tens[i] >> 4);
+        } while (--count);
+    }
+    galaga_high_score(cell + 4u);
+
+    /* $078e. Compare the two digits in units of 10,000. The high bit
+     * on the repeat setting suppresses further awards after the second. */
+    high = EB_HW_TILE_READ(0x304u + cell);
+    low = EB_HW_TILE_READ(0x303u + cell);
+    if (high == 0x24u) high = 0u;
+    if (low == 0x24u) low = 0u;
+    next = galaga_start.player_one[GALAGA_FIRST_BONUS];
+    if ((uint8_t)(high * 10u + low) != next) return;
+    if (next < (repeat_bonus & 0x7fu)) next = repeat_bonus & 0x7fu;
+    else next += repeat_bonus;
+    galaga_start.player_one[GALAGA_FIRST_BONUS] = next;
+    galaga_front.requests[10] = next;
+    EB_HW_AUDIO_COMMAND(10u, next);
+    ++galaga_front.reserves[0];
+    galaga_draw_reserves();
+    galaga_bonus_audit = eb_bcd_add16(galaga_bonus_audit, 1u);
+}
+
+/* The foreground yields at the original polling loops. Clocks, controls
+ * and credit changes still run once per video interrupt during a wait. */
+enum {
+    GALAGA_SCORE_CARD, GALAGA_INSERT_COIN, GALAGA_PROMPT,
+    GALAGA_START_WAIT, GALAGA_BADGES, GALAGA_STAGE_WAIT,
+    GALAGA_READY, GALAGA_FLYING
+};
+typedef struct {
+    uint8_t phase;
+    uint8_t score_line;
+    uint8_t fire_held;
+} galaga_session_t;
+CC8B_HOT galaga_session_t galaga_session;
+
+/* $02f8..030f and $00d6. Leave the unused far corner of color RAM alone.
+ * Start with the upright factory high score and an empty playfield. */
+void galaga_reset(void)
+{
+    static const uint8_t labels[17] = {
+        14u,27u,24u,12u,28u,36u,17u,16u,18u,17u,36u,36u,36u,36u,25u,30u,1u
+    };
+    uint8_t i;
+    for (i = 0u; i < 64u; ++i) {
+        EB_HW_TILE_WRITE(0x3c0u + i, 0x24u);
+        EB_HW_TILE_WRITE(i, 0x24u);
+        EB_HW_COLOR_WRITE(i, 3u);
+    }
+    galaga_clear_screen();
+    for (i = 0u; i < 5u; ++i) EB_HW_TILE_WRITE(0x3edu + i, i == 4u ? 2u : 0u);
+    for (i = 0u; i < 17u; ++i) EB_HW_TILE_WRITE(0x3cbu + i, labels[i]);
+    galaga_clear_objects();
+    EB_HW_SPRITES_CLEAR();
+    for (i = 0u; i < 24u; ++i) galaga_front.requests[i] = 0u;
+    for (i = 0u; i < 4u; ++i) galaga_front.clock[i] = 0u;
+    galaga_front.mode = GALAGA_ATTRACT;
+    galaga_front.two_player = galaga_front.active_player = 0u;
+    galaga_front.last_credits = galaga_front.coin_sound = 0u;
+    galaga_front.reserves[0] = galaga_front.reserves[1] = 0u;
+    galaga_prompt.display_phase = 0u;
+    galaga_start.delay = galaga_start.task = galaga_start.credit_flag = 0u;
+    galaga_start.player_one[GALAGA_STAGE_NUMBER] = 0u;
+    galaga_start.challenge_targets = 0u;
+    galaga_clock.frame = galaga_clock.half_seconds = galaga_clock.timer_phase = 0u;
+    galaga_clock.wave_delay = galaga_clock.capture_delay = 0u;
+    galaga_pilot.loss = galaga_pilot.stride = 0u;
+    galaga_pilot.direction[0] = galaga_pilot.direction[1] = 0u;
+    galaga_bonus_audit = 0u;
+    galaga_swarm.entry = galaga_swarm.pulsing = galaga_swarm.drifting = 0u;
+    galaga_swarm.counting = galaga_swarm.alive = 0u;
+    for (i = 0u; i < 96u; i += 2u) galaga_hits.pending[i] = 0u;
+    galaga_flying = galaga_previous_flying = 0u;
+    galaga_hits.rescuing = 0u;
+    galaga_hits.rescue_step = galaga_hits.rescue_spin = 0u;
+    galaga_hits.trio_hundreds = galaga_hits.trio_image = 0u;
+    for (i = 0u; i < 12u; ++i) galaga_flights[i].flags = 0u;
+    galaga_session.phase = GALAGA_SCORE_CARD;
+    galaga_session.fire_held = galaga_session.score_line = 0u;
+    galaga_start.stage_delay = 2u;
+}
+
+/* $1948..19a6. The first five messages appear successively. The last
+ * three also add an enemy using descriptors at $195c. */
+static void galaga_score_card(const uint8_t *table)
+{
+    static const uint8_t image[3] = {30u, 22u, 14u};
+    static const uint8_t shade[3] = {3u, 2u, 0u};
+    static const uint8_t x[3] = {68u, 68u, 124u};
+    static const uint8_t y[3] = {116u, 132u, 160u};
+    uint8_t line, slot;
+    if (galaga_start.stage_delay) return;
+    galaga_start.stage_delay = 2u;
+    line = galaga_session.score_line;
+    if (line == 5u) {
+        galaga_session.phase = GALAGA_INSERT_COIN;
+        return;
+    }
+    ++galaga_session.score_line;
+    galaga_draw_message(table, 14u + line, 0u);
+    if (line < 2u) return;
+    line -= 2u;
+    slot = 8u + line * 2u;
+    galaga_prompt.code_color[slot] = image[line];
+    galaga_prompt.code_color[slot + 1u] = shade[line];
+    galaga_prompt.position[slot] = x[line];
+    galaga_prompt.position[slot + 1u] = y[line];
+    galaga_prompt.enabled[slot] = 1u;
+    EB_HW_SPRITE_WRITE(slot >> 1, x[line], y[line], image[line], shade[line]);
+}
+
+/* $0612..0631. Keep the stage caption when it is already visible.
+ * Enable steering immediately and wait three pulses before arming fire. */
+static void galaga_ready(const uint8_t *table)
+{
+    galaga_seed_enemies();
+    galaga_first_wave();
+    galaga_clock.wave_delay = 2u;
+    galaga_formation(0u, 0u);
+    galaga_formation_start();
+    galaga_start.stage_delay = 120u;
+    galaga_draw_message(table, 4u + galaga_front.active_player, 0x826eu);
+    if (EB_HW_TILE_READ(0x270u) == 0x24u) galaga_draw_message(table, 3u, 0u);
+    galaga_draw_reserves();
+    galaga_spawn_fighter(0u);
+    galaga_start.delay = 3u;
+    galaga_session.phase = GALAGA_READY;
+}
+
+/* Active-high adapter actions become the controller's active-low input.
+ * A fire press supplies one pulse even when held through another frame. */
+void galaga_frame(const uint8_t *table, uint8_t credits, uint8_t actions)
+{
+    uint8_t controls = 0xffu;
+    uint8_t press = actions & EB_ACTION_PRIMARY;
+    if (actions & EB_ACTION_LEFT) controls &= 0xf7u;
+    if (actions & EB_ACTION_RIGHT) controls &= 0xfdu;
+    if (press && !galaga_session.fire_held) controls &= 0xefu;
+    galaga_session.fire_held = press;
+    /* Motion CPU first. Only its previous active count controls the next
+     * launch. Then dispatch the main CPU tasks in interrupt slot order. */
+    galaga_advance_clock();
+    if (galaga_session.phase == GALAGA_SCORE_CARD) galaga_score_card(table);
+    if (galaga_session.phase == GALAGA_FLYING) {
+        galaga_latch_bounds(galaga_clock.frame);
+        galaga_move_flights(galaga_clock.frame, 0u);
+        galaga_move_shots();
+        if (galaga_swarm.entry) {
+            galaga_launch_tick(galaga_clock.frame, galaga_previous_flying);
+            if (galaga_start.player_one[GALAGA_FORMED]) galaga_swarm.entry = 0u;
+        }
+    }
+    if (galaga_session.phase >= GALAGA_READY || galaga_session.phase <= GALAGA_PROMPT)
+        galaga_formation_step(galaga_clock.frame);
+    galaga_flash_players(galaga_clock.frame);
+    if (galaga_session.phase >= GALAGA_READY) galaga_move_fighter(controls, 0u);
+    if (galaga_session.phase == GALAGA_FLYING) galaga_fire(controls, 0u);
+    galaga_count_down();
+    if (galaga_credit_task(credits)) return;
+
+    switch (galaga_session.phase) {
+    case GALAGA_SCORE_CARD:
+    case GALAGA_INSERT_COIN:
+        if (galaga_front.mode == GALAGA_WAIT_START) {
+            galaga_clear_screen();
+            galaga_clear_objects();
+            EB_HW_SPRITES_CLEAR();
+            galaga_start_prompt(table, 2u, 7u);
+            galaga_session.phase = GALAGA_PROMPT;
+        }
+        break;
+    case GALAGA_PROMPT:
+        if (galaga_begin_game(table, 2u)) galaga_session.phase = GALAGA_START_WAIT;
+        break;
+    case GALAGA_START_WAIT:
+        if (!galaga_finish_start(table, 2u)) break;
+        galaga_announce_stage(table);
+        galaga_session.phase = galaga_begin_badges(galaga_clock.frame, 0u)
+            ? GALAGA_STAGE_WAIT : GALAGA_BADGES;
+        break;
+    case GALAGA_BADGES:
+        if (!galaga_step_badges(galaga_clock.frame)) break;
+        galaga_session.phase = GALAGA_STAGE_WAIT;
+        /* fall through */
+    case GALAGA_STAGE_WAIT:
+        if (!galaga_start.stage_delay) galaga_ready(table);
+        break;
+    case GALAGA_READY:
+        if (galaga_start.delay) break;
+        galaga_start.player_one_tail[GALAGA_ENTRY_OPEN] = 1u;
+        galaga_draw_message(table, 11u, 0x83b0u);
+        galaga_draw_message(table, 11u, 0x83aeu);
+        galaga_session.phase = GALAGA_FLYING;
+        /* fall through */
+    case GALAGA_FLYING:
+        galaga_collect_points(7u);
+        break;
+    }
 }

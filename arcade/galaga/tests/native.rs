@@ -1,4 +1,4 @@
-//! Compare linked cc8b output with the video planes produced by test_rom.c.
+//! Replay original CPU vectors, then compare complete C sessions on both targets.
 #![allow(dead_code)]
 #[path = "../../../../compiler/tests/support/mod.rs"]
 mod mos;
@@ -24,12 +24,16 @@ impl Cpu {
             Self::Z80(cpu) => &mut cpu.memory,
         }
     }
-    fn call(&mut self, entry: u16) {
+    fn call(&mut self, entry: u16) -> (usize, u64) {
         match self {
             Self::Mos(cpu) => {
-                cpu.call_with_limit(entry, &[], 1_000_000).unwrap();
+                let (_, steps) = cpu.call_with_limit(entry, &[], 1_000_000).unwrap();
+                (steps, cpu.last_cycles())
             }
-            Self::Z80(cpu) => cpu.call(entry).unwrap(),
+            Self::Z80(cpu) => {
+                cpu.call(entry).unwrap();
+                (cpu.steps, cpu.cycles)
+            }
         }
     }
     fn word(&mut self, addr: usize, value: u16) {
@@ -155,7 +159,33 @@ fn main() {
     }
     let (starts, front) = front.split_at((3070 + 512) * START_RECORD);
     test_start(&mut cpu, &symbols, video, starts);
+    let (front, extra) = front.split_at(262144 * 84 + (4096 + 512) * 134);
     test_front(&mut cpu, &symbols, video, front);
+    let extra = test_badges(&mut cpu, &symbols, video, extra);
+    let (grid, extra) = extra.split_at(65536 * (65 + 130));
+    test_grid(&mut cpu, &symbols, grid);
+    let (wave, extra) = extra.split_at(272 * 135);
+    test_wave(&mut cpu, &symbols, wave);
+    let extra = test_points(&mut cpu, &symbols, video, extra);
+    let (&has_sub, extra) = extra.split_first().unwrap();
+    let pilot = if has_sub == 0 {
+        extra
+    } else {
+        let (timers, rest) = extra.split_at(65536 * 14);
+        let (hits, pilot) = rest.split_at(2456 * 1467);
+        test_hits(&mut cpu, &symbols, hits);
+        test_timers(&mut cpu, &symbols, timers);
+        println!("65536 frame and divider pairs matched");
+        pilot
+    };
+    test_pilot(&mut cpu, &symbols, pilot);
+    let vectors = |name: &str| fs::read(path.with_file_name(name)).unwrap();
+    test_launch(&mut cpu, &symbols, &vectors("launch.cases"));
+    test_formation(&mut cpu, &symbols, &vectors("formation.cases"));
+    if has_sub != 0 {
+        test_flight(&mut cpu, &symbols, &vectors("flight.cases"));
+    }
+    test_session(&mut cpu, &symbols, video, &vectors("session.cases"));
     println!("{target} matches 65536 address steps, 1242 display, 65536 prompt, 3070 start, 512 stage and 266752 foreground cases");
 }
 
@@ -267,3 +297,166 @@ fn test_front(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, video: usize, mut 
     }
     assert_eq!(counts, [262144, 4096, 512]);
 }
+// Each record carries the original sub/main pair's before and after bytes.
+fn test_timers(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
+    let clock = usize::from(symbols["galaga_clock"]);
+    let start = usize::from(symbols["galaga_start"]);
+    let stage_delay = start + START_DELAY + 5;
+    let delay = start + START_DELAY;
+    assert_eq!(data.len(), 65_536 * 14);
+    for record in data.chunks_exact(14) {
+        let (initial, expected) = record.split_at(7);
+        let ram = cpu.memory();
+        ram[clock..clock + 5].copy_from_slice(&initial[..5]);
+        ram[stage_delay] = initial[5];
+        ram[delay] = initial[6];
+        cpu.call(symbols["galaga_tick_timers"]);
+        let ram = cpu.memory();
+        assert_eq!(&ram[clock..clock + 5], &expected[..5], "{initial:?}");
+        assert_eq!(ram[stage_delay], expected[5], "{initial:?}");
+        assert_eq!(ram[delay], expected[6], "{initial:?}");
+    }
+}
+
+fn test_badges<'a>(
+    cpu: &mut Cpu,
+    symbols: &BTreeMap<String, u16>,
+    video: usize,
+    mut data: &'a [u8],
+) -> &'a [u8] {
+    let addr = |name: &str| usize::from(symbols[name]);
+    let front = addr("galaga_front");
+    let start = addr("galaga_start");
+    let mut ticks = 0;
+    for _ in 0..512 {
+        let [stage, reserves, mut frame, immediate] = <[u8; 4]>::try_from(&data[..4]).unwrap();
+        data = &data[4..];
+        let mut screen = [0u8; 2048];
+        for (i, v) in screen.iter_mut().enumerate() {
+            *v = stage.wrapping_add((i * 23) as u8);
+        }
+        let ram = cpu.memory();
+        ram[video..video + 2048].copy_from_slice(&screen);
+        ram[front + 5] = reserves;
+        ram[front + 11 + 21] = 0xa5;
+        ram[start] = stage;
+        ram[start + 4] = stage.wrapping_add(1) & 3;
+        ram[addr("galaga_begin_badges__arg1")] = immediate;
+        let mut entry = "galaga_begin_badges";
+        loop {
+            cpu.memory()[addr(&format!("{entry}__arg0"))] = frame;
+            cpu.call(symbols[entry]);
+            let row = &data[..130];
+            data = &data[130..];
+            ticks += 1;
+            assert_eq!(
+                cpu.memory()[addr(&format!("{entry}__result"))],
+                row[0],
+                "stage {stage} frame {frame}"
+            );
+            assert_eq!(cpu.memory()[front + 11 + 21], row[1], "badge sound {stage}");
+            screen[..64].copy_from_slice(&row[2..66]);
+            screen[1024..1088].copy_from_slice(&row[66..]);
+            if let Some(cell) = cpu.memory()[video..video + 2048]
+                .iter()
+                .zip(screen.iter())
+                .position(|(a, b)| a != b)
+            {
+                panic!(
+                    "badge stage {stage} frame {frame} cell {cell} got {} expected {}",
+                    cpu.memory()[video + cell],
+                    screen[cell]
+                );
+            }
+            if row[0] == 1 {
+                break;
+            }
+            entry = "galaga_step_badges";
+            frame = frame.wrapping_add(1);
+        }
+    }
+    println!("512 badge sequences, {ticks} polls match");
+    data
+}
+// Compare all four calls with the before/after regions from test_pilot.c.
+// Include exact slot contents, including the Y and flag bytes left on exit.
+fn test_pilot(cpu: &mut Cpu, symbols: &BTreeMap<String, u16>, data: &[u8]) {
+    let addr = |name: &str| usize::from(symbols[name]);
+    let start = addr("galaga_start");
+    let first = addr("galaga_prompt") + 1 + 96;
+    cpu.memory()[first - 96..first].fill(0x80);
+    let regions = [
+        (addr("galaga_pilot"), 4),
+        (start + START_DELAY + 3, 1),
+        (start + 6, 1),
+        (start + 31 + 5, 2),
+        (addr("galaga_front") + 11 + 15, 1),
+        (first, 8),
+        (first + 128, 8),
+        (first + 256, 8),
+        (first + 384, 8),
+    ];
+    let calls = [
+        "galaga_spawn_fighter",
+        "galaga_move_fighter",
+        "galaga_fire",
+        "galaga_move_shots",
+    ];
+    let mut counts = [0usize; 4];
+    let mut instructions = [0usize; 4];
+    let mut costs = [0u64; 4];
+    let mut peaks = [0u64; 4];
+    let bytes = regions.iter().map(|r| r.1).sum::<usize>();
+    assert_eq!(data.len() % (3 + 2 * bytes), 0);
+    for row in data.chunks_exact(3 + 2 * bytes) {
+        let task = usize::from(row[0]);
+        let name = calls[task];
+        let (mut before, mut after) = row[3..].split_at(bytes);
+        for (base, n) in regions {
+            cpu.memory()[base..base + n].copy_from_slice(&before[..n]);
+            before = &before[n..];
+        }
+        if task == 0 {
+            cpu.memory()[addr("galaga_spawn_fighter__arg0")] = row[2];
+        } else if task < 3 {
+            cpu.memory()[addr(&format!("{name}__arg0"))] = row[1];
+            cpu.memory()[addr(&format!("{name}__arg1"))] = row[2];
+        }
+        let (steps, elapsed) = cpu.call(symbols[name]);
+        for (base, n) in regions {
+            assert_eq!(
+                &cpu.memory()[base..base + n],
+                &after[..n],
+                "{name} case {} at ${base:04x}",
+                counts[task]
+            );
+            after = &after[n..];
+        }
+        counts[task] += 1;
+        instructions[task] += steps;
+        costs[task] += elapsed;
+        peaks[task] = peaks[task].max(elapsed);
+    }
+    assert_eq!(&counts[..3], &[512, 8192, 4096]);
+    assert!(matches!(counts[3], 0 | 32768));
+    for (i, name) in calls.iter().enumerate() {
+        if counts[i] != 0 {
+            println!(
+                "{name}: {} cases, mean {:.1} instructions and {:.1} clocks, max {} clocks",
+                counts[i],
+                instructions[i] as f64 / counts[i] as f64,
+                costs[i] as f64 / counts[i] as f64,
+                peaks[i]
+            );
+        }
+    }
+}
+
+include!("grid.rs");
+include!("wave.rs");
+include!("hits.rs");
+include!("flight.rs");
+include!("launch.rs");
+include!("points.rs");
+include!("session.rs");
+include!("formation.rs");

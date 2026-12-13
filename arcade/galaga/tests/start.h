@@ -7,7 +7,7 @@ static void read_start(galaga_start_t *out)
     memcpy(out->player_two, cpu.memory + 0x9861, 31);
     memcpy(out->stage, cpu.memory + 0x9880, 48);
     memcpy(out->work, cpu.memory + 0x98b0, 48);
-    memcpy(out->timers, cpu.memory + 0x9290, 16);
+    memcpy(out->score_events, cpu.memory + 0x9290, 16);
     out->delay = cpu.memory[0x92af];
     out->task = cpu.memory[0x9012];
     out->stage_flag = cpu.memory[0x98f2];

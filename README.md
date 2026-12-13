@@ -11,7 +11,7 @@ its own graphics, sound, input and timing code.
 | [Pac-Man](arcade/pacman/README.md) | Playable on desktop and Commander X16 | [Source](arcade/pacman/pacman_arcade.c) |
 | [Donkey Kong](arcade/dkong/README.md) | Playable on [Commander X16](arcade/dkong/x16/README.md) and [desktop](arcade/dkong/preview/README.md). All four boards, alternating two-player games and high-score entry. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) |
 | [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Inputs, sound commands, spawn and the first active-play interrupt. Movement remains open. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
-| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. Both starts reach stage announcements, including challenge stages. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
+| [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop preview](arcade/galaga/preview/README.md) through the first formation clear. Five entry groups, steering, shooting and scoring. Enemy attacks and audio remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
 
 ## Pac-Man · Arcade to Commander X16
 
@@ -41,7 +41,7 @@ supports the operations implemented at its current checkpoint.
 | [Pac-Man](arcade/pacman/README.md#hardware-bindings) | Two players, system switches, tile/color readback, sprites and three sound voices |
 | [Donkey Kong](arcade/dkong/README.md#hardware-bindings) | Two players, system switches, tiles, sprites and sound commands |
 | [Donkey Kong Jr.](arcade/dkongjr/README.md#hardware-bindings) | Two players, coin switches, sparse status tiles, two sprite halves and sound commands |
-| [Galaga](arcade/galaga/README.md) | Tiles, colors, bonus illustrations, sprite clear and sound commands |
+| [Galaga](arcade/galaga/README.md#hardware-bindings) | Tile readback and writes, colors, sprite planes, score-card and bonus illustrations, sprite clear and sound commands |
 
 Keep the logical cell offset, sprite slot and control semantics of the
 original. The target owns the physical layout. Check individual title notes

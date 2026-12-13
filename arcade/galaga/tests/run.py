@@ -1,9 +1,10 @@
-"""Compare the C display and start routines and optional linked targets to supplied Galaga chips."""
+"""Compare Galaga C with supplied chip programs and replay the linked cc8b targets."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import zipfile
 
@@ -34,7 +35,12 @@ def main_image(path):
 ROOTS = ("galaga_step_screen", "galaga_clear_screen", "galaga_draw_message",
          "galaga_credit_task", "galaga_init_scores", "galaga_flash_players",
          "galaga_start_prompt", "galaga_begin_game", "galaga_finish_start",
-         "galaga_announce_stage")
+         "galaga_announce_stage", "galaga_begin_badges", "galaga_step_badges",
+         "galaga_tick_timers", "galaga_spawn_fighter", "galaga_move_fighter",
+         "galaga_fire", "galaga_move_shots", "galaga_reset", "galaga_frame",
+         "galaga_formation", "galaga_seed_enemies", "galaga_first_wave",
+         "galaga_launch_tick", "galaga_move_flights", "galaga_shot_contacts",
+         "galaga_collect_points", "galaga_latch_bounds", "galaga_formation_step")
 
 
 def main():
@@ -51,6 +57,17 @@ def main():
     if not args.native and (args.debug_contracts or args.unoptimized or args.mapped_video):
         parser.error("native compiler options require --native")
     image = main_image(args.rom)
+    if args.rom.suffix.lower() == ".zip":
+        with zipfile.ZipFile(args.rom) as archive:
+            for member in archive.infolist():
+                if member.CRC == 0xbb5caae3 and member.file_size == 4096:
+                    sub = archive.read(member)
+                    if hashlib.sha256(sub).hexdigest() != "a0b63c7983009606a19b7c2e48697a0f48669f977a1a6c21d5ae86f9d96b2620":
+                        raise ValueError("Unexpected secondary CPU bank")
+                    image += sub
+                    break
+    if len(image) == 16384:
+        print("Main image only. Secondary CPU tests skipped.", flush=True)
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
         host = [args.cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -58,16 +75,38 @@ def main():
         recorder = temp / "recorder"
         subprocess.run([*host, HERE / "test_video.c", "-o", recorder], check=True)
         subprocess.run([recorder], check=True)
+        pilot = temp / "pilot"
+        subprocess.run([*host, HERE / "test_pilot.c", "-o", pilot], check=True)
         oracle = temp / "oracle"
         subprocess.run([*host, HERE / "test_rom.c", "-o", oracle], check=True)
         cases = temp / "cases"
         with cases.open("wb") as out:
             subprocess.run([oracle], input=image, stdout=out if args.native else subprocess.DEVNULL,
                            check=True)
+            subprocess.run([pilot], input=image, stdout=out if args.native else subprocess.DEVNULL,
+                           check=True)
+
+        def record(name, banks):
+            exe = temp / name
+            subprocess.run([*host, HERE / f"test_{name}.c", "-o", exe], check=True)
+            with (temp / f"{name}.cases").open("wb") as out:
+                subprocess.run([exe], input=banks, stdout=out if args.native else subprocess.DEVNULL,
+                               check=True)
+
+        record("launch", image[:16384])
+        record("formation", image[:16384])
+        record("session", image[:16384])
+        if len(image) > 16384:
+            record("flight", image[16384:])
         if not args.native:
             return
         runner = temp / "native"
-        subprocess.run(["rustc", "--edition=2021", "-O", HERE / "native.rs",
+        rustc = "rustc"
+        if shutil.which("rustup"):
+            selected = subprocess.run(["rustup", "which", "rustc"], capture_output=True, text=True)
+            if selected.returncode == 0:
+                rustc = selected.stdout.strip()
+        subprocess.run([rustc, "--edition=2021", "-O", HERE / "native.rs",
                         "-o", runner], check=True)
         options = ["-O0" if args.unoptimized else "-O1"]
         video = []

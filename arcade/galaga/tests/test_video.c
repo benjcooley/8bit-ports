@@ -1,4 +1,4 @@
-/* A write-only adapter exposes repeated writes that a final RAM image hides. */
+/* A recording adapter exposes repeated writes that a final RAM image hides. */
 #include <assert.h>
 #include <stdint.h>
 
@@ -10,11 +10,13 @@ typedef struct {
 
 static write_t writes[2048];  /* Clear plus score and start-prompt writes. */
 static uint16_t count;
+static uint8_t tile_ram[1024];
 
 static void record(uint8_t color_plane, uint16_t cell, uint8_t value)
 {
     assert(cell < 0x400u);
     assert(count < sizeof writes / sizeof writes[0]);
+    if (!color_plane) tile_ram[cell] = value;
     writes[count++] = (write_t){cell, color_plane, value};
 }
 
@@ -39,6 +41,7 @@ static void record_command(uint8_t id, uint8_t value)
 #define EB_HW_AUDIO_COMMAND record_command
 #define EB_HW_SPRITE_WRITE illustration
 #define EB_HW_SPRITES_CLEAR() (++clears)
+#define EB_HW_TILE_READ(cell) tile_ram[(cell)]
 #define EB_HW_TILE_WRITE(cell, value) record(0u, (cell), (value))
 #define EB_HW_COLOR_WRITE(cell, value) record(1u, (cell), (value))
 #include "../galaga_arcade.c"

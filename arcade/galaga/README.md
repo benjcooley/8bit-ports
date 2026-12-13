@@ -1,181 +1,153 @@
-# Galaga arcade front end and display
+# Galaga · Stage 1 opening
 
-**[Unfinished · Current progress and next checkpoint](UNFINISHED.md)**
+[Play the desktop preview](preview/README.md) · [C source](galaga_arcade.c) · [Unfinished work](UNFINISHED.md)
 
-[galaga_arcade.c](galaga_arcade.c) translates selected main CPU routines into
-portable C99. They produce tile and color RAM, start-screen sprite records,
-credit transitions and player state. The foreground now announces the stage
-and stops at the badge drawing call at $01BC. A complete scheduler, service
-tests, active gameplay, secondary CPUs, hardware input, graphics and audio
-drivers remain open.
+Insert a credit, start, steer and fire through all five entry groups.
+Enemies settle into a moving formation. You can shoot them in flight or
+clear the formation after it settles. The preview stops after the first
+clear. Enemy attacks, deaths, alternating turns and audio are still open.
 
-| Main CPU address | C entry point | Behavior |
-| --- | --- | --- |
-| $0020 | `galaga_step_screen(address)` | Subtract a 32-byte column stride with word wraparound. |
-| $0160 | `galaga_clear_screen()` | Clear the playfield and initialize color bands. |
-| $0030, $13B5 | `galaga_draw_message(table, id, address)` | Draw text and return the next tile address. |
-| $039D through $03D7, $043D | `galaga_start_prompt(table, first, second)` | Draw the copyright, start instruction and up to three extra-life thresholds with their sprites. |
-| $03D8 through $0413, $003C, $127B | `galaga_begin_game(table, reserves)` | Poll for a start, reset objects and player state, initialize scores and start the eight-count delay. |
-| $0414 through $043C | `galaga_finish_start(table, first_bonus)` | Poll the delay, draw the next text, initialize both players’ bonus thresholds and advance to $060F. |
-| $0466 | `galaga_init_scores(reserves)` | Set both reserve counts and the one- or two-player score fields. |
-| $060F, $0185 through $01BB | `galaga_announce_stage(table)` | Advance the stage, draw its number or challenge heading, request challenge audio and set the stage delay. |
-| $0935 | `galaga_flash_players(frame)` | Blink the active player's label on bit 4 of the frame counter. |
-| $0977 through $0A26 | `galaga_credit_task(credits)` | Process credit changes, the play clock and the service-test jump. |
+## Play on a desktop
 
-## Exercise a start
+Run from the enclosing cc8b checkout with Python 3, a C99 compiler, SDL2
+development files and `sdl2-config` on your path. Supply your local archive.
 
-Use `-I compiler/include` for the packed-decimal support header. A driver
-can include the single C source to access `galaga_front`, `galaga_prompt`,
-`galaga_bonus_cursor`, `galaga_start`, `galaga_start_latch` and `galaga_video`.
-Begin with cleared state. This sequence uses the controller output for a
-two-player start.
-
-```c
-galaga_front.mode = GALAGA_ATTRACT;
-galaga_credit_task(0x02u);             /* Two credits, mode becomes WAIT_START. */
-galaga_clear_screen();
-galaga_start_prompt(table, 2u, 7u);    /* Bonuses at 20,000 and every 70,000. */
-galaga_credit_task(0x00u);             /* Both spent, mode becomes PLAYING. */
-galaga_begin_game(table, reserves);    /* Returns 1. The countdown starts at 8. */
-/* The driver supplies the timer updates at $92AF between calls. */
-galaga_start.delay = 0u;               /* Skip ahead to the end of the delay. */
-galaga_finish_start(table, 2u);        /* Returns 1. Next foreground PC is $060F. */
-galaga_announce_stage(table);          /* Draws STAGE 1 and sets a separate delay. */
-galaga_flash_players(frame);
+```sh
+python3 -B ports/arcade/galaga/preview/run.py ~/Downloads/galaga.zip
 ```
 
-Call the current poll once per update. A zero return leaves that phase
-waiting. A one advances to the next phase. The driver supplies timer
-updates independently of the polls. The four object planes each hold 128
-bytes. The start clears three planes and updates only the ten code/color
-pairs at $8B64 through $8B77. A volatile byte records the $A005 pulse.
+Press **5** then **1**. Steer with **Left** and **Right** and tap **Space**
+once per shot. Press **R** to reset or **Esc** to exit. Two credits and
+**2** select the two-player score display and start the first fighter.
+See the [preview guide](preview/README.md) for controller mappings.
 
-Call `galaga_announce_stage` once after the countdown releases. The active
-player bank holds a byte counter at $9821 that wraps from 255 to zero. The
-regular heading uses message 6 and appends the decimal number without changing
-digit colors. Stages 3, 7, 11 and every fourth stage thereafter use message 7,
-request sound 13 and start with eight targets in the group. Regular stages
-leave the sound request untouched. Both paths set the display phase and
-the stage delay at $92AE to 3. The driver must still schedule badge drawing
-and the subsequent wait.
+The launcher verifies seven chips and supplies the message table, graphics
+and color data to the adapter. [The portable C99 source](galaga_arcade.c)
+runs the game logic. The original CPU programs are used for reference tests.
 
-The board supplies packed credits. A decrease of one or two credits selects
-the player count. The previous credit byte controls the FREE PLAY display
-when it equals $A0. Input $BB returns 1 to indicate a transfer to $336C.
-All other inputs return 0. During play the task advances a four-byte BCD
-clock with 60 ticks per second. The sound request block preserves $9AA8
-when entering the start prompt. These calls demonstrate state transitions.
-The interrupt schedule and work between them remain the driver's responsibility.
+## Driving the core
 
-The bonus bytes at $9980 and $9981 give points in units of 10,000.
-$FF ends the list. A set high bit on the second amount suppresses the
-repeating bonus. Use the supplied message table for the start screen.
-Slots left unused by the prompt keep their incoming values, so clear sprite
-state before transitioning from an earlier display.
+Include `galaga_arcade.c` with `-I compiler/include`. Start from zeroed
+storage, call `galaga_reset()` and run `galaga_frame(table, credits, actions)`
+once every 16.5 ms. The host passes the current packed-decimal credit
+balance. A decrease of one or two credits selects the start. Supply
+`EB_ACTION_LEFT`, `EB_ACTION_RIGHT` and `EB_ACTION_PRIMARY` as active-high
+bits. The core turns the primary button into one pulse per press.
 
-## Tile and message layout
+The 539-byte table covers main CPU `$13F1..$160B`. Its first 30 little-endian
+words locate the message colors and text. `galaga_draw_message` accepts zero
+for the default destination or a board tile address. Continuation strings
+5, 23, 26 and 30 need an explicit address.
 
-`galaga_video[0..1023]` represents tile RAM at $8000 through $83FF. The
-next 1,024 bytes represent colors at $8400 through $87FF. The first color
-band starts at $87BF, the last byte copied by the second LDIR. The final
-cell at $87FF stays unchanged.
+| Original routine | Where to follow it in C |
+| --- | --- |
+| Main `$0977`, `$039D`, `$03D8`, `$0414` | `galaga_credit_task`, `galaga_start_prompt`, `galaga_begin_game`, `galaga_finish_start` |
+| Sub `$051F`, main `$1DD8` | `galaga_advance_clock` and `galaga_count_down` share a 32-frame divider |
+| Main `$0185`, `$117F`, `$137E` | Stage heading, timed badges and reserve fighters |
+| Main `$2896`, `$25A2`, `$2916` | Enemy images, wave stream and launch into twelve flight records |
+| Sub `$08D3`, `$06F5`, `$0749` | Flight paths, shot movement and contact scan |
+| Main `$1DEC`, `$2A90`, `$1DB9`, `$23DD` | Formation motion, hit acceptance, animation and counts |
+| Main `$1F8F`, `$1F0E`, `$0728` | Steering, fire and scoring |
 
-To send writes directly to a device, define `EB_HW_TILE_WRITE(cell, value)`
-and `EB_HW_COLOR_WRITE(cell, value)` before including the C file. Each
-operation receives a cell from 0 through 1023 in its own plane. Alternatively,
-define `EB_HW_TILE_BASE` and `EB_HW_COLOR_BASE` for contiguous mapped planes.
-Overriding both writers removes the 2 KiB `galaga_video` array. A single
-override keeps the original layout for the other plane.
+The frame routine orders the two processors' tasks explicitly. Launches
+use the previous active flight count. The clipping pass at `$254D` reads
+the board's sprite copies from before movement. The C version saves only
+32 visibility flags on odd frames. When a hit clears a shot's Y coordinate,
+its X still occupies the firing slot until the next tick.
 
-Supply 539 bytes from $13F1 through $160B inclusive as `table`. IDs 1 through
-30 index little-endian pointers to a color byte followed by slash-terminated
-text. Pass a tile address or zero for the default position. IDs 5, 23, 26
-and 30 are continuation strings with no position word. They require an
-explicit address. The message routine returns zero for invalid IDs, offsets
-or out-of-plane writes. Earlier writes remain visible if text runs off the
-plane.
+## Hardware bindings
+
+`galaga_video` contains 1,024 tile bytes followed by 1,024 color bytes.
+The rotated tile map advances by 32 bytes per column. A target can supply
+`EB_HW_TILE_READ`, `EB_HW_TILE_WRITE` and `EB_HW_COLOR_WRITE`, or set
+`EB_HW_TILE_BASE` and `EB_HW_COLOR_BASE`. Mapping both planes saves 2,048
+bytes of RAM. Badge drawing and scoring need tile readback.
+
+The renderer consumes code/color, position and attribute pairs from
+`galaga_prompt` for 64 sprite slots. Capture them before each frame and
+draw the updated tiles over them. `EB_HW_SPRITE_WRITE` publishes score-card
+and bonus illustrations. For live sprites the preview reads the object
+planes directly. `EB_HW_AUDIO_COMMAND` records sound requests, including
+repeated cues. IDs 0–23 correspond to the request block and 24 carries the
+credit increment. The preview is silent.
 
 ## Reproduce the checks
 
-Run from the toolchain root with a local ZIP or a flat 16 KiB main CPU image.
-[The test reader](tests/run.py) finds four 4 KiB banks by CRC and checks
-the SHA-256 of the full main CPU program in address order. The optional local
-raw and annotated assembly listings both reassemble to that image. The tests
-read the chip bytes directly and require no mapping tools.
+The [runner](tests/run.py) validates the main and motion CPU images from the
+ZIP. A flat 16 KiB main image also works and skips motion CPU comparisons.
+Native runs require stable Rust, Pasmo, ca65 and ld65. Replace `gcc-16`
+with the installed GNU C executable as needed.
 
 ```sh
-python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --cc clang
+game=ports/arcade/galaga
+archive="$HOME/Downloads/galaga.zip"
+python3 -B "$game/preview/run.py" "$archive" --check
+python3 -B "$game/tests/run.py" "$archive" --cc gcc-16
 cargo build --release --manifest-path compiler/Cargo.toml --bin cc8b
-python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --native
-python3 -B ports/arcade/galaga/tests/run.py ~/Downloads/galaga.zip --native --mapped-video
+python3 -B "$game/tests/run.py" "$archive" --cc clang --native
+python3 -B "$game/tests/run.py" "$archive" --cc gcc-16 --native --mapped-video
+python3 -B "$game/tests/run.py" "$archive" --cc clang --native --unoptimized --debug-contracts
 ```
 
-The [write recorder](tests/test_video.c) checks the order of overlapping
-color fills and the offsets of one- and two-digit credits. The mapped run
-repeats the native comparisons with tile and color output at $A000 and
-$A400 and checks that the linked programs omit the RAM mirror.
+The instruction comparisons execute selected original routines from
+specified input states. Highlights from the full archive run follow.
 
-Use `--cc gcc-16` for GNU C or `--cc8b PATH` to select a compiler build.
-Native checks require stable Rust, Pasmo, ca65 and ld65. Add `--unoptimized`
-for O0 or `--debug-contracts` for native debug guards. The runner exports
-just the ten C entry points above. Temporary test vectors occupy about
-194 MiB when running the native checks.
+| Behavior | Host reference coverage | Linked replay coverage per CPU |
+| --- | ---: | ---: |
+| Old and new credits across four modes | 262,144 | 262,144 |
+| Prompt bonus thresholds | 65,536 | 65,536 |
+| Clock frame and divider pairs | 65,536 | 65,536 |
+| Grid anchors and enemy seeds | 131,072 | 131,072 |
+| Deterministic wave streams | 272 | 272 |
+| Launch and gate cases | 10,240 | 10,240 |
+| Flight record updates | 5,229 | 5,229 |
+| Single and dual shot offsets, states, colors and overlaps | 132,128 | 2,456 |
+| Formation ticks including clipping | 16,384 | 1,024 |
+| Score and bonus cases | 4,096 | 4,096 |
 
-[The instruction tests](tests/test_rom.c) and [front-end tests](tests/front.h)
-execute the supplied Z80 bytes. [The native runner](tests/native.rs)
-compares the linked Z80 and 6502 programs with those results.
+[Session tests](tests/test_session.c) separately compare complete C
+snapshots with both linked programs. Each of two runs covers 1,800 frames.
+The first leaves 40 enemies in formation. The second resets, starts with
+two credits and sweeps the screen while firing, recording 33 hits, 3,030
+points and 10 enemies left. A three-frame regression starts with two
+occupied shot slots and checks a simultaneous hit and fire press. The
+[desktop replay](preview/check.h) also clears the settled formation
+through player inputs alone, scoring 2,880 points in 44 hits.
 
-| Comparison | Cases per build |
-| --- | ---: |
-| Every 16-bit tile address | 65,536 |
-| Every uniform video seed for screen clear | 256 |
-| 30 messages at 32 positions plus 26 default positions | 986 |
-| Every pair of bonus threshold bytes, including sprite output | 65,536 |
-| All four modes, both player counts and all reserve bytes at $03D8 | 2,048 |
-| All 255 nonzero delays and all 256 bonus bytes on release, for both player counts | 1,022 |
-| Every previous stage byte, for both player counts | 512 |
-| Every old/new credit byte pair in each of four modes | 262,144 |
-| All frames, active players, single/two-player selections and modes | 4,096 |
-| All reserve counts for one and two players | 512 |
+## Size and timing
 
-The comparisons cover complete video images, modeled RAM fields and return
-values. The clock inputs vary with the credit pairs and include cascaded
-rollover. They do not cover all 32-bit clock states, per-cycle timing or
-the order of every bus write.
+To measure the core with only the two driver entry points, run the following
+after building cc8b.
 
-The host additionally replays one- and two-player start sequences with
-persistent state and checks 6,000 successive clock and label updates for each.
-These scripted calls include the transition into the start prompt, spending
-credits, initializing scores, polling the countdown through release and
-announcing stage 1. The original scheduler and device timing between those
-routines remain unmodeled.
+```sh
+mkdir -p build/galaga
+for cpu in z80 6502; do
+    compiler/target/release/cc8b --whole-program --target "$cpu" -O1 --link \
+        --entry galaga_reset --entry galaga_frame ports/arcade/galaga/galaga_arcade.c \
+        -o "build/galaga/$cpu.bin"
+done
+```
 
-### Stage announcement measurements
+| CPU | Code bytes | Constant bytes | Image bytes | BSS bytes | Zero page bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Z80 | 10,560 | 538 | 11,098 | 3,504 | — |
+| 6502 | 11,808 | 572 | 12,380 | 3,391 | 140 |
 
-The ten-entry optimized build used 1,936 code bytes on Z80 and 2,401 on
-6502, plus 15 constant bytes each. Mapping both video planes directly
-saved 2,048 RAM bytes on each target and increased code to 1,978 and
-2,483 bytes respectively. The message table is supplied by the caller.
+These sizes include the RAM video planes in BSS. The image excludes the
+caller-supplied message table, graphics, color PROMs and platform drivers.
+Both builds have zero initialized data bytes.
 
-The following measurements use ordinary RAM and count every preceding
-stage byte once. The original path starts with the call at $060F and
-stops before $01BC. Generated calls include their return. Body sizes
-exclude shared helpers, while execution counts include them.
+The optimized native test build exports additional entry points. Its
+runner counts the complete `galaga_frame` call for frames 449–1,800 of
+each session, excluding input polling, display transfer and sound output.
 
-| Program | Body bytes | Mean instructions | Mean CPU time | Longest CPU time |
-| --- | ---: | ---: | ---: | ---: |
-| Original Z80 ($0185 through $01BB) | 55 | 391 | 3,052 T-states | 3,742 T-states |
-| cc8b Z80 | 110 | 561 | 5,635 T-states | 8,328 T-states |
-| cc8b 6502 | 124 | 777 | 2,157 cycles | 3,205 cycles |
+| CPU and input | Mean instructions | Mean clocks | Peak clocks |
+| --- | ---: | ---: | ---: |
+| Z80, idle | 5,025.9 | 43,867.0 | 85,361 |
+| Z80, moving and firing | 8,505.1 | 70,586.1 | 115,423 |
+| 6502, idle | 5,370.1 | 15,586.2 | 30,008 |
+| 6502, moving and firing | 7,431.7 | 21,119.2 | 35,897 |
 
-The longer challenge text takes the most time in both generated builds.
-The portable writer checks table and plane bounds as it advances. The
-original assumes valid input. These instruction-runner measurements omit
-interrupts, display contention and device transfers.
-
-### Sprite bindings
-
-Supply `EB_HW_SPRITE_WRITE` and `EB_HW_SPRITES_CLEAR` together for the
-bonus illustrations and the transition to a new game. The original object
-planes remain shared processor state. The [adapter test](tests/test_video.c)
-checks illustration order, clear timing and tile/color write order.
+At 8 MHz, 16.5 ms allows 132,000 clocks. The measured 6502 peak leaves
+room to investigate an X16 adapter. Actual target timing, future attack
+logic and the cost of drawing and audio still need measurement.
