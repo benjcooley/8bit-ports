@@ -230,8 +230,12 @@ static void dk_hide_sprite(uint8_t slot)
 
 static void dk_clear_sprite_buffer(void)
 {
+#ifdef DK_ZERO_BYTES
+    DK_ZERO_BYTES(dk_sprites, sizeof(dk_sprites));
+#else
     uint16_t i;
     for (i = 0u; i < 384u; ++i) dk_sprites[i] = 0u;
+#endif
 }
 
 /* $03F2 writes just the image byte at $6A29. A coin can clear the
@@ -290,27 +294,39 @@ static void dk_clear_sprites(void)
 
 static void dk_clear_stage(void)
 {
+#ifdef DK_ZERO_BYTES
+    DK_ZERO_BYTES(&dk_stage, sizeof(dk_stage));
+#else
     uint8_t *p = (uint8_t *)&dk_stage;
     uint8_t *end = p + sizeof(dk_stage);
     while (p != end) *p++ = 0u;
+#endif
 }
 
 /* $0852/$0874. Video RAM is column-major, right to left. The short
  * clear leaves the two score rows and most of the lives rows intact. */
 static void dk_clear_screen(void)
 {
+#ifdef DK_BLANK_COLUMNS
+    DK_BLANK_COLUMNS(0u);
+#else
     uint16_t i;
     for (i = 0u; i < 1024u; ++i) EB_HW_TILE_WRITE(i, 0x10u);
+#endif
     dk_clear_sprites();
 }
 
 static void dk_clear_field(void)
 {
     uint16_t column;
+#ifdef DK_BLANK_COLUMNS
+    DK_BLANK_COLUMNS(4u);
+#else
     uint8_t i;
     for (column = 0u; column < 1024u; column += 32u) {
         for (i = 4u; i < 32u; ++i) EB_HW_TILE_WRITE(column + i, 0x10u);
     }
+#endif
     for (column = 0x122u; column <= 0x2c2u; column += 32u) {
         EB_HW_TILE_WRITE(column, 0x10u);
         EB_HW_TILE_WRITE(column + 1u, 0x10u);

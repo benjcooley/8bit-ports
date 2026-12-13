@@ -10,6 +10,15 @@ turns after each death. Each keeps their own score, lives, level and board.
 After the last turn, qualifying players can enter their initials in the
 top five. Rankings last until the cabinet is reset.
 
+## Play on Wildbits K2
+
+The [K2 guide](k2/README.md) covers controls, packaging and the RGB and
+audio replays. Run from the enclosing cc8b checkout.
+
+```sh
+python3 -B ports/arcade/dkong/k2/run.py
+```
+
 ## Play on Commander X16
 
 From the enclosing cc8b checkout, build and run the [single-file X16 port](x16/README.md).
