@@ -1,14 +1,15 @@
 # Asteroids arcade
 
-[Unfinished](UNFINISHED.md) · [SDL preview and controls](preview/README.md)
+[Unfinished](UNFINISHED.md) · [Commander X16](x16/README.md) · [SDL preview and controls](preview/README.md)
 
 The one-player preview runs a C translation of part of the rev 4 board
 program. Turn, thrust, fire and try hyperspace. Large rocks split into
 smaller ones. Clearing a field starts a larger wave. The preview starts
 directly in play with three ships.
 
-From the cc8b checkout, with SDL2, `sdl2-config`, Python 3 and a C99
-compiler installed, run the following command.
+For a single Commander X16 PRG, follow the [X16 build and controls](x16/README.md).
+For the desktop version, install SDL2, `sdl2-config`, Python 3 and a C99
+compiler and run this from the cc8b checkout.
 
 ```sh
 python3 ports/arcade/asteroids/preview/run.py
@@ -42,6 +43,9 @@ The SDL adapter owns rendering, keys, the preview clock and synthesized
 audio. The core uses 21 bytes of frequently accessed game state, 18 bytes
 of beam state, 224 bytes of object arrays and 8 KiB of display memory.
 Only the desktop adapter allocates a full-resolution intensity buffer.
+The X16 uses `asteroid_reset_state()` and `asteroid_update(buttons)`
+with a precomputed `AST_SINE` lookup. It draws the objects with VERA
+sprites and omits the vector reader and display memory at runtime.
 
 ## Checks
 
@@ -76,7 +80,9 @@ python3 "$game/tests/sound.py"
   scales with a generated second operand. Native execution checks 196,632
   beam snapshots, including one scale per first word and boundary cases.
   Inactive stack entries are ignored. Separate host checks inject collisions,
-  a score rollover, a final fragment and a ship death. Two input replays
+  a score rollover, a final fragment and a ship death. Collision checks
+  cover every signed coordinate difference and all six radii over a 257×257
+  grid against the full-width distance formula. Two input replays
   compare live game state, every object slot and every emitted display
   word across 1,881 snapshots. The first uses steering, firing, thrust
   and hyperspace for 1,024 ticks. After a warm reset, a second replay
@@ -123,10 +129,10 @@ execution, rasterization, audio, reset and caller setup.
 
 | Target | Code bytes | Instructions | Total clocks | Peak clocks per tick |
 | --- | ---: | ---: | ---: | ---: |
-| NMOS 6502 | 5,232 | 17,685,825 | 51,451,019 | 59,650 |
-| Z80 | 3,791 | 12,592,269 | 107,048,582 | 122,040 |
-| 65816 | 5,290 | Link only | — | — |
+| NMOS 6502 | 5,098 | 16,513,975 | 48,113,851 | 51,800 |
+| Z80 | 3,753 | 12,223,713 | 103,836,006 | 114,168 |
+| 65816 | 5,175 | Link only | — | — |
 
-A target still needs enough time for drawing and clearing lines. The
-desktop surface alone occupies 768 KiB. Measure a reduced-resolution
-renderer and an erase strategy before choosing a retro target.
+The four-byte radius table is counted as read-only data separately from
+code. [X16 measurements](x16/README.md#how-it-fits) cover the sprite-based
+build, including the cost of display, input and audio.

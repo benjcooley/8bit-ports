@@ -1,10 +1,13 @@
 # Unfinished Asteroids arcade port
 
-The latest checkpoint is a native one-player SDL preview with the original
-vector outlines, player steering and thrust, shots, hyperspace, rock
-fragmentation, collisions, packed decimal score, replacement ships,
-subsequent waves and synthesized sound effects. Run and check it with the
-[README commands](README.md#checks).
+The one-player preview runs on [Commander X16](x16/README.md) and
+[desktop SDL](preview/README.md). Both use the same vector outlines,
+player steering and thrust, shots, hyperspace, rock fragmentation,
+collisions, packed decimal score, replacement ships,
+subsequent waves and synthesized sound effects. The single-file X16 build
+matches the desktop simulation through a first-wave clear and the start
+of wave two. Run the [core checks](README.md#checks) and
+[X16 checks](x16/README.md#checks) to reproduce the comparisons.
 
 ## Remaining work
 
@@ -20,10 +23,12 @@ subsequent waves and synthesized sound effects. Run and check it with the
 - Match the original vector timing, position rounding, intensity,
   fragment animation and ship explosion. The current ship explosion
   reuses the generic fragment calls. The preview adjusts HUD placement,
-  uses a 60 Hz tick and approximates the analog sound circuits.
-- Review the remaining code-size and timing gaps before committing to a
-  retro target. The 65816 currently links without execution coverage.
-  No X16 or other 8-bit display and audio adapter ships here.
+  ticks at 60 Hz on SDL and once per VSYNC on X16. Both approximate the
+  analog sound circuits.
+- Verify keyboard, controller, audio and frame timing on a physical X16.
+  Emulator runs with R48 and R49 firmware showed zero overruns. Check
+  sprite density on busy scanlines and remeasure after adding saucers.
+  The separate 65816 build currently links without execution coverage.
 
 The next milestone is an instruction-checked saucer encounter followed
 by a deterministic full-wave replay with both friendly and hostile shots.

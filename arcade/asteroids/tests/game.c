@@ -70,6 +70,30 @@ static void input_and_timer_checks(void)
     assert(asteroid.lives == 3 && !asteroid.credits && !asteroid.score);
 }
 
+/* Check the byte-sized collision test against the previous full-width
+ * calculation. Cover every signed displacement and all six diagonal limits. */
+static void distance_checks(void)
+{
+    for (int offset = -8191; offset <= 8191; ++offset) {
+        uint16_t left = offset < 0 ? 0 : (uint16_t)offset;
+        uint16_t right = offset < 0 ? (uint16_t)-offset : 0;
+        int distance = (offset < 0 ? -offset - 1 : offset) / 2;
+        assert(separation(left, right) == (distance > 255 ? 255 : distance));
+    }
+    const uint8_t radii[] = {42, 72, 132, 70, 100, 160};
+    for (unsigned i = 0; i < sizeof radii; ++i) {
+        int r = radii[i];
+        for (int dx = 0; dx <= 256; ++dx) {
+            for (int dy = 0; dy <= 256; ++dy) {
+                position_x[0] = (uint16_t)(2 * dx);
+                position_y[0] = (uint16_t)(2 * dy);
+                int hit = dx <= r && dy <= r && dx + dy < r + r / 2;
+                assert(contact(0, 0, 0, radii[i]) == hit);
+            }
+        }
+    }
+}
+
 static void collision_checks(void)
 {
     asteroid_reset();
@@ -77,14 +101,14 @@ static void collision_checks(void)
     kind[0] = 1;
     position_x[0] = 85;
     position_y[0] = 0;
-    assert(contact(0, FIRST_SHOT));
+    assert(contact(0, 0, 0, rock_radius[1]));
     position_x[0] = 86;
-    assert(!contact(0, FIRST_SHOT));
+    assert(!contact(0, 0, 0, rock_radius[1]));
     position_x[0] = 64;
     position_y[0] = 62;
-    assert(!contact(0, FIRST_SHOT));
+    assert(!contact(0, 0, 0, rock_radius[1]));
     position_y[0] = 60;
-    assert(contact(0, FIRST_SHOT));
+    assert(contact(0, 0, 0, rock_radius[1]));
     kind[0] = 0;
     asteroid.score = 0x0998;
     break_rock(26);
@@ -153,6 +177,7 @@ int main(void)
         dvg_words[2048 + i] = (uint16_t)(lo | (hi << 8));
     }
     input_and_timer_checks();
+    distance_checks();
     collision_checks();
     /* Start from a warm reset. No state injection during replay. */
     asteroid_reset();

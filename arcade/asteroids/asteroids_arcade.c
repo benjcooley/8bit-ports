@@ -144,8 +144,9 @@ uint8_t dvg_step(void)
     return dvg.status;
 }
 
-/* One-player board. The adapter installs the 2 KiB vector chip in
- * dvg_words[0x800..0xbff] and binds inputs and sound at the boundary. */
+/* The default vector display uses dvg_words[0x800..0xbff] for both
+ * geometry and the sine table. Sprite targets can precompute both at
+ * build time and use just the simulation entry points below. */
 #define AST_LEFT        1u
 #define AST_RIGHT       2u
 #define AST_THRUST      4u
@@ -228,6 +229,10 @@ static int8_t asteroid_sine(uint8_t angle)
     if ((angle & 128u) != 0u) return (int8_t)(-(int8_t)pair);
     return (int8_t)pair;
 }
+
+#ifndef AST_SINE
+#define AST_SINE(angle) asteroid_sine(angle)
+#endif
 
 /* $7233. No stationary components after splitting. Test the sign bit
  * first so the remaining limits compare as bytes on either CPU. */
@@ -314,7 +319,7 @@ static int16_t ship_velocity(int8_t velocity, uint8_t fraction,
 {
     int16_t result = (int16_t)(((uint16_t)(uint8_t)velocity << 8) | fraction);
     if (thrust != 0u) {
-        int16_t power = (int16_t)asteroid_sine(angle);
+        int16_t power = (int16_t)AST_SINE(angle);
         result = (int16_t)(result + power + power);
         if (result > 16383) return 16383;
         if (result < -16384) return -16383;
@@ -364,8 +369,8 @@ static void fire_shot(void)
     while (shot > FIRST_SHOT) {
         --shot;
         if (kind[shot] == 0u) {
-            int8_t x = half_velocity(asteroid_sine((uint8_t)(asteroid.angle + 64u)));
-            int8_t y = half_velocity(asteroid_sine(asteroid.angle));
+            int8_t x = half_velocity(AST_SINE((uint8_t)(asteroid.angle + 64u)));
+            int8_t y = half_velocity(AST_SINE(asteroid.angle));
             kind[shot] = 18u;
             speed_x[shot] = shot_speed(speed_x[SHIP], x);
             speed_y[shot] = shot_speed(speed_y[SHIP], y);
@@ -486,25 +491,25 @@ static void move_objects(void)
 
 /* $69f0. Reject the corners of an axis-aligned hit box. The negative
  * half-axis uses the one's complement before halving. */
-static uint16_t separation(uint16_t left, uint16_t right)
+static uint8_t separation(uint16_t left, uint16_t right)
 {
-    if (left < right) return (uint16_t)((right - left - 1u) >> 1);
-    return (uint16_t)((left - right) >> 1);
+    /* Both coordinates fit in 13 bits. Bit 15 records the borrow. */
+    uint16_t distance = (uint16_t)(left - right);
+    if ((distance & 0x8000u) != 0u) distance = (uint16_t)~distance;
+    /* Even a large rock against the ship has radius only 160. */
+    if (distance >= 512u) return 255u;
+    return (uint8_t)(distance >> 1);
 }
 
-static uint8_t contact(uint8_t rock, uint8_t object)
+static uint8_t contact(uint8_t rock, uint16_t x, uint16_t y, uint8_t radius)
 {
-    uint8_t radius = 132u;
-    uint16_t dx;
-    uint16_t dy;
-    if ((kind[rock] & 1u) != 0u) radius = 42u;
-    else if ((kind[rock] & 2u) != 0u) radius = 72u;
-    if (object == SHIP) radius += 28u;
-    dx = separation(position_x[rock], position_x[object]);
+    uint8_t dx = separation(position_x[rock], x);
+    uint8_t dy;
     if (dx > radius) return 0u;
-    dy = separation(position_y[rock], position_y[object]);
+    dy = separation(position_y[rock], y);
     if (dy > radius) return 0u;
-    return (uint8_t)(dx + dy < radius + (radius >> 1));
+    /* After the axis checks, the remaining diagonal limit fits a byte. */
+    return (uint8_t)(dy < (uint8_t)(radius - dx + (radius >> 1)));
 }
 
 /* $75ec. Children inherit their parent's position and velocity. The
@@ -543,17 +548,33 @@ static void break_rock(uint8_t rock)
     speed_y[rock] = 0;
 }
 
+/* Low two bits of the size code select large (4), small (1), or medium (2).
+ * The fourth index is unused. The ship adds 28 to the contact radius. */
+static const uint8_t rock_radius[4] = {132u, 42u, 72u, 0u};
+
 static void collisions(void)
 {
     uint8_t object = SLOT_COUNT;
     while (object > SHIP) {
         uint8_t rock = ROCK_COUNT;
+        uint8_t state;
+        uint8_t padding = 0u;
+        uint16_t x;
+        uint16_t y;
         --object;
-        if (kind[object] == 0u || kind[object] >= 128u) continue;
+        state = kind[object];
+        if (state == 0u || state >= 128u) continue;
+        if (object == SHIP) padding = 28u;
+        /* Reuse the same coordinates for up to 27 rock tests. */
+        x = position_x[object];
+        y = position_y[object];
         while (rock != 0u) {
+            uint8_t radius;
             --rock;
-            if (kind[rock] == 0u || kind[rock] >= 128u) continue;
-            if (contact(rock, object) != 0u) {
+            state = kind[rock];
+            if (state == 0u || state >= 128u) continue;
+            radius = (uint8_t)(rock_radius[state & 3u] + padding);
+            if (contact(rock, x, y, radius) != 0u) {
                 if (object == SHIP) lose_ship();
                 else kind[object] = 0u;
                 break_rock(rock);
@@ -693,12 +714,17 @@ static void new_game(void)
 
 /* Start directly on a board for play testing. Later games consume
  * one credit. Original attract and start sequences are still pending. */
-void asteroid_reset(void)
+void asteroid_reset_state(void)
 {
     asteroid.seed = 0u;
     asteroid.previous = 0u;
     asteroid.credits = 0u;
     new_game();
+}
+
+void asteroid_reset(void)
+{
+    asteroid_reset_state();
     asteroid.display_end = 0u;
     emit(0xb000u);
 }
@@ -718,10 +744,11 @@ static void heartbeat(void)
     }
 }
 
-void asteroid_frame(uint8_t buttons)
+/* Advance one tick. A sprite adapter can draw directly from the object
+ * arrays without allocating or constructing a vector display list. */
+void asteroid_update(uint8_t buttons)
 {
     uint8_t pressed = (uint8_t)(buttons & (uint8_t)~asteroid.previous);
-    uint8_t thrust = 0u;
     asteroid.previous = buttons;
     if ((pressed & AST_COIN) != 0u && asteroid.credits < 99u) ++asteroid.credits;
     if (asteroid.lives == 0u && asteroid.credits != 0u && (pressed & AST_START) != 0u) {
@@ -736,12 +763,16 @@ void asteroid_frame(uint8_t buttons)
     update_ship(buttons, pressed);
     move_objects();
     collisions();
-    if (kind[SHIP] == 1u && (buttons & AST_THRUST) != 0u) thrust = 1u;
-    AST_SOUND(AST_SOUND_THRUST, thrust);
+    AST_SOUND(AST_SOUND_THRUST, (uint8_t)(kind[SHIP] == 1u && (buttons & AST_THRUST) != 0u));
     heartbeat();
+    asteroid_random();
+}
+
+void asteroid_frame(uint8_t buttons)
+{
+    asteroid_update(buttons);
     asteroid.display_end = 0u;
-    display_objects(thrust);
+    display_objects((uint8_t)(buttons & AST_THRUST));
     display_score();
     emit(0xb000u);
-    asteroid_random();
 }
