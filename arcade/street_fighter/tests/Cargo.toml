@@ -1,0 +1,16 @@
+[package]
+name = "street-fighter-replay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "cabinet"
+path = "native.rs"
+
+[[bin]]
+name = "music"
+path = "music.rs"
+
+[dependencies]
+m65c816 = "0.2.4"

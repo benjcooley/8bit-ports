@@ -12,6 +12,7 @@ its own graphics, sound, input and timing code.
 | [Donkey Kong](arcade/dkong/README.md) | Playable on [Commander X16](arcade/dkong/x16/README.md) and [desktop](arcade/dkong/preview/README.md). All four boards, alternating two-player games and high-score entry. | [Source](arcade/dkong/dkong_arcade.c) · [Tests](arcade/dkong/tests/) · [K2 core check](arcade/dkong/tests/README.md) |
 | [Donkey Kong Jr.](arcade/dkongjr/UNFINISHED.md) | Unfinished. Inputs, sound commands, spawn and the first active-play interrupt. Movement remains open. | [Source](arcade/dkongjr/dkongjr_arcade.c) · [Tests](arcade/dkongjr/tests/) |
 | [Galaga](arcade/galaga/UNFINISHED.md) | Unfinished. [Desktop](arcade/galaga/preview/README.md) and [Wildbits K2](arcade/galaga/k2/README.md) builds loop through attract mode, accept coins during demos and continue after challenges. Capture and alternating turns remain open. | [Source](arcade/galaga/galaga_arcade.c) · [Tests](arcade/galaga/tests/) |
+| [Street Fighter](arcade/street_fighter/UNFINISHED.md) | Unfinished. Cabinet inputs, task timers, sound queue and FM reset verified on 6502, Z80 and 65816. No playable build yet. | [Source](arcade/street_fighter/street_fighter_arcade.c) · [Tests](arcade/street_fighter/README.md#reproduce-the-checks) |
 
 ## Pac-Man · Arcade to Commander X16
 
@@ -31,8 +32,8 @@ upward-targeting quirk for Pinky and Inky. The desktop and X16 builds share
 
 ## Bind a target to an arcade core
 
-All four arcade sources use the compile-time interface in cc8b's
-`<cc8b_hw.h>`. Default builds keep their existing host and test interfaces.
+The arcade sources use the operations they need from `<cc8b_hw.h>` and
+`<cc8b_hw_output.h>`. Default builds keep their host and test interfaces.
 Choose bindings for the target device independently of the CPU. Each source
 supports the operations implemented at its current checkpoint.
 
@@ -42,6 +43,7 @@ supports the operations implemented at its current checkpoint.
 | [Donkey Kong](arcade/dkong/README.md#hardware-bindings) | Two players, system switches, tiles, sprites and sound commands |
 | [Donkey Kong Jr.](arcade/dkongjr/README.md#hardware-bindings) | Two players, coin switches, sparse status tiles, two sprite halves and sound commands |
 | [Galaga](arcade/galaga/README.md#hardware-bindings) | Tile readback and writes, colors, sprite planes, score-card and bonus illustrations, sprite clear and sound commands |
+| [Street Fighter](arcade/street_fighter/README.md#what-runs) | Pressure pads, coin switches, stick input, sound latch and FM command output |
 
 Keep the logical cell offset, sprite slot and control semantics of the
 original. The target owns the physical layout. Check individual title notes

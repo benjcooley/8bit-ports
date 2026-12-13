@@ -1,0 +1,129 @@
+# Street Fighter · Arcade
+
+[Portable C](street_fighter_arcade.c) · [Remaining work](UNFINISHED.md)
+
+This first checkpoint handles pressure-sensitive controls, coin pulses,
+task wakeups and the sound command queue in the SFE arcade set. The Z80
+music code handles FM initialization and command filtering. **There is
+no playable build yet.**
+
+## What runs
+
+The cabinet adapter supplies four pressure bytes in player order, four
+active-high coin switch bits and a pair of packed stick readings. The two
+game selectors choose which pad histories advance. A pressure below 15
+arms a pad. A later reading above 15 starts a hit. The peak survives until
+two consecutive readings fall below it. On the next poll the game accepts
+the peak if the press lasted fewer than 15 samples.
+
+Call `sf_cabinet_reset(dips)` with the low six board switch bits, then
+`sf_cabinet_tick()` once per interrupt. A return value of one requests a
+sound latch write, including the idle word `$FFFF`. An inhibited tick
+samples pressure and coins and leaves the sound queue and task timers
+alone. Use `sf_queue_sound(command)` for an unconditional enqueue. The
+producer can wrap onto an unread command.
+
+| Original program | C behavior |
+| --- | --- |
+| 68000 `$3A030`, `$3A318` | Set coin ratios for four switches from two DIP fields |
+| 68000 `$3A080`, `$3A3C4`, `$3A46A` | Select sides, capture pad peaks and time out long presses |
+| 68000 `$3A0F2`, `$3A330` | Count releases after 1–99 active ticks |
+| 68000 `$3A778`, `$3A7F0`, `$3A160` | Initialize, enqueue and publish 16-bit commands |
+| 68000 `$3A19E` | Wake sleeping tasks when their byte delays reach zero |
+| Music Z80 `$0070`, `$019D` | Reset the FM device and decide when to dispatch a new cue |
+
+## Reproduce the checks
+
+Run from the enclosing cc8b checkout. Use your local SFE archive, a C99
+compiler and Python 3. For native checks build cc8b and its assemblers,
+install Rust with Cargo, and put ca65, ld65 and Pasmo on your path.
+The Rust runner uses the locked `m65c816` 0.2.4 dependency.
+
+```sh
+game=ports/arcade/street_fighter
+python3 -m venv build/sf-checks
+py=build/sf-checks/bin/python
+"$py" -m pip install unicorn==2.1.4 capstone==5.0.9
+"$py" -B "$game/tests/run.py" ~/Downloads/sf.zip --cc clang --cc gcc-16 --native
+"$py" -B "$game/tests/run.py" ~/Downloads/sf.zip --cc clang --native --debug-contracts
+"$py" -B "$game/tests/listings.py" ~/Downloads/sf.zip
+```
+
+The host-only comparison works without `--native`. Pass only the **--cc**
+options for compilers installed on your machine. Capstone is needed only
+to generate local listings.
+
+### Cabinet processor
+
+The [reference test](tests/run.py) interleaves the 64 KiB chips
+`sfe-19`–`sfe-21` on even addresses and `sfe-22`–`sfe-24` on odd addresses,
+then verifies the assembled image by SHA-256. The reset stack is
+`$FF81A2`, the reset vector is `$03A000`, and the interrupt handler is at
+`$03A078`. Unicorn runs the original 68000 instructions. The test skips
+video initialization, keeps the palette transfer inactive, supplies a
+ready board, seeds the external sound latch with `$FFFF`, and stops before
+the interrupt return. It checks the ordered acknowledge and latch writes,
+then compares 114 bytes of named state after each operation.
+
+Clang, GCC 16 and the [linked 6502, Z80 and 65816 replays](tests/native.rs)
+matched all **23,490 snapshots**. Each target ran both optimized code and
+unoptimized code with debug contracts enabled.
+There were 65 resets, 385 sound enqueues and 23,040 interrupts.
+
+- All 64 coin DIP pairs ran on dirty board RAM. A 4,096-tick stream
+  exercised one warm reset, queue wrap, input inhibition and switch
+  holds of 1, 99, 100 and 101 ticks.
+- The remaining 18,944 ticks started from injected state. They covered
+  all 256 selection bytes with nine side masks, every peak/sample byte
+  pair across four pads with one prior decline, and all 256 press ages
+  paired with all byte values of the task delay.
+
+The five exported entry points linked with cc8b at `-O1` with optional
+audio writes unbound. The peak tick counts refer to these input cases.
+Video traffic, foreground tasks, music work and device access are excluded.
+
+| Target | Code bytes | Constants | BSS | Fast storage including scratch | Mean tick instructions | Mean clocks | Peak clocks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6502 | 1,293 | 16 | 81 | 108 | 596.4 | 1,743.1 | 2,568 |
+| Z80 | 1,062 | 16 | 165 | — | 564.8 | 4,767.5 | 6,689 |
+| 65816 | 1,267 | 16 | 81 | 108 | 596.4 | 1,744.6 | 2,570 |
+
+The [listing generator](tests/listings.py) writes private raw and annotated
+listings beside the C file. It decodes 268 verified 68000 instructions
+as comments on byte directives and checks the complete 393,216-byte
+image by reading those bytes back. The toolchain lacks a 68000 backend,
+so this checks data preservation only. The Z80 music listings assemble
+back to the original bytes with as8b. The listings and archive stay local.
+
+### Music processor
+
+`sf_music_reset()` mutes 32 FM operators, releases eight keys and programs
+both timers. On timer B, pass the low byte of the current latch to
+`sf_music_poll()`. It returns one when the chip reaches cue dispatch. A held
+command fires once. Sending `$FF` allows the same command to fire again.
+
+```sh
+python3 -B ports/arcade/street_fighter/tests/music.py ~/Downloads/sf.zip --cc clang
+python3 -B ports/arcade/street_fighter/tests/music.py ~/Downloads/sf.zip --cc gcc-16
+```
+
+The [music test](tests/music.py) round-trips `sf-02.bin` with da8b and
+as8b and runs the original Z80 instructions at `$0070` and `$019D`.
+Clang, GCC 16 and the three linked builds matched all 46 ordered writes
+on clean and dirty reset and all 65,536 prior/current latch pairs.
+
+| Music command filter | Mean instructions | Mean clocks | Peak clocks | Reset and filter code bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Original Z80 | 8.5 | 72.0 | 89 | — |
+| cc8b Z80 | 12.5 | 124.3 | 148 | 205 |
+| cc8b 6502 | 9.5 | 30.0 | 34 | 170 |
+| cc8b 65816 | 9.0 | 29.0 | 32 | 160 |
+
+The original Z80 measurement ends at return or dispatch. The exported
+C function also returns a flag to its caller. The code sizes include the
+volatile test ports. The check assumes a ready FM device. Device waits,
+timer spacing, cue playback and sample decoding remain open.
+
+The host handoff check sends the first three commands, observes the
+empty queue, then queues the same cue again. It samples once per active
+cabinet interrupt. Hardware timer scheduling still needs verification.
