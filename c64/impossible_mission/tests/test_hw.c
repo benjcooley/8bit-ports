@@ -26,6 +26,8 @@ static uint8_t hw_spr_y[8], hw_spr_img[8], hw_spr_pal[8], hw_spr_flags[8];
 static uint8_t hw_voice_count;
 static uint8_t hw_voice_wave[3], hw_voice_vol[3];
 static uint16_t hw_voice_step[3];
+static uint16_t hw_voice_pw[3];
+static uint8_t hw_voice_ad[3], hw_voice_sr[3];
 static uint8_t hw_gate_log_len;
 static uint8_t hw_gate_log_ch[16];
 static uint8_t hw_gate_log_on[16];
@@ -95,6 +97,19 @@ static void write_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t vol)
     ++hw_voice_count;
 }
 
+static void write_voice_pulse(uint8_t ch, uint16_t width)
+{
+    assert(ch < 3u);
+    hw_voice_pw[ch] = width;
+}
+
+static void write_voice_env(uint8_t ch, uint8_t a, uint8_t d, uint8_t s, uint8_t r)
+{
+    assert(ch < 3u);
+    hw_voice_ad[ch] = (uint8_t)(((a & 0x0fu) << 4) | (d & 0x0fu));
+    hw_voice_sr[ch] = (uint8_t)(((s & 0x0fu) << 4) | (r & 0x0fu));
+}
+
 static void write_voice_gate(uint8_t ch, uint8_t on)
 {
     assert(ch < 3u && (on == 0u || on == 1u));
@@ -122,6 +137,8 @@ static void commit_audio(void)
 #define EB_HW_SPRITE_FLAGS write_sprite_flags
 #define EB_HW_SPRITES_CLEAR clear_sprites
 #define EB_HW_VOICE_WRITE write_voice
+#define EB_HW_VOICE_PULSE write_voice_pulse
+#define EB_HW_VOICE_ENVELOPE write_voice_env
 #define EB_HW_VOICE_GATE write_voice_gate
 #define EB_HW_AUDIO_PLAY play_speech
 #define EB_HW_AUDIO_STOP stop_speech
@@ -141,13 +158,20 @@ static void stop_speech(uint8_t lane)
     hw_speech_log[hw_speech_count++] = 0xffu;
 }
 
-/* Motor takes priority over plasma, and footsteps over a robot turn.
+/* Motor takes priority over in-room robot hum/turn, and plasma over footsteps.
  * Changing shape on a sounding voice must not retrigger its gate. */
 static void check_voice_changes(void)
 {
     uint8_t ch;
     hw_voice_count = hw_gate_log_len = hw_commit_count = 0u;
     im_state.lfsr_a = 0x83u;
+    im_state.lfsr_b = 0x42u;
+    im_state.frame = 0x60u;
+    im_state.in_room = 1u;
+    im_state.jump_state = 0xffu;
+    im_state.robot_list_end = 0x00u;
+    im_state.terminal_req = 0u;
+    im_state.elev_dir = 0x80u;
     im_state.elev_pitch_a = 0x18u;
     im_state.elev_pitch_b = 0x37u;
     im_state.elev_motor_on = im_state.robot_plasma = 1u;
@@ -155,22 +179,33 @@ static void check_voice_changes(void)
     im_hw_stage_audio();
     assert(hw_voice_wave[0] == EB_WAVE_SAW && hw_voice_step[0] == 0x3880u);
     assert(hw_voice_wave[1] == EB_WAVE_NOISE && hw_voice_step[1] == 0x1780u);
-    assert(hw_voice_wave[2] == EB_WAVE_NOISE && hw_voice_step[2] == 0x0a00u);
-    assert(hw_voice_vol[2] == 10u && hw_committed_gates == 3u);
+    assert(hw_voice_wave[2] == EB_WAVE_PULSE && hw_voice_step[2] == 0x0404u);
+    assert(hw_voice_pw[2] == 0x0600u && hw_voice_sr[2] == 0xc0u);
+    assert(hw_voice_vol[2] == 15u && hw_committed_gates == 3u);
     for (ch = 0u; ch < 3u; ++ch)
         assert(hw_gate_log_ch[ch] == ch && hw_gate_log_on[ch] == 1u);
 
-    im_state.elev_motor_on = im_state.footstep_sfx = 0u;
+    /* Switching from elevator motor + plasma to in-room robot hum/turn + footsteps
+     * keeps all 3 gates open without retriggering. */
+    im_state.elev_motor_on = im_state.robot_plasma = 0u;
     im_hw_stage_audio();
-    assert(hw_voice_wave[0] == EB_WAVE_NOISE && hw_voice_step[0] == 0x1800u);
-    assert(hw_voice_wave[1] == EB_WAVE_NONE && hw_voice_step[1] == 0u);
-    assert(hw_voice_wave[2] == EB_WAVE_TRIANGLE && hw_voice_step[2] == 0x0400u);
-    assert(hw_voice_vol[0] == 15u && hw_voice_vol[1] == 0u && hw_voice_vol[2] == 8u);
-    assert(hw_committed_gates == 4u && hw_gate_log_ch[3] == 1u && hw_gate_log_on[3] == 0u);
-    im_hw_stage_audio();
-    assert(hw_committed_gates == 4u);
+    assert(hw_voice_wave[0] == EB_WAVE_PULSE && hw_voice_step[0] == 0x2100u && hw_voice_pw[0] == 0x0800u);
+    assert(hw_voice_wave[1] == EB_WAVE_TRIANGLE && hw_voice_step[1] == 0x2600u);
+    assert(hw_voice_wave[2] == EB_WAVE_NOISE && hw_voice_step[2] == 0x861eu);
+    assert(hw_voice_ad[2] == 0x05u && hw_voice_sr[2] == 0x39u && hw_voice_vol[2] == 10u);
+    assert(hw_committed_gates == 3u);
 
-    im_state.robot_plasma = im_state.robot_turn_sfx = 0u;
+    /* Silence robot turn only -> gate 1 closes, voices 0 & 2 stay gated on. */
+    im_state.robot_turn_sfx = 0u;
+    im_state.elev_dir = 0x01u;
+    im_hw_stage_audio();
+    assert(hw_voice_wave[1] == EB_WAVE_NONE && hw_voice_step[1] == 0u);
+    assert(hw_voice_wave[2] == EB_WAVE_NOISE && hw_voice_step[2] == 0xc8f3u);
+    assert(hw_committed_gates == 4u && hw_gate_log_ch[3] == 1u && hw_gate_log_on[3] == 0u);
+
+    /* Silence room hum + footsteps -> gates 0 & 2 close. */
+    im_state.in_room = 0u;
+    im_state.footstep_sfx = 0u;
     im_hw_stage_audio();
     assert(hw_commit_count == 4u && hw_committed_voices == 12u && hw_committed_gates == 6u);
     assert(hw_gate_log_ch[4] == 0u && hw_gate_log_on[4] == 0u);

@@ -2572,6 +2572,7 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
     im_state.room_mode = room_id;
     im_state.entry_side = entry_side;
     im_state.jump_state = 0x00u;
+    im_state.footstep_sfx = 0u;
     for (r = 0u; r < IM_SPRITE_COUNT; ++r) {
         im_sprites.y[r] = 0u;
     }
@@ -2849,6 +2850,9 @@ void im_return_to_elevator(uint8_t raster)
     im_fill_buf1000(im_screen, IM_BLANK_TILE);
     im_sprites.image[6] = 0x36u;
     im_setup_elevator_sprites();
+    im_state.robot_plasma = 0u;
+    im_state.robot_turn_sfx = 0u;
+    im_state.footstep_sfx = 0u;
 }
 
 /* $85B3..$85C7: Ramp logical elevator motor pitch parameters ($25, $26). */
@@ -3304,7 +3308,9 @@ void im_agent_sync_sprites(void)
         ++img;
     }
     im_sprites.image[1] = img;
-    if ((im_state.elev_dir & 0x80u) != 0u) {
+    /* ROM agent sprites ($6000..$6FFF, byte $3F = $80) face left unflipped;
+     * mirror horizontally ($8762..$87D2) when facing right (elev_dir == $01). */
+    if ((im_state.elev_dir & 0x80u) == 0u) {
         im_sprites.flip_x |= 0x0eu;
     } else {
         im_sprites.flip_x &= 0xf1u;
@@ -3560,7 +3566,7 @@ static uint8_t im_check_doorways(uint8_t raster)
             if (rid != 0x11u && rid != 0x1bu && rid != 0x14u && rid != 0x07u &&
                 im_state.hours_elapsed != 0u) {
                 im_state.hours_elapsed = 0u;
-                im_request_speech(1u); /* "Stay awhile, stay forever!" */
+                im_request_speech(1u); /* "Destroy him, my robots!" */
             }
             return 1u;
         }
@@ -3668,6 +3674,7 @@ void im_agent_step(uint8_t joy_mask, uint8_t raster)
     /* Falling path ($861B..$86ED) */
     if (im_state.fall_timer != 0u) {
         uint8_t dy = (uint8_t)((im_state.fall_timer >> 3) + 2u);
+        im_state.footstep_sfx = 0u;
         if (dy >= 9u) dy = 8u;
         im_agent_add_y(dy);
 
@@ -3717,6 +3724,14 @@ void im_agent_step(uint8_t joy_mask, uint8_t raster)
     }
 
     /* Ground / somersault path ($86EE..$8726) */
+    if (im_state.in_room == 0u || im_state.robot_plasma == 0u) {
+        uint8_t pose = im_state.agent_pose;
+        if (pose == 0x00u || pose == 0x07u || pose == 0x10u) {
+            im_state.footstep_sfx = 1u;
+        } else if (pose == 0x0eu || pose == 0x0au || pose == 0x03u) {
+            im_state.footstep_sfx = 0u;
+        }
+    }
     if (im_state.tick_aux < im_state.speed_val) {
         return;
     }
@@ -4754,6 +4769,13 @@ static inline uint8_t im_hw_default_actions(uint8_t player)
 #define EB_HW_VOICE_WRITE(ch, wave, step, vol) \
     ((void)(ch), (void)(wave), (void)(step), (void)(vol))
 #endif
+#ifndef EB_HW_VOICE_PULSE
+#define EB_HW_VOICE_PULSE(ch, width) ((void)(ch), (void)(width))
+#endif
+#ifndef EB_HW_VOICE_ENVELOPE
+#define EB_HW_VOICE_ENVELOPE(ch, a, d, s, r) \
+    ((void)(ch), (void)(a), (void)(d), (void)(s), (void)(r))
+#endif
 #ifdef EB_HW_VOICE_GATE
 static CC8B_BSS uint8_t im_hw_gate_state[3];
 
@@ -4840,8 +4862,8 @@ void im_hw_stage_sprites(void)
     }
 }
 
-/* Publish the three shapes and pitches before changing any gates. Switching
- * an active voice to a new shape keeps its gate open. */
+/* Publish the three shapes, pulse widths, envelopes, and pitches before
+ * changing any gates. Matches C64 SID voices 0..2 ($85B3, $8E77, $9220..$9288). */
 void im_hw_stage_audio(void)
 {
     uint8_t g0 = 0u;
@@ -4855,21 +4877,40 @@ void im_hw_stage_audio(void)
         g0 = 1u;
         g1 = 1u;
         EB_HW_VOICE_WRITE(0u, EB_WAVE_SAW, fa, 15u);
+        EB_HW_VOICE_ENVELOPE(0u, 0u, 0u, 8u, 15u);
         EB_HW_VOICE_WRITE(1u, EB_WAVE_NOISE, fb, 15u);
-    } else if (im_state.robot_plasma != 0u) {
-        g0 = 1u;
-        EB_HW_VOICE_WRITE(0u, EB_WAVE_NOISE, 0x1800u, 15u);
-        EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
+        EB_HW_VOICE_ENVELOPE(1u, 0u, 0u, 8u, 15u);
     } else {
-        EB_HW_VOICE_WRITE(0u, EB_WAVE_NONE, 0u, 0u);
-        EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
+        if (im_state.in_room != 0u && im_state.jump_state == 0xffu &&
+            (im_state.robot_list_end & 0x80u) == 0u && im_state.terminal_req == 0u) {
+            uint16_t hum_step = (uint16_t)((uint16_t)(im_state.lfsr_b >> 1) << 8);
+            g0 = 1u;
+            EB_HW_VOICE_WRITE(0u, EB_WAVE_PULSE, hum_step, 8u);
+            EB_HW_VOICE_PULSE(0u, 0x0800u);
+            EB_HW_VOICE_ENVELOPE(0u, 0u, 0u, 4u, 0u);
+        } else {
+            EB_HW_VOICE_WRITE(0u, EB_WAVE_NONE, 0u, 0u);
+        }
+        if (im_state.robot_turn_sfx != 0u) {
+            uint16_t turn_step = (uint16_t)((uint16_t)((uint8_t)((im_state.lfsr_a << 1) ^ 0x20u)) << 8);
+            g1 = 1u;
+            EB_HW_VOICE_WRITE(1u, EB_WAVE_TRIANGLE, turn_step, 8u);
+            EB_HW_VOICE_ENVELOPE(1u, 0u, 0u, 4u, 0u);
+        } else {
+            EB_HW_VOICE_WRITE(1u, EB_WAVE_NONE, 0u, 0u);
+        }
     }
-    if (im_state.footstep_sfx != 0u) {
+    if (im_state.robot_plasma != 0u) {
+        uint16_t pw = (uint16_t)((uint16_t)(im_state.frame >> 4) << 8);
         g2 = 1u;
-        EB_HW_VOICE_WRITE(2u, EB_WAVE_NOISE, 0x0a00u, 10u);
-    } else if (im_state.robot_turn_sfx != 0u) {
+        EB_HW_VOICE_WRITE(2u, EB_WAVE_PULSE, 0x0404u, 15u);
+        EB_HW_VOICE_PULSE(2u, pw);
+        EB_HW_VOICE_ENVELOPE(2u, 0u, 0u, 12u, 0u);
+    } else if (im_state.footstep_sfx != 0u) {
+        uint16_t foot_step = ((im_state.elev_dir & 0x80u) != 0u) ? 0x861eu : 0xc8f3u;
         g2 = 1u;
-        EB_HW_VOICE_WRITE(2u, EB_WAVE_TRIANGLE, 0x0400u, 8u);
+        EB_HW_VOICE_WRITE(2u, EB_WAVE_NOISE, foot_step, 10u);
+        EB_HW_VOICE_ENVELOPE(2u, 0u, 5u, 3u, 9u);
     } else {
         EB_HW_VOICE_WRITE(2u, EB_WAVE_NONE, 0u, 0u);
     }

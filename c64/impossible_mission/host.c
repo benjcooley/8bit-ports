@@ -20,8 +20,12 @@
 #include <string.h>
 
 static void im_host_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t volume);
+static void im_host_pulse(uint8_t ch, uint16_t width);
+static void im_host_env(uint8_t ch, uint8_t a, uint8_t d, uint8_t s, uint8_t r);
 static void im_host_gate(uint8_t ch, uint8_t on);
 #define EB_HW_VOICE_WRITE im_host_voice
+#define EB_HW_VOICE_PULSE im_host_pulse
+#define EB_HW_VOICE_ENVELOPE im_host_env
 #define EB_HW_VOICE_GATE im_host_gate
 #include "impossible_mission_c64.c"
 #include "../shared/c64_vic.h"
@@ -45,6 +49,7 @@ static uint8_t host_sid_regs[25];
 static c64_row_split_t host_splits[25];
 static c64_sid_t host_sid;
 static c64_ess_t host_ess;
+static uint8_t host_intro_active;
 
 static int load_game_assets(const char *path)
 {
@@ -148,10 +153,10 @@ static void im_host_sync_vic(c64_vic_view_t *view)
         host_vic_regs[i * 2u] = im_sprites.x_lo[i];
         host_vic_regs[i * 2u + 1u] = im_sprites.y[i];
         host_vic_regs[0x27 + i] = im_sprites.color[i] & 0x0fu;
-        /* Mirror horizontal sprite flips (sprites 1..3 facing left, $87A8) into
-         * scratch slots $FD..$FF in host_sprites without modifying vic_bank1. */
+        /* Mirror horizontal sprite flips (sprites 1..3 facing right, $87A8) into
+         * unused scratch slots $F9..$FB (< sprite_count 255) without modifying vic_bank1. */
         if ((im_sprites.flip_x & im_bit_mask[i]) != 0u && i >= 1u && i <= 3u) {
-            uint8_t dst_slot = (uint8_t)(0xfcu + i);
+            uint8_t dst_slot = (uint8_t)(0xf8u + i);
             const uint8_t *src = &vic_bank1[(uint16_t)img * 64u];
             uint8_t *dst = &host_sprites[(uint16_t)dst_slot * 64u];
             uint8_t row;
@@ -165,8 +170,9 @@ static void im_host_sync_vic(c64_vic_view_t *view)
         host_spr_ptrs[i] = img;
     }
 
-    /* Row 15..24 raster split for the pocket computer when in elevator mode. */
-    if (im_state.in_room == 0u) {
+    /* Row 15..24 raster split for the pocket computer when in elevator mode
+     * (suppressed during the $39F1..$3A07 rock-backdrop intro speech). */
+    if (im_state.in_room == 0u && host_intro_active == 0u) {
         memcpy(pocket_charset, &vic_bank1[0x1800u], sizeof(pocket_charset));
         if (im_state.pocket_mode == 0u) {
             /* $B646..$B68D: map live corridor map + frame tiles into $5C50..$5FAF */
@@ -206,19 +212,35 @@ static void im_host_sync_vic(c64_vic_view_t *view)
 static void im_host_voice(uint8_t ch, uint8_t wave, uint16_t step, uint8_t volume)
 {
     uint8_t *voice = host_sid_regs + 7u * ch;
+    uint8_t shape = (wave >= 0x10u) ? (uint8_t)(wave & 0xf0u) : (uint8_t)(wave << 4);
     voice[0] = (uint8_t)step;
     voice[1] = (uint8_t)(step >> 8);
-    voice[4] = (uint8_t)((wave << 4) | (voice[4] & 1u));
-    /* Sustain and release match the three levels used by x16/audio.s. */
+    voice[4] = (uint8_t)(shape | (voice[4] & 1u));
     if (volume != 0u) voice[6] = volume == 15u ? 0x8fu : volume == 10u ? 0x6fu : 0x4fu;
+}
+
+static void im_host_pulse(uint8_t ch, uint16_t width)
+{
+    uint8_t *voice = host_sid_regs + 7u * ch;
+    voice[2] = (uint8_t)width;
+    voice[3] = (uint8_t)((width >> 8) & 0x0fu);
+}
+
+static void im_host_env(uint8_t ch, uint8_t a, uint8_t d, uint8_t s, uint8_t r)
+{
+    uint8_t *voice = host_sid_regs + 7u * ch;
+    voice[5] = (uint8_t)(((a & 0x0fu) << 4) | (d & 0x0fu));
+    voice[6] = (uint8_t)(((s & 0x0fu) << 4) | (r & 0x0fu));
 }
 
 static void im_host_gate(uint8_t ch, uint8_t on)
 {
     uint8_t *control = &host_sid_regs[7u * ch + 4u];
-    *control = (uint8_t)((*control & 0xfeu) | on);
+    *control = (uint8_t)((*control & 0xfeu) | (on & 1u));
+    c64_sid_gate(&host_sid, ch, (uint8_t)(on & 1u));
 }
 
+#ifndef IM_SDL
 static int write_ppm(const char *path, const uint8_t *rgba)
 {
     FILE *f = fopen(path, "wb");
@@ -231,6 +253,7 @@ static int write_ppm(const char *path, const uint8_t *rgba)
     fclose(f);
     return 1;
 }
+#endif
 
 int main(int argc, char **argv)
 {
@@ -257,37 +280,158 @@ int main(int argc, char **argv)
     SDL_Window *win = SDL_CreateWindow("Impossible Mission (cc8b C64/X16 core)",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         C64_SCREEN_W * 3, C64_SCREEN_H * 3, SDL_WINDOW_SHOWN);
-    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC);
+    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888,
         SDL_TEXTUREACCESS_STREAMING, C64_SCREEN_W, C64_SCREEN_H);
-    int running = 1;
-    while (running) {
-        SDL_Event ev;
-        uint8_t joy = 0u;
-        const uint8_t *ks;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) running = 0;
-            if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) running = 0;
-        }
-        ks = SDL_GetKeyboardState(NULL);
-        if (ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_W]) joy |= IM_JOY_UP;
-        if (ks[SDL_SCANCODE_DOWN] || ks[SDL_SCANCODE_S]) joy |= IM_JOY_DOWN;
-        if (ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_A]) joy |= IM_JOY_LEFT;
-        if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_D]) joy |= IM_JOY_RIGHT;
-        if (ks[SDL_SCANCODE_SPACE]) joy |= IM_JOY_FIRE;
+    SDL_AudioSpec want, have;
+    SDL_AudioDeviceID adev;
+    uint32_t ess_acc = 0u;
+    int8_t ess_cur = 0;
+    uint8_t intro_stage = 0u;
+    uint8_t intro_wait = 0u;
+    uint32_t next_tick;
 
-        if (im_state.terminal_req != 0u) {
-            if (ks[SDL_SCANCODE_1]) (void)im_terminal_exec(IM_TERM_RESET_LIFTS);
-            if (ks[SDL_SCANCODE_2]) (void)im_terminal_exec(IM_TERM_SNOOZE_ROBOTS);
-            if (ks[SDL_SCANCODE_3] || ks[SDL_SCANCODE_RETURN]) (void)im_terminal_exec(IM_TERM_LOG_OFF);
+    memset(&want, 0, sizeof(want));
+    want.freq = 48000;
+    want.format = AUDIO_S16SYS;
+    want.channels = 1;
+    want.samples = 1024;
+    adev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (adev != 0) {
+        SDL_PauseAudioDevice(adev, 0);
+    }
+
+    if (argc >= 4 && strcmp(argv[2], "--room") == 0) {
+        uint8_t room_id = (uint8_t)atoi(argv[3]);
+        im_build_room(room_id, 0u);
+        im_room_curtain_finish();
+    } else {
+        /* $39F1..$3A07: Show full-height rock/shaft intro backdrop while
+         * speaking phrase 2 ("Another visitor."), 32-frame pause, then
+         * phrase 3 ("Stay awhile... stay forever!"), then reveal pocket UI. */
+        host_intro_active = 1u;
+        intro_stage = 1u;
+        im_draw_intro_backdrop(0x37u);
+        im_sprites.enabled &= (uint8_t)~0x40u;
+        c64_ess_start(&host_ess, C64_ESS_FMT_IM, ess_tables, 0xe000u,
+                      (uint16_t)sizeof(ess_tables), 0xe000u, 2u);
+    }
+
+    next_tick = SDL_GetTicks();
+    {
+        int running = 1;
+        while (running) {
+            SDL_Event ev;
+            uint8_t joy = 0u;
+            const uint8_t *ks;
+            while (SDL_PollEvent(&ev)) {
+                if (ev.type == SDL_QUIT) running = 0;
+                if (ev.type == SDL_KEYDOWN) {
+                    if (ev.key.keysym.sym == SDLK_ESCAPE) running = 0;
+                    if (ev.key.keysym.sym == SDLK_r) {
+                        host_intro_active = 0u;
+                        intro_stage = 0u;
+                        host_ess.active = 0u;
+                        im_reset((uint8_t)(SDL_GetTicks() & 0xffu));
+                        im_sprites.enabled |= 0xc1u;
+                    }
+                    if (intro_stage != 0u &&
+                        (ev.key.keysym.sym == SDLK_SPACE || ev.key.keysym.sym == SDLK_RETURN)) {
+                        intro_stage = 4u;
+                        host_ess.active = 0u;
+                    }
+                }
+            }
+            ks = SDL_GetKeyboardState(NULL);
+            if (ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_W]) joy |= IM_JOY_UP;
+            if (ks[SDL_SCANCODE_DOWN] || ks[SDL_SCANCODE_S]) joy |= IM_JOY_DOWN;
+            if (ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_A]) joy |= IM_JOY_LEFT;
+            if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_D]) joy |= IM_JOY_RIGHT;
+            if (ks[SDL_SCANCODE_SPACE]) joy |= IM_JOY_FIRE;
+
+            if (intro_stage != 0u) {
+                if (intro_stage == 1u && !host_ess.active) {
+                    intro_stage = 2u;
+                    intro_wait = 32u;
+                } else if (intro_stage == 2u) {
+                    if (intro_wait > 0u) {
+                        --intro_wait;
+                    } else {
+                        intro_stage = 3u;
+                        c64_ess_start(&host_ess, C64_ESS_FMT_IM, ess_tables, 0xe000u,
+                                      (uint16_t)sizeof(ess_tables), 0xe000u, 3u);
+                    }
+                } else if (intro_stage == 3u && !host_ess.active) {
+                    intro_stage = 4u;
+                }
+                if (intro_stage == 4u) {
+                    intro_stage = 0u;
+                    host_intro_active = 0u;
+                    im_draw_pocket_chrome();
+                    im_clear_pocket_window();
+                    im_draw_minimap();
+                    im_sprites.enabled |= 0x40u;
+                }
+            } else {
+                if (im_state.terminal_req != 0u) {
+                    if (ks[SDL_SCANCODE_1]) (void)im_terminal_exec(IM_TERM_RESET_LIFTS);
+                    if (ks[SDL_SCANCODE_2]) (void)im_terminal_exec(IM_TERM_SNOOZE_ROBOTS);
+                    if (ks[SDL_SCANCODE_3] || ks[SDL_SCANCODE_RETURN]) (void)im_terminal_exec(IM_TERM_LOG_OFF);
+                }
+                im_step_frame(joy, im_host_sprite_overlap(), im_state.frame);
+                im_hw_stage_audio();
+            }
+
+            if (im_state.speech_req != 0u) {
+                uint8_t phrase = (uint8_t)(im_state.speech_req - 1u);
+                im_state.speech_req = 0u;
+                if (phrase < 8u) {
+                    c64_ess_start(&host_ess, C64_ESS_FMT_IM, ess_tables, 0xe000u,
+                                  (uint16_t)sizeof(ess_tables), 0xe000u, phrase);
+                }
+            }
+
+            if (adev != 0 && SDL_GetQueuedAudioSize(adev) < 48000u / 4u) {
+                int i;
+                c64_sid_render(&host_sid, host_sid_regs, pcm, 800);
+                if (host_ess.active) {
+                    for (i = 0; i < 800; ++i) {
+                        ess_acc += 10126u;
+                        while (ess_acc >= 48000u) {
+                            ess_acc -= 48000u;
+                            ess_cur = c64_ess_step(&host_ess);
+                        }
+                        {
+                            int32_t mixed = (int32_t)pcm[i] + ((int32_t)ess_cur * 140);
+                            if (mixed > 32767) mixed = 32767;
+                            if (mixed < -32768) mixed = -32768;
+                            pcm[i] = (int16_t)mixed;
+                        }
+                    }
+                }
+                SDL_QueueAudio(adev, pcm, sizeof(pcm));
+            }
+
+            im_host_sync_vic(&view);
+            c64_vic_render_rgba(&view, rgba);
+            SDL_UpdateTexture(tex, NULL, rgba, C64_SCREEN_W * 4);
+            SDL_RenderClear(ren);
+            SDL_RenderCopy(ren, tex, NULL, NULL);
+            SDL_RenderPresent(ren);
+
+            next_tick += 16u;
+            {
+                int32_t rem = (int32_t)(next_tick - SDL_GetTicks());
+                if (rem > 0) {
+                    SDL_Delay((uint32_t)rem);
+                } else if (rem < -100) {
+                    next_tick = SDL_GetTicks();
+                }
+            }
         }
-        im_step_frame(joy, im_host_sprite_overlap(), im_state.frame);
-        im_host_sync_vic(&view);
-        c64_vic_render_rgba(&view, rgba);
-        SDL_UpdateTexture(tex, NULL, rgba, C64_SCREEN_W * 4);
-        SDL_RenderClear(ren);
-        SDL_RenderCopy(ren, tex, NULL, NULL);
-        SDL_RenderPresent(ren);
+    }
+    if (adev != 0) {
+        SDL_CloseAudioDevice(adev);
     }
     SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);

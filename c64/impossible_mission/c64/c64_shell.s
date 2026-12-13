@@ -427,20 +427,96 @@ c64_update_sid:
     sta SID_BASE+$0B
     lda #$8F
     sta SID_BASE+$0D
-    rts
+    jmp @v3_check
 @m_off:
+    lda IM_IN_ROOM
+    beq @v1_off
+    lda IM_TERMINAL_REQ
+    bne @v1_off
+    lda IM_JUMP_STATE
+    cmp #$FF
+    bne @v1_off
+    lda IM_ROBOT_LIST_END
+    bmi @v1_off
+    lda #$00
+    sta SID_BASE+$00
+    sta SID_BASE+$02
+    sta SID_BASE+$05
+    lda IM_LFSR_B
+    lsr a
+    sta SID_BASE+$01
+    lda #$08
+    sta SID_BASE+$03
+    lda #$40
+    sta SID_BASE+$06
+    lda #$41
+    sta SID_BASE+$04
+    jmp @v2_check
+@v1_off:
+    lda #$00
+    sta SID_BASE+$04
+@v2_check:
+    lda IM_ROBOT_TURN_SFX
+    beq @v2_off
+    lda #$00
+    sta SID_BASE+$07
+    sta SID_BASE+$0C
+    lda IM_LFSR_A
+    asl a
+    eor #$20
+    sta SID_BASE+$08
+    lda #$40
+    sta SID_BASE+$0D
+    lda #$11
+    sta SID_BASE+$0B
+    jmp @v3_check
+@v2_off:
     lda #$00
     sta SID_BASE+$0B
+@v3_check:
     lda IM_ROBOT_PLASMA
-    beq @p_off
-    lda #$18
-    sta SID_BASE+$01
-    lda #$81
-    sta SID_BASE+$04
-    lda #$8F
-    sta SID_BASE+$06
-    rts
-@p_off:
+    beq @foot_check
+    lda #$04
+    sta SID_BASE+$0E
+    sta SID_BASE+$0F
     lda #$00
-    sta SID_BASE+$04
+    sta SID_BASE+$10
+    sta SID_BASE+$13
+    lda IM_FRAME
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    sta SID_BASE+$11
+    lda #$C0
+    sta SID_BASE+$14
+    lda #$41
+    sta SID_BASE+$12
+    rts
+@foot_check:
+    lda IM_FOOTSTEP_SFX
+    beq @v3_off
+    lda IM_ELEV_DIR
+    bmi @foot_l
+    lda #$F3
+    sta SID_BASE+$0E
+    lda #$C8
+    sta SID_BASE+$0F
+    jmp @foot_on
+@foot_l:
+    lda #$1E
+    sta SID_BASE+$0E
+    lda #$86
+    sta SID_BASE+$0F
+@foot_on:
+    lda #$05
+    sta SID_BASE+$13
+    lda #$39
+    sta SID_BASE+$14
+    lda #$81
+    sta SID_BASE+$12
+    rts
+@v3_off:
+    lda #$00
+    sta SID_BASE+$12
     rts

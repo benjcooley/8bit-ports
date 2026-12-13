@@ -64,41 +64,92 @@ x16_audio_update:
     bra @voice3
 
 @motor_off:
-    ; Voice 1: Robot plasma crackle when robot_plasma != 0
-    lda IM_ROBOT_PLASMA
-    beq @no_plasma
-    lda #$18
+    ; Voice 1: Robot patrol hum ($9244) when in room with active robots
+    lda IM_IN_ROOM
+    beq @v1_off
+    lda IM_TERMINAL_REQ
+    bne @v1_off
+    lda IM_JUMP_STATE
+    cmp #$FF
+    bne @v1_off
+    lda IM_ROBOT_LIST_END
+    bmi @v1_off
+    stz im_x16_sid_regs+$00
+    lda IM_LFSR_B
+    lsr a
     sta im_x16_sid_regs+$01
-    lda #$81                ; Noise
-    sta im_x16_sid_regs+$04
-    lda #$8F
+    stz im_x16_sid_regs+$02
+    lda #$08
+    sta im_x16_sid_regs+$03
+    stz im_x16_sid_regs+$05
+    lda #$40
     sta im_x16_sid_regs+$06
-    bra @no_v2
-@no_plasma:
+    lda #$41                ; Pulse gate on
+    sta im_x16_sid_regs+$04
+    bra @check_v2
+@v1_off:
     stz im_x16_sid_regs+$04
-@no_v2:
+
+@check_v2:
+    ; Voice 2: Robot turning chirp ($9220)
+    lda IM_ROBOT_TURN_SFX
+    beq @v2_off
+    stz im_x16_sid_regs+$07
+    lda IM_LFSR_A
+    asl a
+    eor #$20
+    sta im_x16_sid_regs+$08
+    stz im_x16_sid_regs+$0C
+    lda #$40
+    sta im_x16_sid_regs+$0D
+    lda #$11                ; Triangle gate on
+    sta im_x16_sid_regs+$0B
+    bra @voice3
+@v2_off:
     stz im_x16_sid_regs+$0B
 
 @voice3:
-    ; Voice 3: Footstep click / robot turn hum
-    lda IM_FOOTSTEP_SFX
-    beq @check_turn
-    lda #$0A
-    sta im_x16_sid_regs+$0F
-    lda #$81
-    sta im_x16_sid_regs+$12
-    lda #$6F
-    sta im_x16_sid_regs+$14
-    bra @push
-@check_turn:
-    lda IM_ROBOT_TURN_SFX
-    beq @v3_off
+    ; Voice 3: Robot plasma beam ($9265) or footsteps ($8E77)
+    lda IM_ROBOT_PLASMA
+    beq @check_foot
     lda #$04
+    sta im_x16_sid_regs+$0E
     sta im_x16_sid_regs+$0F
-    lda #$11                ; Triangle
-    sta im_x16_sid_regs+$12
-    lda #$4F
+    stz im_x16_sid_regs+$10
+    lda IM_FRAME
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    sta im_x16_sid_regs+$11
+    stz im_x16_sid_regs+$13
+    lda #$C0
     sta im_x16_sid_regs+$14
+    lda #$41                ; Pulse gate on
+    sta im_x16_sid_regs+$12
+    bra @push
+@check_foot:
+    lda IM_FOOTSTEP_SFX
+    beq @v3_off
+    lda IM_ELEV_DIR
+    bmi @foot_left
+    lda #$F3
+    sta im_x16_sid_regs+$0E
+    lda #$C8
+    sta im_x16_sid_regs+$0F
+    bra @foot_go
+@foot_left:
+    lda #$1E
+    sta im_x16_sid_regs+$0E
+    lda #$86
+    sta im_x16_sid_regs+$0F
+@foot_go:
+    lda #$05
+    sta im_x16_sid_regs+$13
+    lda #$39
+    sta im_x16_sid_regs+$14
+    lda #$81                ; Noise gate on
+    sta im_x16_sid_regs+$12
     bra @push
 @v3_off:
     stz im_x16_sid_regs+$12

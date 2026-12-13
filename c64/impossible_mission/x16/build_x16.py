@@ -103,6 +103,12 @@ def generate_layout_inc(source_text: str, out_dir: Path) -> None:
     state_fields = [
         ("IM_IN_ROOM", "in_room"),
         ("IM_LFSR_A", "lfsr_a"),
+        ("IM_LFSR_B", "lfsr_b"),
+        ("IM_FRAME", "frame"),
+        ("IM_ELEV_DIR", "elev_dir"),
+        ("IM_JUMP_STATE", "jump_state"),
+        ("IM_ROBOT_LIST_END", "robot_list_end"),
+        ("IM_TERMINAL_REQ", "terminal_req"),
         ("IM_ELEV_PITCH_A", "elev_pitch_a"),
         ("IM_ELEV_PITCH_B", "elev_pitch_b"),
         ("IM_ELEV_MOTOR_ON", "elev_motor_on"),
