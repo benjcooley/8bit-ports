@@ -1,29 +1,31 @@
 # Impossible Mission (Commodore 64)
 
 [impossible_mission_c64.c](impossible_mission_c64.c) is a portable cc8b C99
-translation of the core systems from the 1984 Epyx / Dennis Caswell Commodore 64
-program. It is written to compile cleanly with desktop C99 compilers (Clang and
-GCC) and natively with `cc8b --whole-program` for **6502** (both **Commander X16**
-and **Commodore 64** rebuilds) and **Z80**.
+translation of the 1984 Epyx / Dennis Caswell Commodore 64 program. It compiles
+cleanly with desktop C99 compilers (Clang and GCC) and natively with
+`cc8b --whole-program --outline` for **6502** (both **Commander X16** and
+**Commodore 64** rebuilds) and **Z80**. See [UNFINISHED.md](UNFINISHED.md) for
+current checkpoint status and remaining work.
 
-This slice covers cold-boot state initialization, the 16-bit PRNG and dual frame
-LFSRs, the 256-byte bit-reversal lookup table, the 6-hour packed-BCD game clock
-and minute penalties, the 60 Hz logical frame tick (`im_tick`), the procedural
-32-room underground complex and corridor/shaft generator, secret password
-selection, 9-card punchcard bitmap generation, 36-piece puzzle color/orientation
-pairing, searchable furniture item distribution (preserving the original two
-duplicate furniture pointers in `$30F3`), puzzle-piece vertical and horizontal
-flips, full elevator shaft & corridor rendering and scrolling (both up and down),
-pocket-computer display chrome, the elevator cab input controller (`im_elevator_step`),
-the 28-pose agent hitbox (`$8C46..$8CC2`), and the in-room orb/robot/agent
-collision disambiguator (`$94FA..$95D9`).
+This port implements cold-boot state initialization, the 16-bit PRNG and dual
+frame LFSRs, the 256-byte bit-reversal lookup table, the 6-hour packed-BCD game
+clock and time penalties, the 60 Hz logical frame tick (`im_tick`), the
+procedural 32-room underground complex and corridor/shaft generator, secret
+password selection, 9-card punchcard bitmap generation, 36-piece puzzle
+color/orientation pairing, searchable furniture distribution, V/H piece flips,
+all 32 room decompressions × both doors (`im_build_room`), elevator scrolling,
+minimap, 28-pose agent hitbox, running/somersault physics, 4-sided swept tile
+collision, doorways, lift riding, furniture searching, robot bytecode VM AI
+(`im_robot_ai_tick`), security orb bytecode VM AI (`im_orb_ai_tick`),
+orb-vs-robot collision disambiguation, puzzle composition/combination, room
+computer terminal (`im_terminal_exec`), control-room unlock, and 6-digit BCD
+scoring (`im_compute_score`).
 
-All hardware-specific video modes, raster splits, sprite hardware registers, and
-audio/ESS speech synthesis remain strictly outside the portable core in platform
-adapters (`c64/`, `x16/`, host). Active in-room agent movement, robot/orb AI
-(`$8ECA`/`$92C1`), room decompression (`$9CC4`), furniture searching (`$97F1`),
-pocket-computer solver interaction (`$A39C`/`$A73D`), and the platform adapters
-remain open.
+All hardware-specific video, raster splits, sprite registers, SID/PSG audio,
+and ESS speech live outside the core via `<cc8b_hw.h>` compile-time bindings
+(verified by [tests/test_hw.c](tests/test_hw.c)) and platform adapters in
+[x16/](x16/), [c64/](c64/), and [host.c](host.c) sharing `ports/c64/shared/`
+with the Ghostbusters port.
 
 ## Build and verify
 
@@ -101,13 +103,13 @@ done
 
 ## Target fit: Commander X16 and C64 rebuild
 
-| Dimension | Original C64 | Commander X16 target | C64 rebuild target |
+| Dimension | Original C64 | Commander X16 target (`x16/`) | C64 rebuild target (`c64/`) |
 | --- | --- | --- | --- |
-| CPU | 6510 @ 1.023 MHz NTSC (~17,095 gross cyc/frame) | 65C02 @ 8 MHz (~133,333 cyc/frame; ~8× headroom) | 6510 @ 1.023 MHz (same ISA via `cc8b --target 6502`) |
-| Code (full game / current slice) | 19,926 B total (235 routines) | Current slice: **12,199 B code**, 1,813 B rodata, 6,560 B BSS, 21 B ZP (measured 6502 `-O1`); Z80 `-O1`: 8,661 B code | Fits in C64 64 KiB RAM; hot state (`im_state`) is 52 bytes |
-| Video | 40×25 multicolor text (`$D011=$1B, $D016=$18`), VIC bank 1 (`$4000`), 8 hardware sprites, `$AA` raster split | VERA 40×25 4bpp 8×8 tile layer + up to 128 hardware sprites (no sprite multiplexing needed) | Native VIC-II bank 1 + `$AA` split via thin C64 adapter |
-| Audio & Speech | 3-voice SID SFX + ESS 4-bit `$D418` NMI speech (`$0880..$0CFF`) | VERA PSG (16 ch) or YM2151 + VERA 4 KiB PCM FIFO for ESS speech | Native SID + ESS NMI driver |
-| Timing (measured) | ~200 cyc/frame for vblank tick + clock + LFSR | Measured `im_tick()`: **205 cyc/frame** (< 0.16% of X16 frame); full mission gen peak 594,199 cyc (~74 ms one-shot at 8 MHz) | Full mission gen ~0.58 s one-shot at 1 MHz; `im_tick` ~1.2% of frame |
+| CPU | 6510 @ 1.023 MHz NTSC (~17,095 gross cyc/frame) | 65C02 @ 8 MHz (~133,333 cyc/frame; ~8× headroom) | 6510 @ 1.023 MHz (stock NMOS 6502 via `cc8b --target 6502`) |
+| Code (gameplay / all entries) | ~19,277 B gameplay (19,926 B total) | Core gameplay (`--outline`): **22,020 B CODE**, 4,639 B RODATA (Bank 1), 3,764 B DATA, 7,892 B BSS, 21 B ZP; all entries: **24,633 B CODE**; linked `IMPOSSIB.PRG`: **29,147 B** | Single self-contained `IMPOSSIB_C64.PRG` (**47,105 B**: `$0801..$8396` core/shell + `$8400..$BFFF` VIC Bank 3 assets) |
+| Video | 40×25 multicolor text (`$D011=$1B, $D016=$18`), VIC bank 1 (`$4000`), 8 hardware sprites, `$AA` raster split | VERA Layer 0 64×32 4bpp 1024-tile mode (flicker-free row-15 pocket split) + 8 dynamic 4bpp sprites — **booted & verified in `emulator/x16emu`** | Native VIC-II Bank 3 (`$C000..$FFFF`) + native `$AA`/`$F8` raster IRQ split — **verified via `c64/test_c64_prg.c`** |
+| Audio & Speech | 3-voice SID SFX + ESS 4-bit `$D418` NMI speech (`$0880..$0CFF`) | Shared `ports/c64/shared/x16_sid_psg.s` VERA PSG shim (ESS PCM on X16 pending) | Native SID `$D400` driver |
+| Timing (measured) | ~200 cyc/frame for vblank tick + clock + LFSR | Measured `im_tick()`: **190 cyc/frame** (< 0.15% of X16 frame); full mission gen peak 547,802 cyc (~68 ms one-shot at 8 MHz) | Full mission gen ~0.54 s one-shot at 1 MHz; `im_tick` ~1.1% of frame |
 
 Note on emulator testing: `emulator/x16emu` is available in this checkout for
 testing Commander X16 builds once the X16 adapter is added; a C64 emulator

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Build the native Commander X16 port of Impossible Mission (IMPOSSIB.PRG).
+
+Pipeline:
+  1. Extract VIC Bank 1 ($4000..$7FFF) & minimap border tiles ($B563..$B592)
+     from an unpacked C64 image (.prg/.bin) or original impossible_mission.zip.
+  2. Emit HiRAM asset banks IMBANK2.BIN, IMBANK3.BIN, IMBANK4.BIN (with $A000 PRG header).
+  3. Query cc8b itself for exact packed C struct field offsets -> x16_layout.inc.
+  4. Compile impossible_mission_c64.c with cc8b --target 6502 --whole-program --outline.
+  5. Assemble im_core.s, startup.s, video.s, audio.s with ca65 and link with ld65
+     into IMPOSSIB.PRG + IMRODATA.BIN (with $A000 PRG header prepended).
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+IM_DIR = HERE.parent
+ROOT = HERE.parents[3]
+CC8B = ROOT / "compiler/target/release/cc8b"
+
+# C64 Colodore RGB palette -> VERA 12-bit RGB (little-endian: GB, 0R)
+COLODORE = [
+    (0x00, 0x00, 0x00), (0xFF, 0xFF, 0xFF), (0x81, 0x33, 0x38), (0x75, 0xCE, 0xC8),
+    (0x8E, 0x3C, 0x97), (0x56, 0xAC, 0x4D), (0x2E, 0x2C, 0x9B), (0xED, 0xF1, 0x71),
+    (0x8E, 0x50, 0x29), (0x55, 0x38, 0x00), (0xC4, 0x6C, 0x71), (0x4A, 0x4A, 0x4A),
+    (0x7B, 0x7B, 0x7B), (0xA9, 0xFF, 0x9F), (0x70, 0x6D, 0xEB), (0xB2, 0xB2, 0xB2),
+]
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> str:
+    res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)} failed:\n{res.stdout}\n{res.stderr}")
+    return res.stdout
+
+
+def load_c64_ram(src: Path) -> bytes:
+    """Return a 65536-byte C64 RAM image from .prg/.bin or impossible_mission.zip."""
+    if src.suffix.lower() == ".zip":
+        sys.path.insert(0, str(IM_DIR / "tests"))
+        import run as test_run  # type: ignore
+        raw = test_run.extract_clean_image(src)
+        mem = bytearray(65536)
+        mem[0x0800:0x0800 + len(raw)] = raw
+        return bytes(mem)
+    data = src.read_bytes()
+    mem = bytearray(65536)
+    if len(data) == 65536:
+        return data
+    if len(data) == 62466 and data[0] == 0x00 and data[1] == 0x08:
+        mem[0x0800:0xFC00] = data[2:]
+        return bytes(mem)
+    if len(data) >= 62464:
+        mem[0x0800:0xFC00] = data[:62464]
+        return bytes(mem)
+    raise ValueError(f"Unrecognized C64 image format: {src} ({len(data)} bytes)")
+
+
+def write_prg(path: Path, load_addr: int, payload: bytes) -> None:
+    path.write_bytes(struct.pack("<H", load_addr) + payload)
+
+
+def build_asset_banks(mem: bytes, out_dir: Path) -> None:
+    # Bank 2: elevator charset ($4800), room charset ($5000), pocket charset ($5800),
+    # minimap border tiles ($B563..$B592), Colodore VERA RGB table ($B840).
+    bank2 = bytearray(0x1860)
+    bank2[0x0000:0x0800] = mem[0x4800:0x5000]
+    bank2[0x0800:0x1000] = mem[0x5000:0x5800]
+    bank2[0x1000:0x1800] = mem[0x5800:0x6000]
+    bank2[0x1800:0x1830] = mem[0xB563:0xB593]
+    for i, (r, g, b) in enumerate(COLODORE):
+        gb = ((g >> 4) << 4) | (b >> 4)
+        rr = (r >> 4)
+        bank2[0x1840 + i * 2] = gb
+        bank2[0x1840 + i * 2 + 1] = rr
+    write_prg(out_dir / "IMBANK2.BIN", 0xA000, bytes(bank2))
+
+    # Bank 3: VIC Bank 1 sprites $00..$7F ($4000..$5FFF), with sprite $36 ($0D80)
+    # pre-populated with the 2x3 minimap cursor ($B716..$B725).
+    bank3 = bytearray(mem[0x4000:0x6000])
+    bank3[0x0D80:0x0DC0] = bytes(64)
+    bank3[0x0D80] = 0xC0
+    bank3[0x0D83] = 0xC0
+    bank3[0x0D86] = 0xC0
+    write_prg(out_dir / "IMBANK3.BIN", 0xA000, bytes(bank3))
+
+    # Bank 4: VIC Bank 1 sprites $80..$FF ($6000..$7FFF)
+    write_prg(out_dir / "IMBANK4.BIN", 0xA000, mem[0x6000:0x8000])
+
+
+def generate_layout_inc(source_text: str, out_dir: Path) -> None:
+    """Ask cc8b itself for the exact packed struct offsets of im_state/im_sprites/im_input."""
+    decl_end = source_text.find("static CC8B_HOT im_state_t im_state;")
+    if decl_end < 0:
+        raise RuntimeError("Could not find im_state declaration in impossible_mission_c64.c")
+
+    state_fields = [
+        ("IM_IN_ROOM", "in_room"),
+        ("IM_LFSR_A", "lfsr_a"),
+        ("IM_ELEV_PITCH_A", "elev_pitch_a"),
+        ("IM_ELEV_PITCH_B", "elev_pitch_b"),
+        ("IM_ELEV_MOTOR_ON", "elev_motor_on"),
+        ("IM_BG_COLOR", "bg_color"),
+        ("IM_BG1_COLOR", "bg1_color"),
+        ("IM_BG2_COLOR", "bg2_color"),
+        ("IM_SPR_SHARED_COL", "spr_shared_col"),
+        ("IM_SPR_MC2_COLOR", "spr_mc2_color"),
+        ("IM_CHARSET_SEL", "charset_sel"),
+        ("IM_POCKET_MODE", "pocket_mode"),
+        ("IM_FOOTSTEP_SFX", "footstep_sfx"),
+        ("IM_ROBOT_TURN_SFX", "robot_turn_sfx"),
+        ("IM_ROBOT_PLASMA", "robot_plasma"),
+        ("IM_SPEECH_REQ", "speech_req"),
+    ]
+    spr_fields = [
+        ("IM_SPR_X_LO", "x_lo"),
+        ("IM_SPR_Y", "y"),
+        ("IM_SPR_IMAGE", "image"),
+        ("IM_SPR_COLOR", "color"),
+        ("IM_SPR_X_MSB", "x_msb"),
+        ("IM_SPR_ENABLED", "enabled"),
+        ("IM_SPR_MC", "multicolor"),
+        ("IM_SPR_EXPX", "expand_x"),
+        ("IM_SPR_EXPY", "expand_y"),
+        ("IM_SPR_FLIPX", "flip_x"),
+    ]
+    inp_fields = [
+        ("IM_INPUT_JOY", "joy_mask"),
+        ("IM_INPUT_OVERLAP", "overlap_mask"),
+        ("IM_INPUT_RASTER", "raster"),
+        ("IM_INPUT_TERM", "term_opt"),
+    ]
+
+    probe = [
+        "#include <stddef.h>\n",
+        source_text[:decl_end],
+        "\n",
+    ]
+    entries: list[str] = []
+    specs: list[tuple[str, str]] = []
+    for sym, fld in state_fields:
+        probe.append(f"uint16_t {sym}(void) {{ return (uint16_t)offsetof(im_state_t, {fld}); }}\n")
+        entries.append(sym)
+        specs.append((sym, "im_state"))
+    for sym, fld in spr_fields:
+        probe.append(f"uint16_t {sym}(void) {{ return (uint16_t)offsetof(im_sprites_t, {fld}); }}\n")
+        entries.append(sym)
+        specs.append((sym, "im_sprites"))
+    for sym, fld in inp_fields:
+        probe.append(f"uint16_t {sym}(void) {{ return (uint16_t)offsetof(im_input_t, {fld}); }}\n")
+        entries.append(sym)
+        specs.append((sym, "im_input"))
+
+    probe_c = out_dir / "layout_probe.c"
+    probe_s = out_dir / "layout_probe.s"
+    probe_c.write_text("".join(probe))
+
+    cmd = [str(CC8B), "--target", "6502", "--whole-program"]
+    for e in entries:
+        cmd.extend(["--entry", e])
+    cmd.extend([str(probe_c), str(probe_s)])
+    run(cmd)
+
+    asm = probe_s.read_text()
+    out_lines = [
+        "; Auto-generated from cc8b packed C struct layout. Do not edit.\n",
+        ".import im_state, im_sprites, im_input\n",
+    ]
+    for sym, base in specs:
+        m = re.search(rf"^__eb_fn_{sym}:(.*?)^\s*rts\b", asm, re.M | re.S)
+        if not m:
+            raise RuntimeError(f"Could not find __eb_fn_{sym} in layout probe")
+        body = m.group(1)
+        lo = hi = 0
+        last_a = 0
+        for line in body.splitlines():
+            ls = line.strip()
+            ma = re.match(r"lda\s+#\$([0-9a-fA-F]+)|lda\s+#(\d+)", ls)
+            if ma:
+                last_a = int(ma.group(1), 16) if ma.group(1) else int(ma.group(2))
+            if re.search(rf"sta\s+{sym}__result\+0\b", ls):
+                lo = last_a
+            elif re.search(rf"sta\s+{sym}__result\+1\b", ls):
+                hi = last_a
+        off = lo | (hi << 8)
+        out_lines.append(f"{sym} = {base} + {off}\n")
+
+    (out_dir / "x16_layout.inc").write_text("".join(out_lines))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("assets", type=Path, help="Path to im_clean.prg, 64KB RAM dump, or impossible_mission.zip")
+    ap.add_argument("-o", "--out", type=Path, default=ROOT / "build/impossible_mission-x16")
+    args = ap.parse_args()
+
+    out_dir = args.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    source_path = IM_DIR / "impossible_mission_c64.c"
+    source_text = source_path.read_text()
+
+    print("1. Extracting C64 graphics into Commander X16 HiRAM banks...")
+    mem = load_c64_ram(args.assets)
+    build_asset_banks(mem, out_dir)
+
+    print("2. Querying cc8b for packed struct field offsets...")
+    generate_layout_inc(source_text, out_dir)
+
+    print("3. Compiling impossible_mission_c64.c with cc8b (6502 --whole-program --outline)...")
+    core_s = out_dir / "im_core.s"
+    stats = run([
+        str(CC8B), "--stats", "--target", "6502", "--whole-program", "--outline",
+        "--entry", "im_boot", "--entry", "im_frame",
+        str(source_path), str(core_s),
+    ])
+    print(stats.strip())
+
+    print("4. Assembling with ca65...")
+    objs = []
+    for name, src in [
+        ("im_core.o", core_s),
+        ("startup.o", HERE / "startup.s"),
+        ("video.o", HERE / "video.s"),
+        ("audio.o", HERE / "audio.s"),
+    ]:
+        obj = out_dir / name
+        run(["ca65", "--cpu", "65c02", "-I", str(out_dir), "-I", str(HERE), str(src), "-o", str(obj)])
+        objs.append(str(obj))
+
+    print("5. Linking IMPOSSIB.PRG + IMRODATA.BIN with ld65...")
+    prg_path = out_dir / "IMPOSSIB.PRG"
+    map_path = out_dir / "impossib.map"
+    run(["ld65", "-C", str(HERE / "x16.cfg"), "-m", str(map_path), "-o", str(prg_path)] + objs, cwd=out_dir)
+
+    # Prepend $A000 PRG header to IMRODATA.BIN so KERNAL LOAD places it at $A000 in Bank 1
+    rodata_raw = (out_dir / "IMRODATA.BIN").read_bytes()
+    write_prg(out_dir / "IMRODATA.BIN", 0xA000, rodata_raw)
+
+    print(f"Built {prg_path} ({prg_path.stat().st_size} bytes) + IMRODATA.BIN ({len(rodata_raw)} bytes)")
+    # Print segment summary from map file
+    mtxt = map_path.read_text()
+    seg = re.search(r"Segment list:.*?\n\n", mtxt, re.S)
+    if seg:
+        print(seg.group(0).strip())
+
+
+if __name__ == "__main__":
+    main()

@@ -31,6 +31,7 @@
 /* C64 VIC Bank 1 ($4000..$7FFF), minimap border tiles ($B563..$B592),
  * and ESS speech ROM ($E000..$FBFF). */
 static uint8_t vic_bank1[16384];
+static uint8_t host_sprites[16384];
 static uint8_t pocket_charset[2048];
 static uint8_t minimap_border_tiles[48];
 static uint8_t ess_tables[0x1c00u];
@@ -87,9 +88,36 @@ static int load_game_assets(const char *path)
         free(buf);
         return 0;
     }
+    memcpy(host_sprites, vic_bank1, sizeof(host_sprites));
     memcpy(pocket_charset, &vic_bank1[0x1800u], sizeof(pocket_charset));
     free(buf);
     return 1;
+}
+
+/* Compute VIC-II $D01E sprite-to-sprite bounding overlap mask for host play. */
+static uint8_t im_host_sprite_overlap(void)
+{
+    uint8_t mask = 0u;
+    uint8_t a, b;
+    for (a = 0u; a < IM_SPRITE_COUNT; ++a) {
+        if ((im_sprites.enabled & im_bit_mask[a]) == 0u) continue;
+        for (b = (uint8_t)(a + 1u); b < IM_SPRITE_COUNT; ++b) {
+            int ax, bx, aw, bw, ay, by, ah, bh;
+            if ((im_sprites.enabled & im_bit_mask[b]) == 0u) continue;
+            ax = (int)im_spr_get_x(a);
+            bx = (int)im_spr_get_x(b);
+            aw = (im_sprites.expand_x & im_bit_mask[a]) ? 48 : 24;
+            bw = (im_sprites.expand_x & im_bit_mask[b]) ? 48 : 24;
+            ay = (int)im_sprites.y[a];
+            by = (int)im_sprites.y[b];
+            ah = (im_sprites.expand_y & im_bit_mask[a]) ? 42 : 21;
+            bh = (im_sprites.expand_y & im_bit_mask[b]) ? 42 : 21;
+            if (ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah) {
+                mask |= (uint8_t)(im_bit_mask[a] | im_bit_mask[b]);
+            }
+        }
+    }
+    return mask;
 }
 
 /* Translate platform-neutral logical game state into the shared C64 VIC-II view. */
@@ -106,18 +134,31 @@ static void im_host_sync_vic(c64_vic_view_t *view)
     host_vic_regs[0x25] = im_state.spr_shared_col & 0x0fu;
     host_vic_regs[0x26] = im_state.spr_mc2_color & 0x0fu;
 
+    host_vic_regs[0x10] = im_sprites.x_msb;
+    host_vic_regs[0x15] = im_sprites.enabled;
+    host_vic_regs[0x17] = im_sprites.expand_y;
+    host_vic_regs[0x1c] = im_sprites.multicolor;
+    host_vic_regs[0x1d] = im_sprites.expand_x;
     for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-        const im_sprite_t *sp = &im_sprites[i];
-        uint8_t bit = (uint8_t)(1u << i);
-        host_vic_regs[i * 2u] = (uint8_t)sp->x;
-        host_vic_regs[i * 2u + 1u] = sp->y;
-        if ((sp->x & 0x0100u) != 0u) host_vic_regs[0x10] |= bit;
-        if ((sp->flags & IM_SPR_ENABLED) != 0u) host_vic_regs[0x15] |= bit;
-        if ((sp->flags & IM_SPR_EXPAND_Y) != 0u) host_vic_regs[0x17] |= bit;
-        if ((sp->flags & IM_SPR_MULTICOLOR) != 0u) host_vic_regs[0x1c] |= bit;
-        if ((sp->flags & IM_SPR_EXPAND_X) != 0u) host_vic_regs[0x1d] |= bit;
-        host_vic_regs[0x27 + i] = sp->color & 0x0fu;
-        host_spr_ptrs[i] = sp->image;
+        uint8_t img = im_sprites.image[i];
+        host_vic_regs[i * 2u] = im_sprites.x_lo[i];
+        host_vic_regs[i * 2u + 1u] = im_sprites.y[i];
+        host_vic_regs[0x27 + i] = im_sprites.color[i] & 0x0fu;
+        /* Mirror horizontal sprite flips (sprites 1..3 facing left, $87A8) into
+         * scratch slots $FD..$FF in host_sprites without modifying vic_bank1. */
+        if ((im_sprites.flip_x & im_bit_mask[i]) != 0u && i >= 1u && i <= 3u) {
+            uint8_t dst_slot = (uint8_t)(0xfcu + i);
+            const uint8_t *src = &vic_bank1[(uint16_t)img * 64u];
+            uint8_t *dst = &host_sprites[(uint16_t)dst_slot * 64u];
+            uint8_t row;
+            for (row = 0u; row < 21u; ++row) {
+                dst[row * 3u + 0u] = im_bitrev[src[row * 3u + 2u]];
+                dst[row * 3u + 1u] = im_bitrev[src[row * 3u + 1u]];
+                dst[row * 3u + 2u] = im_bitrev[src[row * 3u + 0u]];
+            }
+            img = dst_slot;
+        }
+        host_spr_ptrs[i] = img;
     }
 
     /* Row 15..24 raster split for the pocket computer when in elevator mode. */
@@ -131,10 +172,10 @@ static void im_host_sync_vic(c64_vic_view_t *view)
             memcpy(&pocket_charset[0x0450u], im_piece_work, IM_WORK_BYTES);
         }
         /* $B716..$B725: sprite $36 ($4D80) = 2x3 pixel minimap cursor */
-        memset(&vic_bank1[0x0d80u], 0, 64u);
-        vic_bank1[0x0d80u] = 0xc0u;
-        vic_bank1[0x0d83u] = 0xc0u;
-        vic_bank1[0x0d86u] = 0xc0u;
+        memset(&host_sprites[0x0d80u], 0, 64u);
+        host_sprites[0x0d80u] = 0xc0u;
+        host_sprites[0x0d83u] = 0xc0u;
+        host_sprites[0x0d86u] = 0xc0u;
         for (i = 15u; i < 25u; ++i) {
             host_splits[i].enabled = 1u;
             host_splits[i].bg_color = 0x00u;
@@ -149,7 +190,7 @@ static void im_host_sync_vic(c64_vic_view_t *view)
     view->screen = im_screen;
     view->color = im_color;
     view->charset = (im_state.charset_sel == 1u) ? &vic_bank1[0x1000u] : &vic_bank1[0x0800u];
-    view->sprites = vic_bank1;           /* $4000 + ptr * 64 */
+    view->sprites = host_sprites;        /* $4000 + ptr * 64 */
     view->sprite_count = 255u;
     view->spr_ptr = host_spr_ptrs;
     view->vic = host_vic_regs;
@@ -206,9 +247,7 @@ int main(int argc, char **argv)
     c64_sid_init(&host_sid, 48000u);
     im_reset(0x37u);
     /* Enable cab (sprite 0), minimap cursor (sprite 6), cable (sprite 7). */
-    im_sprites[0].flags |= IM_SPR_ENABLED;
-    im_sprites[6].flags |= IM_SPR_ENABLED;
-    im_sprites[7].flags |= IM_SPR_ENABLED;
+    im_sprites.enabled |= 0xc1u;
 
 #ifdef IM_SDL
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
@@ -237,10 +276,12 @@ int main(int argc, char **argv)
         if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_D]) joy |= IM_JOY_RIGHT;
         if (ks[SDL_SCANCODE_SPACE]) joy |= IM_JOY_FIRE;
 
-        im_tick();
-        if ((im_state.frame & 1u) == 0u) {
-            im_elevator_step(joy, im_state.frame);
+        if (im_state.terminal_req != 0u) {
+            if (ks[SDL_SCANCODE_1]) (void)im_terminal_exec(IM_TERM_RESET_LIFTS);
+            if (ks[SDL_SCANCODE_2]) (void)im_terminal_exec(IM_TERM_SNOOZE_ROBOTS);
+            if (ks[SDL_SCANCODE_3] || ks[SDL_SCANCODE_RETURN]) (void)im_terminal_exec(IM_TERM_LOG_OFF);
         }
+        im_step_frame(joy, im_host_sprite_overlap(), im_state.frame);
         im_host_sync_vic(&view);
         c64_vic_render_rgba(&view, rgba);
         SDL_UpdateTexture(tex, NULL, rgba, C64_SCREEN_W * 4);
@@ -257,9 +298,9 @@ int main(int argc, char **argv)
         uint8_t room_id = (uint8_t)atoi(argv[3]);
         im_build_room(room_id, 0u);
         im_room_curtain_finish();
+        im_step_frame(IM_JOY_RIGHT, im_host_sprite_overlap(), 0x37u);
     } else {
-        im_elevator_step(IM_JOY_DOWN, 0x37u);
-        im_tick();
+        im_step_frame(IM_JOY_DOWN, im_host_sprite_overlap(), 0x37u);
     }
     im_host_sync_vic(&view);
     c64_vic_render_rgba(&view, rgba);

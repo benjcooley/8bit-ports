@@ -42,7 +42,7 @@ uint8_t im_selftest(void)
     /* After $72A2 scrolls 17 rows, elev_y advances by 17/6 = 2 -> $BA, step = 5. */
     if (im_state.elev_x != 0x6bu || im_state.elev_y != 0xbau) return 10u;
     if (im_state.shaft_step != 5u || im_state.top_cap != 1u) return 11u;
-    if (im_sprites[0].x != 0x00a0u || im_sprites[7].x != 0x00acu) return 23u;
+    if (im_spr_get_x(0u) != 0x00a0u || im_spr_get_x(7u) != 0x00acu) return 23u;
     /* Pocket computer top-left border and cleared window checks. */
     if (im_screen[0x0258u] != 0x54u || im_screen[0x0286u] != IM_BLANK_TILE) return 24u;
 
@@ -117,8 +117,8 @@ uint8_t im_selftest(void)
     }
 
     /* 8. Agent 28-pose hitbox ($8C46..$8CC2) and room collision ($94FA). */
-    im_sprites[1].x = 0x00acu;
-    im_sprites[1].y = 0x6au;
+    im_spr_set_x(1u, 0x00acu);
+    im_sprites.y[1] = 0x6au;
     im_state.agent_pose = 0x0eu;
     im_state.elev_dir = 0x80u;
     if (im_agent_top() != 0x6cu || im_agent_bottom() != 0x87u) return 25u;
@@ -132,27 +132,26 @@ uint8_t im_selftest(void)
     im_state.invuln = 0u;
     im_state.timeout = 0u;
     im_state.robot_list_end = 0u; /* 1 robot at sprite 4 */
-    im_sprites[0].x = 0x00acu;
-    im_sprites[0].y = 0x70u;
-    im_sprites[0].flags = IM_SPR_ENABLED;
-    im_sprites[4].x = 0x0030u;
-    im_sprites[4].y = 0x30u;
-    im_sprites[4].flags = IM_SPR_ENABLED;
+    im_spr_set_x(0u, 0x00acu);
+    im_sprites.y[0] = 0x70u;
+    im_sprites.enabled = 0x11u;
+    im_spr_set_x(4u, 0x0030u);
+    im_sprites.y[4] = 0x30u;
     im_check_room_collision(0x03u);
     if (im_state.timeout != 0x01u || im_state.orb_active != 0xffu) return 27u;
     /* Move robot 4 right onto orb -> orb-vs-robot, agent survives! */
     im_state.timeout = 0u;
     im_state.jump_state = 0xffu;
     im_state.orb_active = 0x10u;
-    im_sprites[0].flags = IM_SPR_ENABLED;
-    im_sprites[4].x = 0x00acu;
-    im_sprites[4].y = 0x70u;
+    im_sprites.enabled |= 0x01u;
+    im_spr_set_x(4u, 0x00acu);
+    im_sprites.y[4] = 0x70u;
     im_check_room_collision(0x11u);
-    if (im_state.timeout != 0u || (im_sprites[0].flags & IM_SPR_ENABLED) != 0u) return 28u;
+    if (im_state.timeout != 0u || (im_sprites.enabled & 0x01u) != 0u) return 28u;
 
     /* 9. Elevator cab controller ($3A15..$3AC5): move down, ramp pitch, decay. */
     im_reset(0x37u);
-    im_sprites[1].x = 0x00acu;
+    im_spr_set_x(1u, 0x00acu);
     im_state.agent_pose = 0x0eu;
     im_elevator_step(IM_JOY_DOWN, 0x37u);
     if (im_state.elev_pitch_a != 4u || im_state.elev_pitch_b != 3u ||

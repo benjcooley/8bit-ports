@@ -282,12 +282,42 @@ static void mos_step(mos6502_t *c)
         c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
         mos_wr(c, addr, mos_zn(c, (uint8_t)(v << 1)));
         break;
+    case 0x16:
+        addr = (uint8_t)(mos_rd(c, c->pc++) + c->x); v = mos_rd(c, addr);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)(v << 1)));
+        break;
+    case 0x0e:
+        addr = mos_rd16(c, c->pc); c->pc += 2u; v = mos_rd(c, addr);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)(v << 1)));
+        break;
+    case 0x1e:
+        addr = (uint16_t)(mos_rd16(c, c->pc) + c->x); c->pc += 2u; v = mos_rd(c, addr);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)(v << 1)));
+        break;
     case 0x4a:
         c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (c->a & MOS_C));
         c->a = mos_zn(c, (uint8_t)(c->a >> 1));
         break;
     case 0x46:
         addr = mos_rd(c, c->pc++); v = mos_rd(c, addr);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)(v >> 1)));
+        break;
+    case 0x56:
+        addr = (uint8_t)(mos_rd(c, c->pc++) + c->x); v = mos_rd(c, addr);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)(v >> 1)));
+        break;
+    case 0x4e:
+        addr = mos_rd16(c, c->pc); c->pc += 2u; v = mos_rd(c, addr);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)(v >> 1)));
+        break;
+    case 0x5e:
+        addr = (uint16_t)(mos_rd16(c, c->pc) + c->x); c->pc += 2u; v = mos_rd(c, addr);
         c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
         mos_wr(c, addr, mos_zn(c, (uint8_t)(v >> 1)));
         break;
@@ -301,6 +331,21 @@ static void mos_step(mos6502_t *c)
         c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
         mos_wr(c, addr, mos_zn(c, (uint8_t)((v << 1) | carry)));
         break;
+    case 0x36:
+        addr = (uint8_t)(mos_rd(c, c->pc++) + c->x); v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)((v << 1) | carry)));
+        break;
+    case 0x2e:
+        addr = mos_rd16(c, c->pc); c->pc += 2u; v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)((v << 1) | carry)));
+        break;
+    case 0x3e:
+        addr = (uint16_t)(mos_rd16(c, c->pc) + c->x); c->pc += 2u; v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | ((v >> 7) & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)((v << 1) | carry)));
+        break;
     case 0x6a:
         carry = (uint8_t)(c->p & MOS_C);
         c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (c->a & MOS_C));
@@ -308,6 +353,21 @@ static void mos_step(mos6502_t *c)
         break;
     case 0x66:
         addr = mos_rd(c, c->pc++); v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)((v >> 1) | (carry << 7))));
+        break;
+    case 0x76:
+        addr = (uint8_t)(mos_rd(c, c->pc++) + c->x); v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)((v >> 1) | (carry << 7))));
+        break;
+    case 0x6e:
+        addr = mos_rd16(c, c->pc); c->pc += 2u; v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
+        c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
+        mos_wr(c, addr, mos_zn(c, (uint8_t)((v >> 1) | (carry << 7))));
+        break;
+    case 0x7e:
+        addr = (uint16_t)(mos_rd16(c, c->pc) + c->x); c->pc += 2u; v = mos_rd(c, addr); carry = (uint8_t)(c->p & MOS_C);
         c->p = (uint8_t)((c->p & (uint8_t)~MOS_C) | (v & MOS_C));
         mos_wr(c, addr, mos_zn(c, (uint8_t)((v >> 1) | (carry << 7))));
         break;

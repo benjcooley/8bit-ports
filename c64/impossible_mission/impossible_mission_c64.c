@@ -12,6 +12,7 @@
  */
 #include <stdint.h>
 #include <cc8b.h>
+#include <cc8b_hw.h>
 #include <eightbit_contracts.h>
 
 enum {
@@ -23,6 +24,7 @@ enum {
     IM_SPR_MULTICOLOR = 0x02u,
     IM_SPR_EXPAND_X = 0x04u,
     IM_SPR_EXPAND_Y = 0x08u,
+    IM_SPR_FLIP_X = 0x10u,
     IM_JOY_UP = 0x01u,
     IM_JOY_DOWN = 0x02u,
     IM_JOY_LEFT = 0x04u,
@@ -45,17 +47,40 @@ enum {
     IM_ITEM_EMPTY = 0xffu,
     IM_ITEM_SNOOZE = 0xfcu,
     IM_ITEM_LIFT = 0xfdu,
-    IM_BLANK_TILE = 0x53u
+    IM_BLANK_TILE = 0x53u,
+    IM_DEATH_NONE = 0x00u,
+    IM_DEATH_ENEMY = 0x01u,
+    IM_DEATH_FALL = 0x02u,
+    IM_DEATH_LIFT = 0x03u,
+    IM_DEATH_TIMEOUT = 0xffu,
+    IM_TERM_RESET_LIFTS = 0x00u,
+    IM_TERM_SNOOZE_ROBOTS = 0x01u,
+    IM_TERM_LOG_OFF = 0x02u,
+    IM_COMBINE_OK = 0x00u,
+    IM_COMBINE_COLOR_MISMATCH = 0x01u,
+    IM_COMBINE_OVERLAP = 0x02u,
+    IM_COMBINE_SOLVED = 0x03u,
+    IM_COMBINE_ALREADY_SOLVED = 0x04u
 };
 
-/* Logical sprite record (platform adapters map these to VIC-II, VERA, or SDL). */
+/* Logical sprite bank (Structure-of-Arrays for compact 6502 LDA/STA abs,X;
+ * platform adapters map these fields to VIC-II, VERA, or SDL). */
 typedef struct {
-    uint16_t x;
-    uint8_t y;
-    uint8_t image;
-    uint8_t color;
-    uint8_t flags;
-} im_sprite_t;
+    uint8_t x_lo[IM_SPRITE_COUNT];  /* Sprite X low byte ($D000,$D002..$D00E) */
+    uint8_t y[IM_SPRITE_COUNT];     /* Sprite Y byte ($D001,$D003..$D00F) */
+    uint8_t image[IM_SPRITE_COUNT]; /* Sprite image pointer ($43F8..$43FF) */
+    uint8_t color[IM_SPRITE_COUNT]; /* Sprite primary color ($D027..$D02E) */
+    uint8_t x_msb;                  /* Sprite X bit 8 mask ($D010) */
+    uint8_t enabled;                /* Sprite enable mask ($D015) */
+    uint8_t multicolor;             /* Sprite multicolor mask ($D01C) */
+    uint8_t expand_x;               /* Sprite double-width mask ($D01D) */
+    uint8_t expand_y;               /* Sprite double-height mask ($D017) */
+    uint8_t flip_x;                 /* Logical horizontal mirror mask */
+} im_sprites_t;
+
+static const uint8_t im_bit_mask[8] = {
+    0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x20u, 0x40u, 0x80u
+};
 
 /* Hot game state (kept well under 256 bytes for 6502 zero-page placement).
  * Comments list the corresponding C64 zero-page addresses. Platform-specific
@@ -83,8 +108,8 @@ typedef struct {
     uint8_t fire_action;    /* $51: fire-edge jump/action latch */
     uint8_t robot_list_end; /* $54: $FF if no robots, else 6*(count-1) */
     uint8_t orb_active;     /* $6D: $FF inactive, <$80 active orb timer/state */
-    uint8_t init_75;        /* $75: $02 at cold boot */
-    uint8_t init_76;        /* $76: $02 at cold boot */
+    uint8_t cursor_col_init;        /* $75: $02 at cold boot */
+    uint8_t cursor_row_init;        /* $76: $02 at cold boot */
     uint8_t room_mode;      /* $7E: $11/$1B terminal/search suppresses collision */
     uint8_t invuln;         /* $85: nonzero suppresses orb/agent kill */
     uint8_t selected_slot;  /* $8F: active pocket-computer piece slot ($FF none) */
@@ -112,8 +137,8 @@ typedef struct {
     uint8_t room_ai_ticks;  /* Incremented on each in-room tick */
     uint8_t bg_color;       /* $8D: active playfield background color ($D021) */
     uint8_t spr_mc2_color;  /* $D026: sprite multicolor 2 */
-    uint8_t robot_color;    /* $4B: room robot sprite color */
-    uint8_t room_flag_4c;   /* $4C: room descriptor flag */
+    uint8_t robot_color_a;    /* $4B: room robot sprite color */
+    uint8_t robot_color_b;   /* $4C: room descriptor flag */
     uint8_t room_spr_en;    /* $8E: room sprite enable mask ($D015) */
     uint8_t lift_color;     /* $84: lift platform tile color ($0F or $09) */
     uint8_t orb_type;       /* $6E: active room orb type/speed */
@@ -127,30 +152,102 @@ typedef struct {
     uint8_t agent_x_lo[3];  /* $2C/$2E/$30: agent sprite 1/2/3 X low byte */
     uint8_t agent_y[3];     /* $2D/$2F/$31: agent sprite 1/2/3 Y coordinate */
     uint8_t agent_x_msb;    /* $32: agent sprite 1/2/3 X MSB mask ($0E) */
+    uint8_t agent_vx;       /* $39: signed horizontal run speed ($00, +5, -5) */
+    uint8_t fall_timer;     /* $41: nonzero while falling, drives gravity */
+    uint8_t fall_wall_hit;  /* $42: nonzero if wall hit while falling */
+    uint8_t lift_debounce;  /* $83: lift up/down trigger debounce */
+    uint8_t pieces_found;   /* $D6: collected puzzle pieces count */
+    uint8_t codes_found;    /* $D7: collected snooze/lift codes count */
+    uint8_t search_idx;     /* Active im_room_furn index ($FF if not searching) */
+    uint8_t search_heap_off;/* Offset in room furn list for erasing searched item */
+    uint8_t terminal_req;   /* Nonzero when room computer terminal triggered */
+    uint8_t simon_req;      /* Nonzero when Simon-Says terminal triggered */
+    uint8_t control_req;    /* Nonzero when Elvin control-room door triggered */
+    uint8_t speech_req;     /* Pending ESS speech phrase (0=none, 1..8 -> phrase+1) */
+    uint8_t footstep_sfx;   /* Logical footstep/jump SFX gate */
+    uint8_t robot_tick;     /* $44: robot AI frame divider */
+    uint8_t robot_turn_sfx; /* $4A: nonzero when any robot is turning */
+    uint8_t robot_plasma;   /* $4E: nonzero when a robot displays plasma this frame */
+    uint8_t robot_firing;   /* $4F: nonzero when any robot is in fire state */
+    uint8_t orb_reg;        /* $6F: orb VM loop/counter register */
+    uint8_t orb_wait;       /* $70: orb VM wait frame countdown */
+    uint8_t puzzles_solved; /* $D8: count of completed punchcards (0..9) */
+    uint8_t mission_won;    /* Nonzero when all 9 password letters unlock Elvin's room */
+    uint8_t score_bcd[3];   /* $D9..$DB: 6-digit packed BCD score (lo, mid, hi) */
+    uint8_t slot_occupied[IM_PIECE_SLOTS]; /* $92..$97: pocket computer slot occupied */
+    uint8_t solved_cards[IM_CARD_COUNT];   /* $C8..$D0: which punchcards (0..8) are solved */
 } im_state_t;
 
-static im_state_t im_state;
-static im_sprite_t im_sprites[IM_SPRITE_COUNT];
+typedef struct {
+    uint8_t joy_mask;     /* Active-high IM_JOY_* bits from platform input */
+    uint8_t overlap_mask; /* Sprite-sprite overlap bits (VIC-II $D01E) */
+    uint8_t raster;       /* Entropy byte (e.g. raster line / frame counter) */
+    uint8_t term_opt;     /* Pending terminal menu selection (0..2, $FF=none) */
+} im_input_t;
+
+static CC8B_HOT im_state_t im_state;
+static CC8B_BSS im_sprites_t im_sprites;
+static CC8B_BSS im_input_t im_input;
+
+/* Sprite 9-bit X helpers (compact 8-bit operations for 6502/Z80). */
+static inline uint16_t im_spr_get_x(uint8_t idx)
+{
+    uint16_t hi;
+    if (idx >= IM_SPRITE_COUNT) return 0u;
+    hi = ((im_sprites.x_msb & im_bit_mask[idx]) != 0u) ? 0x0100u : 0x0000u;
+    return (uint16_t)(hi | im_sprites.x_lo[idx]);
+}
+
+static inline uint8_t im_spr_x_half(uint8_t idx)
+{
+    uint8_t msb;
+    if (idx >= IM_SPRITE_COUNT) return 0u;
+    msb = ((im_sprites.x_msb & im_bit_mask[idx]) != 0u) ? 0x80u : 0x00u;
+    return (uint8_t)((im_sprites.x_lo[idx] >> 1) | msb);
+}
+
+static inline void im_spr_set_x(uint8_t idx, uint16_t x)
+{
+    if (idx >= IM_SPRITE_COUNT) return;
+    im_sprites.x_lo[idx] = (uint8_t)x;
+    if ((x & 0x0100u) != 0u) {
+        im_sprites.x_msb |= im_bit_mask[idx];
+    } else {
+        im_sprites.x_msb &= (uint8_t)~im_bit_mask[idx];
+    }
+}
 
 /* Bulk game RAM (kept outside hot state). */
-static uint8_t im_screen[IM_SCREEN_BYTES];    /* 40x25 logical tile grid ($4000..$43E7) */
-static uint8_t im_color[IM_SCREEN_BYTES];     /* 40x25 logical color grid ($D800..$DBE7) */
-static uint8_t im_room_screen[IM_SCREEN_BYTES]; /* Offscreen tile buffer ($C100..$C4E7) */
-static uint8_t im_robots[24];                 /* $55..$6C: 4 robots x 6 bytes */
-static uint8_t im_room_furn[64];              /* $4F55..$4F94: searchable furniture table */
-static uint8_t im_simon_buf[144];             /* $5000..$508F: Simon/puzzle scratch */
-static uint8_t im_bitrev[256];                /* $C500..$C5FF */
-static uint8_t im_map[IM_MAP_BYTES];          /* $FC00..$FF2F */
-static uint8_t im_map_meta[102];              /* $FF30..$FF95 */
-static uint8_t im_room_grid[IM_GRID_BYTES];   /* $FF96..$FFCB */
-static uint8_t im_room_order[IM_ROOM_COUNT];  /* $FFCC..$FFEB */
-static uint8_t im_cards[IM_CARDS_TOTAL];      /* $C9F0..$CEFF */
-static uint8_t im_pieces[IM_PIECE_COUNT * 4u];/* $BFC0..$C04F */
-static uint8_t im_pair_used[256];             /* $C100..$C1FF */
-static uint8_t im_piece_work[IM_WORK_BYTES];  /* $5C50..$5FAF */
-static uint8_t im_furniture[IM_FURN_UNIQUE];  /* Searchable slots via $30F3 */
-static uint8_t im_password[9];                /* $4FB5..$4FBD */
-static uint8_t im_pocket_screen[400];         /* $3313..$34A2 (mutable template) */
+static CC8B_BSS uint8_t im_screen[IM_SCREEN_BYTES];    /* 40x25 logical tile grid ($4000..$43E7) */
+static CC8B_BSS uint8_t im_color[IM_SCREEN_BYTES];     /* 40x25 logical color grid ($D800..$DBE7) */
+static CC8B_BSS uint8_t im_room_screen[IM_SCREEN_BYTES]; /* Offscreen tile buffer ($C100..$C4E7) */
+/* Per-robot bytecode VM state ($55..$6C, Structure-of-Arrays for compact 6502 LDA/STA abs,X). */
+typedef struct {
+    uint8_t pc[4];       /* Program counter in im_robot_vm */
+    uint8_t flags[4];    /* Bit 7: blocked at edge; bits 1..0: patrol speed */
+    uint8_t opcode[4];   /* Active VM opcode/timer ($FF fetches next) */
+    uint8_t tile_lo[4];  /* Screen tile address low byte */
+    uint8_t tile_hi[4];  /* Screen tile address high byte ($40..$43) */
+    uint8_t sub_x[4];    /* Sub-tile horizontal pixel phase (0..7) */
+} im_robots_t;
+
+static CC8B_BSS im_robots_t im_robots;
+static CC8B_BSS uint8_t im_room_furn[64];              /* $4F55..$4F94: searchable furniture table */
+static CC8B_BSS uint8_t im_found_pieces[48];           /* $4EF5..$4F24: collected pieces ($FF end) */
+static CC8B_BSS uint8_t im_found_colors[48];           /* $4F25..$4F54: collected piece room colors */
+static CC8B_BSS uint8_t im_simon_buf[144];             /* $5000..$508F: Simon/puzzle scratch */
+static CC8B_BSS uint8_t im_bitrev[256];                /* $C500..$C5FF */
+static CC8B_BSS uint8_t im_map[IM_MAP_BYTES];          /* $FC00..$FF2F */
+static CC8B_BSS uint8_t im_map_meta[102];              /* $FF30..$FF95 */
+static CC8B_BSS uint8_t im_room_grid[IM_GRID_BYTES];   /* $FF96..$FFCB */
+static CC8B_BSS uint8_t im_room_order[IM_ROOM_COUNT];  /* $FFCC..$FFEB */
+static CC8B_BSS uint8_t im_cards[IM_CARDS_TOTAL];      /* $C9F0..$CEFF */
+static CC8B_BSS uint8_t im_pieces[IM_PIECE_COUNT * 4u];/* $BFC0..$C04F */
+static CC8B_BSS uint8_t im_pair_used[256];             /* $C100..$C1FF */
+static CC8B_BSS uint8_t im_piece_work[IM_WORK_BYTES];  /* $5C50..$5FAF */
+static CC8B_BSS uint8_t im_furniture[IM_FURN_UNIQUE];  /* Searchable slots via $30F3 */
+static CC8B_BSS uint8_t im_password[9];                /* $4FB5..$4FBD */
+static CC8B_BSS uint8_t im_pocket_screen[400];         /* $3313..$34A2 (mutable template) */
 
 /* $208E..$20D5: Eight 9-letter passwords in game charset ($66='A'..$7F='Z'):
  * SWORDFISH, ASPARAGUS, ARTICHOKE, CROCODILE,
@@ -677,7 +774,7 @@ static const uint16_t im_room_ptrs[32] = {
     0x0d12u, 0x062au, 0x0189u, 0x0e15u, 0x09e2u, 0x081cu, 0x03fau, 0x0061u
 };
 
-static const uint8_t im_b03b_src[630] = {
+static const uint8_t im_lift_reset_data[630] = {
     0x18u, 0x01u, 0x01u, 0x00u, 0x06u, 0x06u, 0xffu, 0x18u, 0x24u, 0x02u, 0x00u, 0x06u, 0xffu, 0xffu, 0x0cu, 0x01u,
     0x01u, 0x02u, 0x06u, 0x06u, 0xffu, 0x0fu, 0x24u, 0x00u, 0x00u, 0x06u, 0xffu, 0x18u, 0x13u, 0x01u, 0x00u, 0x03u,
     0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0xffu, 0x0cu, 0x04u, 0x01u, 0x02u, 0x06u, 0x06u, 0xffu, 0x12u, 0x0au, 0x01u,
@@ -720,14 +817,14 @@ static const uint8_t im_b03b_src[630] = {
     0x00u, 0x00u, 0x06u, 0x06u, 0xffu, 0xffu
 };
 
-static const uint16_t im_b03b_dst[29] = {
+static const uint16_t im_lift_reset_offsets[29] = {
     0x002eu, 0x0091u, 0x013du, 0x01d4u, 0x0235u, 0x02f5u, 0x0363u, 0x03d2u,
     0x0440u, 0x04a2u, 0x0512u, 0x058au, 0x05fdu, 0x0664u, 0x06d4u, 0x0762u,
     0x07e0u, 0x085fu, 0x08c0u, 0x091eu, 0x09adu, 0x0a28u, 0x0aafu, 0x0b26u,
     0x0b9fu, 0x0c1bu, 0x0c92u, 0x0cf3u, 0x0d49u
 };
 
-static const uint16_t im_b07e_ptrs[30] = {
+static const uint16_t im_robot_room_offsets[30] = {
     0x001bu, 0x0085u, 0x012au, 0x01c5u, 0x0222u, 0x029au, 0x02e2u, 0x0353u,
     0x03bfu, 0x042du, 0x0498u, 0x0502u, 0x057au, 0x05f0u, 0x0651u, 0x06c1u,
     0x0752u, 0x07cdu, 0x084cu, 0x08adu, 0x0915u, 0x099eu, 0x0a15u, 0x0a9du,
@@ -739,7 +836,7 @@ static const uint8_t im_robot_type_tbl[32] = {
     0x00u, 0x04u, 0x19u, 0x1bu, 0x1du, 0xb1u, 0xb3u, 0xb5u, 0xbfu, 0xddu, 0xc7u, 0xd2u, 0x30u, 0xa7u, 0x04u, 0x04u
 };
 
-static const uint16_t im_furn_item_heap_off[128] = {
+static const uint16_t im_furn_item_offsets[128] = {
     0x003fu, 0x0043u, 0x0047u, 0x004bu, 0x004fu, 0x0053u, 0x0057u, 0x00b0u,
     0x00b4u, 0x00b8u, 0x00bcu, 0x00c0u, 0x00c4u, 0x0167u, 0x016bu, 0x016fu,
     0x0173u, 0x0177u, 0x017bu, 0x017fu, 0x0183u, 0x0187u, 0x01e4u, 0x01e8u,
@@ -846,6 +943,193 @@ static const uint8_t im_simon_tiles[144] = {
     0xaau, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xaau, 0xffu, 0xffu, 0xffu, 0x55u, 0x55u, 0x55u, 0xffu, 0x14u
 };
 
+/* $2763..$3062 (2,304 B): 16 puzzle-piece cutout masks (144 bytes each). */
+static const uint8_t im_cutout_masks[2304] = {
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfcu, 0xf8u, 0xf0u, 0xe0u,
+    0xffu, 0x80u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xc0u, 0x80u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u,
+    0xffu, 0xffu, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0x00u, 0xffu, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xc0u, 0xc0u, 0xc1u, 0xc3u, 0xc7u, 0xcfu, 0xdfu, 0xffu, 0x00u, 0x00u, 0x80u, 0xc0u, 0xe0u, 0xf0u, 0xf8u,
+    0xffu, 0x00u, 0x00u, 0x01u, 0x03u, 0x07u, 0x0fu, 0x1fu, 0xffu, 0x00u, 0x00u, 0x80u, 0xc0u, 0xe0u, 0xf0u, 0xffu,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xfeu, 0xfcu, 0xf8u, 0xf0u, 0xe0u, 0xfcu, 0xfeu, 0xffu, 0x7fu, 0x3fu, 0x1fu, 0x0fu, 0x07u,
+    0x3fu, 0x7fu, 0xffu, 0xfeu, 0xfcu, 0xf8u, 0xf0u, 0xe0u, 0xffu, 0xffu, 0xffu, 0x7fu, 0x3fu, 0x1fu, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x03u, 0x03u,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x01u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xc0u, 0x80u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xffu, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x7fu, 0x7fu, 0x7fu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x83u, 0x83u, 0x83u,
+    0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xc1u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xffu, 0xffu, 0xffu, 0xffu,
+    0x7fu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0x0fu, 0x0fu, 0x0fu, 0xffu, 0xffu, 0xffu, 0xffu, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xc0u, 0xc0u, 0xc1u, 0xc1u, 0xc3u, 0xc3u, 0xc7u, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfeu, 0xfcu, 0xfcu, 0xf8u,
+    0xffu, 0x00u, 0x00u, 0x01u, 0x01u, 0x03u, 0x03u, 0x07u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0x00u, 0x00u, 0x80u, 0x80u, 0xc0u, 0xc0u, 0xe0u, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xc7u, 0xcfu, 0xcfu, 0xdfu, 0xdfu, 0xffu, 0xffu, 0xffu, 0xf8u, 0xf0u, 0xf0u, 0xe0u, 0xe0u, 0xc0u, 0xc0u, 0x80u,
+    0x07u, 0x0fu, 0x0fu, 0x1fu, 0x1fu, 0x3fu, 0x3fu, 0x7fu, 0xffu, 0xffu, 0xffu, 0xe7u, 0xe7u, 0xc3u, 0xc3u, 0x81u,
+    0xe0u, 0xf0u, 0xf0u, 0xf8u, 0xf8u, 0xfcu, 0xfcu, 0xfeu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xfeu, 0xffu, 0x00u, 0x00u, 0x00u, 0x80u, 0x00u, 0x00u, 0x01u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x7fu, 0xffu, 0xffu, 0xfeu, 0xffu, 0x00u, 0x00u, 0x00u, 0x81u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xfeu, 0xffu, 0xffu, 0x7fu, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x83u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xdfu, 0xcfu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfeu, 0xfcu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0xffu, 0xffu, 0xffu, 0xffu, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u, 0x83u,
+    0xc7u, 0xc1u, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0xffu, 0x3fu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xf8u, 0xe0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0x01u, 0x03u, 0x07u, 0x0fu, 0x3fu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfeu, 0xfeu, 0xfcu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0x7fu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x03u, 0x1fu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xfcu, 0xf8u, 0xf0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x07u, 0x07u, 0x0fu, 0x1fu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xfcu, 0xf0u, 0xc0u,
+    0xffu, 0xfcu, 0xf0u, 0xc0u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x3fu, 0x0fu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x3fu, 0x0fu, 0x03u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xfcu, 0xf0u, 0xfcu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xc0u, 0xf0u, 0xfcu,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu,
+    0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x3fu, 0x0fu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0xc0u, 0xf0u, 0xfcu, 0xffu, 0x00u, 0x00u, 0x00u, 0x7fu, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xc1u, 0xc1u, 0xc1u, 0x01u, 0x01u, 0x01u, 0x01u,
+    0xffu, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xf0u, 0xffu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xf0u, 0xf0u, 0xf0u, 0xf0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0x7fu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x03u, 0x07u, 0x0fu, 0x1fu, 0x3fu, 0x7fu, 0xffu,
+    0xffu, 0xfcu, 0xf8u, 0xf0u, 0xe0u, 0xc0u, 0x81u, 0x03u, 0xffu, 0x0fu, 0x1fu, 0x3fu, 0x7fu, 0xffu, 0xfeu, 0xfcu,
+    0xffu, 0xf0u, 0xe0u, 0xc0u, 0x81u, 0x03u, 0x07u, 0x0fu, 0xffu, 0x3fu, 0x7fu, 0xffu, 0xffu, 0xffu, 0xfbu, 0xf3u,
+    0xc1u, 0xc3u, 0xc7u, 0xcfu, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xfeu, 0xfcu, 0xf8u, 0xf0u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x07u, 0x0fu, 0x1fu, 0x3fu, 0x00u, 0x00u, 0x00u, 0x00u, 0xf8u, 0xf0u, 0xe0u, 0xc0u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x1fu, 0x3fu, 0x7fu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xe3u, 0xc3u, 0x83u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xc1u, 0xc3u, 0xc7u, 0xcfu, 0xffu, 0x00u, 0x00u, 0x00u, 0x80u, 0xc0u, 0xe1u, 0xf3u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x60u, 0xf0u, 0xf8u, 0xfcu, 0xffu, 0x00u, 0x00u, 0x00u, 0x18u, 0x3cu, 0x7eu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x06u, 0x0fu, 0x1fu, 0x3fu, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x87u, 0xcfu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xf0u, 0xf0u, 0xe0u, 0xc0u, 0x01u, 0x03u, 0x03u,
+    0xffu, 0x00u, 0x00u, 0x78u, 0xfcu, 0xfeu, 0xfeu, 0xfeu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x7fu, 0x1fu, 0x0fu, 0x07u, 0x07u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x87u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xfcu, 0xf8u, 0xe0u, 0xc0u, 0xc0u, 0xe0u, 0xffu, 0xffu, 0x0fu, 0x1fu, 0x3fu, 0x7fu, 0x7fu, 0xffu, 0xffu, 0xfeu,
+    0x80u, 0xe0u, 0xf0u, 0xf8u, 0xf8u, 0xf8u, 0xf8u, 0x70u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xfcu, 0xf8u, 0xf8u, 0xfcu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xc1u, 0xc1u, 0xffu, 0x00u, 0x00u, 0x00u, 0x3fu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0x00u, 0x00u, 0x00u, 0xf8u, 0xf8u, 0xf8u, 0xf8u, 0xffu, 0x00u, 0x00u, 0x00u, 0x1fu, 0x1fu, 0x1fu, 0x1fu,
+    0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x03u, 0x03u, 0x03u, 0xc3u, 0xc3u, 0xc3u, 0xc3u,
+    0xc3u, 0xc3u, 0xc3u, 0xc3u, 0xc3u, 0xc1u, 0xc1u, 0xc0u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xf8u, 0xf8u, 0xf8u, 0xf8u, 0xf8u, 0xf8u, 0xf8u, 0xf8u, 0x1fu, 0x1fu, 0x1fu, 0x1fu, 0x1fu, 0x0fu, 0x0fu, 0x07u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xc3u, 0xc3u, 0xc3u, 0xc3u, 0xc3u, 0x83u, 0x83u, 0x03u,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x3fu, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xf8u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xfcu, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xfeu, 0xfcu, 0xf0u, 0xe0u, 0xf8u, 0xfeu, 0xffu, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0x60u, 0xf8u, 0xfeu, 0xffu, 0x3fu, 0x0fu, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u, 0x80u, 0xe0u, 0xf8u, 0xfeu,
+    0xffu, 0x0fu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0x3fu, 0x0fu, 0x03u, 0x03u, 0x03u,
+    0xfeu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x80u, 0xe0u, 0xf8u, 0xfeu, 0xffu, 0xffu, 0xffu,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x80u, 0xe0u, 0xf8u, 0xffu, 0x3fu, 0x0fu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x80u, 0xe0u, 0xf8u, 0xfcu, 0xf8u, 0x30u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x07u, 0x0fu,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xfeu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x80u, 0xe0u, 0xf8u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x1fu, 0x3fu, 0x7fu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xdfu, 0xdfu, 0xffu, 0x00u, 0x00u, 0x80u, 0x80u, 0xc0u, 0xc0u, 0xe0u,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x3fu, 0x7fu, 0xffu,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x83u, 0xc3u, 0xe3u,
+    0xcfu, 0xcfu, 0xc7u, 0xc7u, 0xc3u, 0xc3u, 0xc1u, 0xc1u, 0xe0u, 0xf0u, 0xf0u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0x01u, 0x03u, 0x07u, 0xffu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xffu, 0xffu, 0xf0u, 0xe0u, 0xc0u, 0x80u, 0x00u, 0x01u,
+    0xffu, 0xffu, 0x0fu, 0x1fu, 0x3fu, 0x7fu, 0xffu, 0xfeu, 0xf3u, 0xfbu, 0xf3u, 0xe3u, 0xc3u, 0x83u, 0x03u, 0x03u,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x07u, 0x0fu, 0x1fu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xfcu, 0xf8u, 0xf0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfeu, 0xfcu, 0xfcu, 0xffu, 0x80u, 0x00u, 0x01u, 0x01u, 0x03u, 0x03u, 0x07u,
+    0xffu, 0x7fu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfcu, 0xf8u, 0xffu, 0xe0u, 0xc0u, 0x80u, 0x00u, 0x01u, 0x03u, 0x07u,
+    0xffu, 0x07u, 0x1fu, 0x7fu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xfbu, 0xe3u, 0x83u,
+    0xf8u, 0xf8u, 0xf0u, 0xf0u, 0xf0u, 0xe0u, 0xe0u, 0xe0u, 0x07u, 0x0fu, 0x0fu, 0x1fu, 0x1fu, 0x3fu, 0x3fu, 0x3fu,
+    0xf8u, 0xf0u, 0xf0u, 0xe0u, 0xe0u, 0xc0u, 0xc0u, 0x80u, 0x0fu, 0x0fu, 0x1fu, 0x3fu, 0x3fu, 0x7fu, 0x7fu, 0xffu,
+    0xfeu, 0xfcu, 0xf8u, 0xf0u, 0xe0u, 0xc0u, 0x80u, 0x80u, 0x03u, 0x03u, 0x03u, 0x03u, 0x0fu, 0x1fu, 0x3fu, 0x7fu,
+    0xc0u, 0xc0u, 0xc0u, 0xc0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x7fu, 0x7fu, 0x7fu, 0x7fu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x80u, 0x80u, 0x01u, 0x01u, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xfeu, 0xfeu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x01u, 0x01u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xc0u, 0xc0u, 0xf8u, 0xffu, 0xffu, 0xffu, 0xc7u, 0xffu, 0x3eu, 0x7cu, 0x7cu, 0xf8u, 0xf8u, 0xfcu, 0xffu,
+    0xffu, 0x07u, 0x07u, 0x0fu, 0x0fu, 0x01u, 0x00u, 0x80u, 0xffu, 0xc0u, 0xc0u, 0xf8u, 0xffu, 0xffu, 0x3fu, 0x07u,
+    0xffu, 0x1fu, 0x03u, 0x00u, 0x00u, 0xe0u, 0xfcu, 0xffu, 0xffu, 0xffu, 0xffu, 0x7fu, 0x0fu, 0x03u, 0x03u, 0x83u,
+    0xc3u, 0xc3u, 0xc7u, 0xc7u, 0xcfu, 0xcfu, 0xdfu, 0xdfu, 0xffu, 0xffu, 0xc3u, 0xc0u, 0x80u, 0x80u, 0x00u, 0x03u,
+    0xf0u, 0xfeu, 0xffu, 0x7fu, 0x0fu, 0x01u, 0x00u, 0x80u, 0x00u, 0x00u, 0xc0u, 0xf8u, 0xffu, 0xffu, 0x3fu, 0x07u,
+    0xffu, 0x1fu, 0x03u, 0x00u, 0x00u, 0xe0u, 0xfcu, 0xffu, 0xf3u, 0xffu, 0xffu, 0x7fu, 0x0fu, 0x03u, 0x03u, 0x83u,
+    0xfeu, 0xfeu, 0xfcu, 0xfcu, 0xffu, 0x00u, 0x00u, 0x00u, 0x07u, 0x07u, 0x0fu, 0x0fu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xf0u, 0xfeu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xc0u, 0xf8u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0x1fu, 0x03u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0xf3u, 0xffu, 0xffu, 0x7fu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xfcu, 0xfcu, 0xfcu, 0xf8u, 0xf0u, 0xe0u, 0xe0u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x3cu, 0xfeu,
+    0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+    0xf1u, 0xffu, 0xffu, 0xffu, 0xffu, 0xe3u, 0xc0u, 0x80u, 0xffu, 0xffu, 0xffu, 0xffu, 0xfeu, 0xfeu, 0xfcu, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u, 0x03u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x80u, 0xc0u, 0xc0u, 0x80u, 0xffu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xffu, 0x00u, 0x00u, 0x00u, 0x03u, 0x03u, 0x03u, 0x03u, 0xffu, 0x00u, 0x00u, 0x00u
+};
+
+/* $2112..$2211 robot AI VM bytecode and $2232..$232B orb AI VM bytecode. */
+static const uint8_t im_robot_vm[256] = {
+    0x90u, 0x81u, 0xfeu, 0x92u, 0x8fu, 0xfeu, 0x91u, 0x83u, 0x99u, 0xfdu, 0x9au, 0xfbu, 0x95u, 0xa8u, 0xf8u, 0x91u,
+    0x83u, 0x99u, 0xfdu, 0x9au, 0xfbu, 0xa4u, 0x95u, 0xa8u, 0xf7u, 0x93u, 0xc3u, 0x92u, 0xc1u, 0x91u, 0x65u, 0x9bu,
+    0xcau, 0x1fu, 0x99u, 0xfbu, 0x45u, 0x9bu, 0xc4u, 0x3fu, 0x99u, 0xfbu, 0xf3u, 0x93u, 0x8fu, 0x9bu, 0xfdu, 0xedu,
+    0x91u, 0x1fu, 0x9bu, 0xd6u, 0x98u, 0xc6u, 0x43u, 0xabu, 0x9bu, 0xd0u, 0x63u, 0xf5u, 0x45u, 0x3fu, 0x9bu, 0xcau,
+    0x98u, 0xc6u, 0x63u, 0xabu, 0x9bu, 0xc4u, 0x43u, 0xf5u, 0x65u, 0xe7u, 0x93u, 0x84u, 0x99u, 0xfdu, 0x65u, 0xe0u,
+    0x91u, 0x1fu, 0x9bu, 0xd6u, 0x98u, 0xc6u, 0x43u, 0xabu, 0x9bu, 0xd0u, 0x63u, 0xf5u, 0x45u, 0x3fu, 0x9bu, 0xcau,
+    0x98u, 0xc6u, 0x63u, 0xabu, 0x9bu, 0xc4u, 0x43u, 0xf5u, 0x65u, 0xe7u, 0x80u, 0x95u, 0x65u, 0x9au, 0xe2u, 0x45u,
+    0xecu, 0x45u, 0x97u, 0x65u, 0x97u, 0xfbu, 0x96u, 0xafu, 0xfdu, 0x96u, 0xb5u, 0xfdu, 0x91u, 0x65u, 0x03u, 0x9bu,
+    0xc9u, 0x99u, 0xfbu, 0x45u, 0x23u, 0x9bu, 0xc3u, 0x99u, 0xfbu, 0xf3u, 0x95u, 0xa8u, 0x9bu, 0xfcu, 0xeeu, 0x93u,
+    0xc3u, 0x92u, 0xc1u, 0x91u, 0x1fu, 0x95u, 0x99u, 0xfcu, 0x45u, 0x2fu, 0x95u, 0x99u, 0xfcu, 0x65u, 0xf5u, 0xafu,
+    0x95u, 0x9cu, 0xfcu, 0x45u, 0xfcu, 0x65u, 0xf8u, 0x45u, 0x9bu, 0xc3u, 0x65u, 0x9au, 0xfau, 0x9cu, 0xc6u, 0x9cu,
+    0xc2u, 0x93u, 0xc3u, 0x92u, 0xc1u, 0x91u, 0x1fu, 0x99u, 0xfdu, 0x45u, 0x3fu, 0x99u, 0xfdu, 0x65u, 0xf7u, 0x91u,
+    0x1fu, 0x1fu, 0x45u, 0x3fu, 0x3fu, 0x65u, 0xf9u, 0x91u, 0x1fu, 0x99u, 0xfdu, 0x45u, 0x92u, 0x3fu, 0x99u, 0xfdu,
+    0x65u, 0xf5u, 0x91u, 0x1fu, 0x99u, 0xfdu, 0x45u, 0x93u, 0x3fu, 0x99u, 0xfdu, 0x65u, 0xf5u, 0x45u, 0xa1u, 0x9au,
+    0xfdu, 0x93u, 0x3fu, 0x99u, 0xfdu, 0xa1u, 0x9bu, 0xfdu, 0x65u, 0x91u, 0x1fu, 0x99u, 0xfdu, 0xefu, 0x93u, 0xc3u,
+    0x92u, 0xc1u, 0x91u, 0x1fu, 0x99u, 0xfdu, 0x95u, 0x45u, 0x95u, 0x3fu, 0x99u, 0xfdu, 0x95u, 0x65u, 0x95u, 0xf3u
+};
+
+static const uint8_t im_orb_vm[250] = {
+    0x05u, 0x10u, 0x02u, 0x01u, 0x00u, 0x01u, 0x07u, 0x01u, 0x04u, 0x02u, 0x03u, 0x02u, 0x00u, 0x30u, 0x05u, 0x20u,
+    0x02u, 0x01u, 0x00u, 0x01u, 0x07u, 0x01u, 0x04u, 0x02u, 0x03u, 0x10u, 0x00u, 0x30u, 0x03u, 0x00u, 0x02u, 0x01u,
+    0x00u, 0x01u, 0x03u, 0x1eu, 0x01u, 0x2fu, 0x01u, 0x2eu, 0x01u, 0x2fu, 0x01u, 0x2eu, 0x01u, 0x2fu, 0x01u, 0x2eu,
+    0x01u, 0x2fu, 0x01u, 0x2eu, 0x01u, 0x2fu, 0x01u, 0x2eu, 0x01u, 0x2fu, 0x01u, 0x2eu, 0x01u, 0x2fu, 0x01u, 0x2eu,
+    0x01u, 0x2fu, 0x01u, 0x2eu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x20u, 0x01u, 0x2fu,
+    0x01u, 0x20u, 0x01u, 0x20u, 0x01u, 0x20u, 0x01u, 0x20u, 0x01u, 0x21u, 0x01u, 0x20u, 0x01u, 0x21u, 0x01u, 0x21u,
+    0x01u, 0x31u, 0x01u, 0x22u, 0x01u, 0x23u, 0x01u, 0x15u, 0x01u, 0x06u, 0x01u, 0xf5u, 0x01u, 0xe4u, 0x01u, 0xe2u,
+    0x01u, 0xd1u, 0x01u, 0xe1u, 0x01u, 0xe1u, 0x01u, 0xe0u, 0x01u, 0xe1u, 0x01u, 0xe0u, 0x01u, 0xe0u, 0x01u, 0xe0u,
+    0x01u, 0xe0u, 0x01u, 0xefu, 0x01u, 0xe0u, 0x01u, 0xefu, 0x01u, 0xefu, 0x01u, 0xefu, 0x01u, 0xefu, 0x01u, 0xeeu,
+    0x01u, 0xefu, 0x01u, 0xeeu, 0x01u, 0xefu, 0x01u, 0xeeu, 0x01u, 0xefu, 0x01u, 0xeeu, 0x01u, 0xefu, 0x01u, 0xeeu,
+    0x01u, 0xefu, 0x01u, 0xeeu, 0x01u, 0xefu, 0x01u, 0xeeu, 0x01u, 0xefu, 0x01u, 0xeeu, 0x01u, 0xefu, 0x01u, 0xefu,
+    0x01u, 0xefu, 0x01u, 0xefu, 0x01u, 0xefu, 0x01u, 0xe0u, 0x01u, 0xefu, 0x01u, 0xe0u, 0x01u, 0xe0u, 0x01u, 0xe0u,
+    0x01u, 0xe0u, 0x01u, 0xe1u, 0x01u, 0xe0u, 0x01u, 0xe1u, 0x01u, 0xe1u, 0x01u, 0xd1u, 0x01u, 0xe2u, 0x01u, 0xe3u,
+    0x01u, 0xf5u, 0x01u, 0x06u, 0x01u, 0x15u, 0x01u, 0x23u, 0x01u, 0x22u, 0x01u, 0x21u, 0x01u, 0x31u, 0x01u, 0x21u,
+    0x01u, 0x20u, 0x01u, 0x21u, 0x01u, 0x20u, 0x01u, 0x20u, 0x01u, 0x20u, 0x01u, 0x20u, 0x01u, 0x2fu, 0x01u, 0x20u,
+    0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x01u, 0x2fu, 0x03u, 0x24u
+};
+
 /* $82D6..$82E6: 16-bit LFSR PRNG mixed with the VIC raster line ($D012). */
 uint8_t im_prng(uint8_t raster)
 {
@@ -943,27 +1227,49 @@ void im_clock_tick(void)
     im_clock_add_minutes(0x01u);
 }
 
+/* Compact 1000-byte fill/copy helpers (4x250 uint8_t loops for 6502). */
+static void im_fill_buf1000(uint8_t *dst, uint8_t ch)
+{
+    uint8_t page;
+    for (page = 0u; page < 4u; ++page) {
+        uint8_t k = 250u;
+        do {
+            --k;
+            dst[k] = ch;
+        } while (k != 0u);
+        dst += 250u;
+    }
+}
+
+static void im_copy_buf1000(uint8_t *dst, const uint8_t *src)
+{
+    uint8_t page;
+    for (page = 0u; page < 4u; ++page) {
+        uint8_t k = 250u;
+        do {
+            --k;
+            dst[k] = src[k];
+        } while (k != 0u);
+        dst += 250u;
+        src += 250u;
+    }
+}
+
 /* $84C2/$84C4: Fill screen RAM ($4000..$43FF) with tile ch ($53 for clear). */
 void im_fill_screen(uint8_t ch)
 {
-    uint16_t i;
-    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
-        im_screen[i] = ch;
-    }
+    im_fill_buf1000(im_screen, ch);
 }
 
 void im_clear_screen(void)
 {
-    im_fill_screen(IM_BLANK_TILE);
+    im_fill_buf1000(im_screen, IM_BLANK_TILE);
 }
 
 /* $84D6: Fill color RAM ($D800..$DBFF) with $09 (brown/multicolor bit). */
 void im_clear_color(void)
 {
-    uint16_t i;
-    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
-        im_color[i] = 0x09u;
-    }
+    im_fill_buf1000(im_color, 0x09u);
 }
 
 /* $7218..$7235: Clear the 8x22 pocket-computer display area at $4286. */
@@ -986,28 +1292,28 @@ void im_sprite_defaults(void)
 {
     uint8_t i;
     for (i = 0u; i < 3u; ++i) {
-        im_sprites[i + 1u].image = im_spr_ptrs[i];
-        im_sprites[i + 1u].color = im_spr_cols[i];
+        im_sprites.image[i + 1u] = im_spr_ptrs[i];
+        im_sprites.color[i + 1u] = im_spr_cols[i];
     }
 }
 
-/* $AFE5..$B02A: Place logical elevator cab (sprite 0) and agent (sprite 7). */
+/* $AFE5..$B02A: Place logical elevator cab (sprite 0) and cable hook (sprite 7). */
 void im_setup_elevator_sprites(void)
 {
-    uint8_t i;
-    for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-        im_sprites[i].flags &= (uint8_t)~(IM_SPR_EXPAND_X | IM_SPR_EXPAND_Y | IM_SPR_MULTICOLOR);
-    }
-    im_sprites[7].x = 0x00acu;
-    im_sprites[7].y = 0x4du;
-    im_sprites[7].image = 0x11u;
-    im_sprites[7].color = 0x01u;
+    im_sprites.expand_x = 0x00u;
+    im_sprites.expand_y = 0x01u;
+    im_sprites.multicolor = 0x01u;
+    im_sprites.x_msb &= 0x7eu;
 
-    im_sprites[0].x = 0x00a0u;
-    im_sprites[0].y = 0x5eu;
-    im_sprites[0].image = 0x12u;
-    im_sprites[0].color = im_state.bg1_color;
-    im_sprites[0].flags |= (uint8_t)(IM_SPR_EXPAND_Y | IM_SPR_MULTICOLOR);
+    im_sprites.x_lo[7] = 0xacu;
+    im_sprites.y[7] = 0x4du;
+    im_sprites.image[7] = 0x11u;
+    im_sprites.color[7] = 0x01u;
+
+    im_sprites.x_lo[0] = 0xa0u;
+    im_sprites.y[0] = 0x5eu;
+    im_sprites.image[0] = 0x12u;
+    im_sprites.color[0] = im_state.bg1_color;
     im_state.spr_shared_col = im_state.bg2_color;
 }
 
@@ -1131,7 +1437,8 @@ void im_scroll_shaft_up(void)
 {
     uint8_t row;
     uint8_t col;
-    uint16_t dst = 0u;
+    uint8_t *ds = im_screen;
+    uint8_t *dc = im_color;
     if (im_state.top_cap != 0u) {
         for (col = 0u; col < 6u; ++col) {
             im_screen[0x0011u + col] = im_shaft_tiles[col];
@@ -1141,14 +1448,14 @@ void im_scroll_shaft_up(void)
         im_state.top_cap = 0u;
     }
     for (row = 0u; row < 14u; ++row) {
-        uint16_t src = (uint16_t)(dst + 40u);
         for (col = 0u; col < 17u; ++col) {
-            im_screen[dst + col] = im_screen[src + col];
-            im_color[dst + col] = im_color[src + col];
-            im_screen[dst + 23u + col] = im_screen[src + 23u + col];
-            im_color[dst + 23u + col] = im_color[src + 23u + col];
+            ds[col] = ds[40u + col];
+            dc[col] = dc[40u + col];
+            ds[23u + col] = ds[63u + col];
+            dc[23u + col] = dc[63u + col];
         }
-        dst = src;
+        ds += 40u;
+        dc += 40u;
     }
 }
 
@@ -1157,7 +1464,7 @@ void im_scroll_shaft_down_screen(void)
 {
     uint8_t row;
     uint8_t col;
-    uint16_t dst = 560u; /* $4230 (row 14) */
+    uint8_t *src = im_screen + 520u; /* row 13 */
     if (im_state.bot_cap != 0u) {
         for (col = 0u; col < 6u; ++col) {
             im_screen[0x0241u + col] = 0x28u;
@@ -1165,12 +1472,11 @@ void im_scroll_shaft_down_screen(void)
         im_state.bot_cap = 0u;
     }
     for (row = 0u; row < 14u; ++row) {
-        uint16_t src = (uint16_t)(dst - 40u);
         for (col = 0u; col < 17u; ++col) {
-            im_screen[dst + col] = im_screen[src + col];
-            im_screen[dst + 23u + col] = im_screen[src + 23u + col];
+            src[40u + col] = src[col];
+            src[63u + col] = src[23u + col];
         }
-        dst = src;
+        src -= 40u;
     }
 }
 
@@ -1225,85 +1531,100 @@ void im_scroll_shaft_down_color(void)
     }
 }
 
+/* Helper: write cnt cells stepping col downward (tbl != NULL reads tbl[col],
+ * otherwise writes constant fill_tile). */
+static void im_write_shaft_run(uint8_t *scr, uint8_t *col_ram, const uint8_t *tbl,
+                               uint8_t fill_tile, uint8_t col, uint8_t cnt, uint8_t color)
+{
+    uint8_t i;
+    for (i = 0u; i < cnt; ++i) {
+        scr[col] = (tbl != 0) ? tbl[col] : fill_tile;
+        col_ram[col] = color;
+        --col;
+    }
+}
+
+/* Shared corridor/rock row renderer for top row 0 ($7749) and bottom row 14 ($7631).
+ * kind: 0=door, 1=floor, 2=sill, 3=ceiling, 4=rock. */
+static void im_draw_shaft_side(uint8_t *scr, uint8_t *col_ram, uint8_t side,
+                               uint8_t kind, uint8_t is_top, uint8_t raster)
+{
+    uint8_t col;
+    uint8_t bcol;
+    uint8_t i;
+    if (side >= 2u) return;
+    col = im_side_inner[side];
+    bcol = im_side_border[side];
+
+    if (kind == 0u) {
+        uint8_t c = im_state.corr_color[side];
+        im_write_shaft_run(scr, col_ram, im_corridor_door_tiles, 0u, col, 16u, c);
+        col_ram[bcol] = c;
+        scr[bcol] = 0x28u;
+    } else if (kind == 1u) {
+        im_write_shaft_run(scr, col_ram, im_corridor_floor_tiles, 0u, im_side_full[side], 17u, 0x01u);
+    } else if (kind == 2u) {
+        im_write_shaft_run(scr, col_ram, 0, 0x21u, col, 16u, 0x08u);
+        scr[bcol] = 0x23u;
+        col_ram[bcol] = 0x08u;
+    } else if (kind == 3u) {
+        im_write_shaft_run(scr, col_ram, im_corridor_ceil_tiles, 0u, col, 16u, 0x09u);
+        scr[bcol] = 0x22u;
+        col_ram[bcol] = 0x08u;
+    } else {
+        uint8_t ph = im_state.shaft_phase;
+        if ((im_state.shaft_step & 1u) == 0u) {
+            for (i = 0u; i < 8u; ++i) {
+                uint8_t t;
+                (void)im_prng(raster);
+                t = (uint8_t)((im_prng(raster) & 0x1cu) | is_top);
+                scr[col] = t;
+                col_ram[col] = 0x01u;
+                --col;
+                scr[col] = (uint8_t)(t + 2u);
+                col_ram[col] = 0x01u;
+                --col;
+            }
+        } else {
+            const uint8_t *ref = is_top ? (scr + 40u) : (scr - 40u);
+            uint8_t delta = is_top ? 0xffu : 0x01u;
+            for (i = 0u; i < 16u; ++i) {
+                scr[col] = (uint8_t)(ref[col] + delta);
+                --col;
+            }
+        }
+        if (ph < 3u) {
+            scr[bcol] = im_shaft_border_tile[ph];
+        }
+        col_ram[bcol] = 0x08u;
+    }
+}
+
 /* $7631..$7748: Draw newly exposed bottom row 14 ($4230/$DA30) on both sides. */
 void im_draw_shaft_bottom_row(uint8_t raster)
 {
     uint8_t side_iter;
     for (side_iter = 2u; side_iter > 0u; --side_iter) {
         uint8_t side = (uint8_t)(side_iter - 1u);
-        uint8_t col = im_side_inner[side];
-        uint8_t border_col = im_side_border[side];
         uint8_t r = im_state.corr_row[side];
-        uint8_t draw_rock = 0u;
-        uint8_t i;
+        uint8_t kind = 0xffu;
 
         if ((r & 0x80u) == 0u) {
             im_state.corr_row[side] = (uint8_t)(r - 1u);
-            if (r == 0x15u) {
-                uint8_t c = im_state.corr_color[side];
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[0x0230u + col] = im_corridor_door_tiles[col];
-                    im_color[0x0230u + col] = c;
-                    col = (uint8_t)(col - 1u);
-                }
-                im_color[0x0230u + border_col] = c;
-                im_screen[0x0230u + border_col] = 0x28u;
-            } else if (r == 0x10u) {
-                col = im_side_full[side];
-                for (i = 0u; i < 17u; ++i) {
-                    im_screen[0x0230u + col] = im_corridor_floor_tiles[col];
-                    im_color[0x0230u + col] = 0x01u;
-                    col = (uint8_t)(col - 1u);
-                }
-            } else if (r == 0x0fu) {
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[0x0230u + col] = 0x21u;
-                    im_color[0x0230u + col] = 0x08u;
-                    col = (uint8_t)(col - 1u);
-                }
-                im_screen[0x0230u + border_col] = 0x23u;
-                im_color[0x0230u + border_col] = 0x08u;
-            } else if (r < 0x0fu) {
-                draw_rock = 1u;
-            }
+            if (r == 0x15u) kind = 0u;
+            else if (r == 0x10u) kind = 1u;
+            else if (r == 0x0fu) kind = 2u;
+            else if (r < 0x0fu) kind = 4u;
+        } else if (im_state.shaft_step == 0u &&
+                   (im_map_probe_bot() & im_side_mask[side]) == 0u) {
+            im_state.corr_color[side] = im_corridor_room_color(side, 0xb6u);
+            im_state.corr_row[side] = 0x15u;
+            kind = 3u;
         } else {
-            if (im_state.shaft_step == 0u &&
-                (im_map_probe_bot() & im_side_mask[side]) == 0u) {
-                im_state.corr_color[side] = im_corridor_room_color(side, 0xb6u);
-                im_state.corr_row[side] = 0x15u;
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[0x0230u + col] = im_corridor_ceil_tiles[col];
-                    im_color[0x0230u + col] = 0x09u;
-                    col = (uint8_t)(col - 1u);
-                }
-                im_screen[0x0230u + border_col] = 0x22u;
-                im_color[0x0230u + border_col] = 0x08u;
-            } else {
-                draw_rock = 1u;
-            }
+            kind = 4u;
         }
-
-        if (draw_rock != 0u) {
-            if ((im_state.shaft_step & 1u) == 0u) {
-                for (i = 0u; i < 8u; ++i) {
-                    uint8_t t;
-                    (void)im_prng(raster);
-                    t = (uint8_t)(im_prng(raster) & 0x1cu);
-                    im_screen[0x0230u + col] = t;
-                    col = (uint8_t)(col - 1u);
-                    im_screen[0x0230u + col] = (uint8_t)(t + 2u);
-                    im_color[0x0231u + col] = 0x01u;
-                    im_color[0x0230u + col] = 0x01u;
-                    col = (uint8_t)(col - 1u);
-                }
-            } else {
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[0x0230u + col] = (uint8_t)(im_screen[0x0208u + col] + 1u);
-                    col = (uint8_t)(col - 1u);
-                }
-            }
-            im_screen[0x0230u + border_col] = im_shaft_border_tile[im_state.shaft_phase];
-            im_color[0x0230u + border_col] = 0x08u;
+        if (kind != 0xffu) {
+            im_draw_shaft_side(im_screen + 0x0230u, im_color + 0x0230u, side, kind, 0u, raster);
         }
     }
 
@@ -1325,80 +1646,26 @@ void im_draw_shaft_top_row(uint8_t raster)
     uint8_t side_iter;
     for (side_iter = 2u; side_iter > 0u; --side_iter) {
         uint8_t side = (uint8_t)(side_iter - 1u);
-        uint8_t col = im_side_inner[side];
-        uint8_t border_col = im_side_border[side];
         uint8_t r = im_state.corr_row[side];
-        uint8_t draw_rock = 0u;
-        uint8_t i;
+        uint8_t kind = 0xffu;
 
         if ((r & 0x80u) == 0u) {
             uint8_t next = (uint8_t)(r + 1u);
             im_state.corr_row[side] = (next < 0x16u) ? next : 0xffu;
-            if (r == 0x00u) {
-                col = im_side_full[side];
-                for (i = 0u; i < 17u; ++i) {
-                    im_screen[col] = im_corridor_floor_tiles[col];
-                    im_color[col] = 0x01u;
-                    col = (uint8_t)(col - 1u);
-                }
-            } else if (r == 0x01u) {
-                uint8_t c = im_state.corr_color[side];
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[col] = im_corridor_door_tiles[col];
-                    im_color[col] = c;
-                    col = (uint8_t)(col - 1u);
-                }
-                im_color[border_col] = c;
-                im_screen[border_col] = 0x28u;
-            } else if (r == 0x06u) {
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[col] = im_corridor_ceil_tiles[col];
-                    im_color[col] = 0x09u;
-                    col = (uint8_t)(col - 1u);
-                }
-                im_screen[border_col] = 0x22u;
-                im_color[border_col] = 0x08u;
-            } else if (r >= 0x07u) {
-                draw_rock = 1u;
-            }
+            if (r == 0x00u) kind = 1u;
+            else if (r == 0x01u) kind = 0u;
+            else if (r == 0x06u) kind = 3u;
+            else if (r >= 0x07u) kind = 4u;
+        } else if (im_state.shaft_step == 4u &&
+                   (im_map_probe_top() & im_side_mask[side]) == 0u) {
+            im_state.corr_color[side] = im_corridor_room_color(side, 0xbau);
+            im_state.corr_row[side] = 0x00u;
+            kind = 2u;
         } else {
-            if (im_state.shaft_step == 4u &&
-                (im_map_probe_top() & im_side_mask[side]) == 0u) {
-                im_state.corr_color[side] = im_corridor_room_color(side, 0xbau);
-                im_state.corr_row[side] = 0x00u;
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[col] = 0x21u;
-                    im_color[col] = 0x08u;
-                    col = (uint8_t)(col - 1u);
-                }
-                im_screen[border_col] = 0x23u;
-                im_color[border_col] = 0x08u;
-            } else {
-                draw_rock = 1u;
-            }
+            kind = 4u;
         }
-
-        if (draw_rock != 0u) {
-            if ((im_state.shaft_step & 1u) == 0u) {
-                for (i = 0u; i < 8u; ++i) {
-                    uint8_t t;
-                    (void)im_prng(raster);
-                    t = (uint8_t)((im_prng(raster) & 0x1cu) | 1u);
-                    im_screen[col] = t;
-                    col = (uint8_t)(col - 1u);
-                    im_screen[col] = (uint8_t)(t + 2u);
-                    im_color[col + 1u] = 0x01u;
-                    im_color[col] = 0x01u;
-                    col = (uint8_t)(col - 1u);
-                }
-            } else {
-                for (i = 0u; i < 16u; ++i) {
-                    im_screen[col] = (uint8_t)(im_screen[0x0028u + col] - 1u);
-                    col = (uint8_t)(col - 1u);
-                }
-            }
-            im_screen[border_col] = im_shaft_border_tile[im_state.shaft_phase];
-            im_color[border_col] = 0x08u;
+        if (kind != 0xffu) {
+            im_draw_shaft_side(im_screen, im_color, side, kind, 1u, raster);
         }
     }
 
@@ -1440,45 +1707,49 @@ void im_draw_elevator_screen(uint8_t raster)
  * opening sequence (before $72E5 draws the pocket computer). */
 void im_draw_intro_backdrop(uint8_t raster)
 {
-    uint16_t row_off = 0x0258u;
+    uint8_t *sp = im_screen + 0x0258u;
+    uint8_t *cp = im_color + 0x0258u;
     uint8_t band;
     uint8_t col;
 
     for (band = 0u; band < 5u; ++band) {
         for (col = 0u; col < 80u; ++col) {
-            im_color[row_off + col] = 0x01u;
+            cp[col] = 0x01u;
         }
         col = 38u;
         for (;;) {
             uint8_t t = (uint8_t)(im_prng(raster) & 0x1cu);
-            im_screen[row_off + col] = t;
-            im_screen[row_off + col + 1u] = (uint8_t)(t + 2u);
+            sp[col] = t;
+            sp[col + 1u] = (uint8_t)(t + 2u);
             if (col < 2u) break;
             col = (uint8_t)(col - 2u);
         }
-        row_off = (uint16_t)(row_off + 80u);
+        sp += 80u;
+        cp += 80u;
     }
 
-    row_off = 0x0258u;
+    sp = im_screen + 0x0258u;
     for (band = 0u; band < 5u; ++band) {
         for (col = 0u; col < 40u; ++col) {
-            im_screen[row_off + 40u + col] = (uint8_t)(im_screen[row_off + col] + 1u);
+            sp[40u + col] = (uint8_t)(sp[col] + 1u);
         }
-        row_off = (uint16_t)(row_off + 80u);
+        sp += 80u;
     }
 
     if (im_state.bot_cap == 0u) {
         uint8_t row;
-        row_off = 0x0268u;
+        sp = im_screen + 0x0268u;
+        cp = im_color + 0x0268u;
         for (row = 0u; row < 10u; ++row) {
             uint8_t btile = im_intro_shaft_border[9u - row];
             for (col = 0u; col < 8u; ++col) {
-                im_screen[row_off + col] = 0x28u;
-                im_color[row_off + col] = 0x08u;
+                sp[col] = 0x28u;
+                cp[col] = 0x08u;
             }
-            im_screen[row_off] = btile;
-            im_screen[row_off + 7u] = btile;
-            row_off = (uint16_t)(row_off + 40u);
+            sp[0] = btile;
+            sp[7] = btile;
+            sp += 40u;
+            cp += 40u;
         }
     }
 }
@@ -1502,17 +1773,12 @@ void im_paint_piece_slot(uint8_t slot, uint8_t color)
     }
 }
 
-/* $7901/$7934: Full 10-pass vertical flip of a 144-byte piece in im_piece_work. */
-void im_flip_piece_v(uint8_t slot)
+/* $7934: Full 10-pass vertical flip of a 144-byte piece buffer. */
+static void im_flip_buf_v(uint8_t *buf)
 {
-    uint8_t *buf;
     uint8_t x = 0x28u;
     uint8_t y = 0x8cu;
     uint8_t pass;
-    if (slot >= IM_PIECE_SLOTS) {
-        return;
-    }
-    buf = &im_piece_work[(uint16_t)slot * IM_CARD_BYTES];
     for (pass = 0u; pass < 10u; ++pass) {
         uint8_t col;
         for (col = 0u; col < 6u; ++col) {
@@ -1533,17 +1799,21 @@ void im_flip_piece_v(uint8_t slot)
     }
 }
 
-/* $7968/$7999: Full 21-pass horizontal flip of a 144-byte piece using $C500. */
-void im_flip_piece_h(uint8_t slot)
+/* $7901/$7934: Full 10-pass vertical flip of a 144-byte piece in im_piece_work. */
+void im_flip_piece_v(uint8_t slot)
 {
-    uint8_t *buf;
-    uint8_t x = 0x00u;
-    uint8_t y = 0x28u;
-    uint8_t pass;
     if (slot >= IM_PIECE_SLOTS) {
         return;
     }
-    buf = &im_piece_work[(uint16_t)slot * IM_CARD_BYTES];
+    im_flip_buf_v(&im_piece_work[(uint16_t)slot * IM_CARD_BYTES]);
+}
+
+/* $7999: Full 21-pass horizontal flip of a 144-byte piece buffer using $C500. */
+static void im_flip_buf_h(uint8_t *buf)
+{
+    uint8_t x = 0x00u;
+    uint8_t y = 0x28u;
+    uint8_t pass;
     for (pass = 0u; pass < 21u; ++pass) {
         uint8_t col;
         for (col = 0u; col < 3u; ++col) {
@@ -1565,6 +1835,15 @@ void im_flip_piece_h(uint8_t slot)
             y = 0x88u;
         }
     }
+}
+
+/* $7968/$7999: Full 21-pass horizontal flip of a 144-byte piece using $C500. */
+void im_flip_piece_h(uint8_t slot)
+{
+    if (slot >= IM_PIECE_SLOTS) {
+        return;
+    }
+    im_flip_buf_h(&im_piece_work[(uint16_t)slot * IM_CARD_BYTES]);
 }
 
 /* $B3E8: Uniform random floor 0..5. */
@@ -1840,6 +2119,34 @@ void im_pick_password(uint8_t raster)
 }
 
 /* $B0E9..$B175: Generate all 9 punchcard master bitmaps ($C9F0..$CEFF). */
+/* $B12D..$B175: Stamp solid 2px punchcard border onto a 144-byte buffer. */
+static void im_apply_card_border(uint8_t *dst)
+{
+    uint8_t row;
+    uint8_t col_off;
+    uint8_t *row_ptr;
+    for (col_off = 0u; col_off < 48u; col_off = (uint8_t)(col_off + 8u)) {
+        dst[col_off] = 0xffu;
+    }
+    row_ptr = dst;
+    for (row = 0u; row < 3u; ++row) {
+        uint8_t j;
+        for (j = 0u; j < 8u; ++j) {
+            row_ptr[j] |= 0xc0u;
+            row_ptr[40u + j] |= 0x03u;
+        }
+        if (row < 2u) {
+            row_ptr += 48u;
+        }
+    }
+    for (col_off = 0u; col_off < 48u; col_off = (uint8_t)(col_off + 8u)) {
+        row_ptr[col_off + 4u] = 0xffu;
+        row_ptr[col_off + 5u] = 0x00u;
+        row_ptr[col_off + 6u] = 0x00u;
+        row_ptr[col_off + 7u] = 0x00u;
+    }
+}
+
 void im_generate_cards(uint8_t raster)
 {
     uint8_t *dst = im_cards;
@@ -1855,29 +2162,7 @@ void im_generate_cards(uint8_t raster)
     }
     dst = im_cards;
     for (card = 0u; card < IM_CARD_COUNT; ++card) {
-        uint8_t row;
-        uint8_t col_off;
-        uint8_t *row_ptr;
-        for (col_off = 0u; col_off < 48u; col_off = (uint8_t)(col_off + 8u)) {
-            dst[col_off] = 0xffu;
-        }
-        row_ptr = dst;
-        for (row = 0u; row < 3u; ++row) {
-            uint8_t j;
-            for (j = 0u; j < 8u; ++j) {
-                row_ptr[j] |= 0xc0u;
-                row_ptr[40u + j] |= 0x03u;
-            }
-            if (row < 2u) {
-                row_ptr += 48u;
-            }
-        }
-        for (col_off = 0u; col_off < 48u; col_off = (uint8_t)(col_off + 8u)) {
-            row_ptr[col_off + 4u] = 0xffu;
-            row_ptr[col_off + 5u] = 0x00u;
-            row_ptr[col_off + 6u] = 0x00u;
-            row_ptr[col_off + 7u] = 0x00u;
-        }
+        im_apply_card_border(dst);
         dst += IM_CARD_BYTES;
     }
 }
@@ -1994,20 +2279,20 @@ void im_hide_items(uint8_t raster)
         im_furniture[i] = IM_ITEM_EMPTY;
     }
     for (i = 0u; i < 128u; ++i) {
-        im_room_heap[im_furn_item_heap_off[i]] = IM_ITEM_EMPTY;
+        im_room_heap[im_furn_item_offsets[i]] = IM_ITEM_EMPTY;
     }
     for (i = IM_PIECE_COUNT; i > 0u; --i) {
         idx = im_pick_empty_furniture_idx(raster);
         im_furniture[im_furn_slot_map[idx]] = (uint8_t)(i - 1u);
-        im_room_heap[im_furn_item_heap_off[idx]] = (uint8_t)(i - 1u);
+        im_room_heap[im_furn_item_offsets[idx]] = (uint8_t)(i - 1u);
     }
     for (i = 0u; i < 9u; ++i) {
         idx = im_pick_empty_furniture_idx(raster);
         im_furniture[im_furn_slot_map[idx]] = IM_ITEM_SNOOZE;
-        im_room_heap[im_furn_item_heap_off[idx]] = IM_ITEM_SNOOZE;
+        im_room_heap[im_furn_item_offsets[idx]] = IM_ITEM_SNOOZE;
         idx = im_pick_empty_furniture_idx(raster);
         im_furniture[im_furn_slot_map[idx]] = IM_ITEM_LIFT;
-        im_room_heap[im_furn_item_heap_off[idx]] = IM_ITEM_LIFT;
+        im_room_heap[im_furn_item_offsets[idx]] = IM_ITEM_LIFT;
     }
 }
 
@@ -2020,7 +2305,7 @@ void im_init_robots(uint8_t raster)
         uint16_t y = 0u;
         uint8_t orb_mask = 0u;
         --i;
-        base = im_b07e_ptrs[i];
+        base = im_robot_room_offsets[i];
         while (im_room_heap[base + y] != 0xffu) {
             ++y;
         }
@@ -2043,10 +2328,10 @@ void im_reset_lifts(void)
     uint16_t src = 0u;
     uint8_t i;
     for (i = 0u; i < 29u; ++i) {
-        uint16_t dst = im_b03b_dst[i];
+        uint16_t dst = im_lift_reset_offsets[i];
         uint8_t prev = 0u;
         for (;;) {
-            uint8_t b = im_b03b_src[src];
+            uint8_t b = im_lift_reset_data[src];
             ++src;
             im_room_heap[dst] = b;
             ++dst;
@@ -2076,16 +2361,194 @@ static uint16_t im_rowcol_off(uint8_t row, uint8_t col)
     return (uint16_t)((uint16_t)row * 40u + (uint16_t)col);
 }
 
-/* $AC4E..$AC60: Draw a 3-tile lift platform ($49/$4A/$4B) into im_room_screen/im_color. */
-static void im_draw_lift_bar(uint16_t off)
+/* $A6FF: Shared zero-page descriptor cursor over im_room_heap. */
+static CC8B_HOT const uint8_t *im_heap_p;
+
+static uint8_t im_heap_next(void)
 {
+    return *im_heap_p++;
+}
+
+/* $AC4E/$A10F shared helper: draw or erase a stacked lift shaft (count+1 bars,
+ * 6 rows apart) into dst_scr (im_room_screen or im_screen). */
+static void im_draw_lift_stack(uint8_t *dst_scr, uint16_t off, uint8_t count, uint8_t erase)
+{
+    uint8_t *sp = dst_scr + off;
+    uint8_t *cp = im_color + off;
+    uint8_t k;
     uint8_t c = im_state.lift_color;
-    im_room_screen[off] = im_lift_tiles[0];
-    im_room_screen[off + 1u] = im_lift_tiles[1];
-    im_room_screen[off + 2u] = im_lift_tiles[2];
-    im_color[off] = c;
-    im_color[off + 1u] = c;
-    im_color[off + 2u] = c;
+    for (k = 0u; k <= count; ++k) {
+        if (erase != 0u) {
+            sp[0] = IM_BLANK_TILE;
+            sp[1] = IM_BLANK_TILE;
+            sp[2] = IM_BLANK_TILE;
+        } else {
+            sp[0] = im_lift_tiles[0];
+            sp[1] = im_lift_tiles[1];
+            sp[2] = im_lift_tiles[2];
+            cp[0] = c;
+            cp[1] = c;
+            cp[2] = c;
+        }
+        sp -= 240u;
+        cp -= 240u;
+    }
+}
+
+/* Shared helper: draw or erase every lift shaft in the current room descriptor.
+ * Advances im_heap_p past the $FF terminator of the lift section. */
+static void im_draw_all_lifts(uint8_t *dst_scr, uint8_t erase)
+{
+    while ((*im_heap_p & 0x80u) == 0u) {
+        uint8_t lrow = im_heap_p[0];
+        uint8_t lcol = im_heap_p[1];
+        uint8_t lcnt = im_heap_p[2];
+        im_draw_lift_stack(dst_scr, im_rowcol_off(lrow, lcol), lcnt, erase);
+        im_heap_p += 2u;
+        while ((*im_heap_p & 0x80u) == 0u) {
+            ++im_heap_p;
+        }
+        ++im_heap_p;
+    }
+    ++im_heap_p;
+}
+
+/* $ABDB: Load agent entry X/Y/MSB from the 6-byte doorway record at ep. */
+static void im_load_agent_entry(const uint8_t *ep, uint8_t side, uint8_t sync_spr)
+{
+    uint8_t ax;
+    uint8_t ay;
+    uint8_t msb;
+    if (side != 0u) {
+        ++ep;
+    }
+    ax = ep[0];
+    ay = ep[2];
+    msb = ep[4];
+    im_state.agent_x_lo[0] = ax;
+    im_state.agent_x_lo[1] = ax;
+    im_state.agent_x_lo[2] = ax;
+    im_state.agent_y[1] = ay;
+    im_state.agent_y[0] = (uint8_t)(ay + 0x0cu);
+    im_state.agent_y[2] = (uint8_t)(ay + 0x15u);
+    im_state.agent_x_msb = (uint8_t)(msb & 0x0eu);
+    if (sync_spr != 0u) {
+        im_sprites.x_msb = msb;
+        im_sprites.x_lo[1] = ax;
+        im_sprites.x_lo[2] = ax;
+        im_sprites.x_lo[3] = ax;
+        im_sprites.y[2] = ay;
+        im_sprites.y[1] = im_state.agent_y[0];
+        im_sprites.y[3] = im_state.agent_y[2];
+    }
+}
+
+/* $A68B + $A714: Shared loader for room robots (sprites 4..7) and orb (sprite 0).
+ * Reads from im_heap_p and leaves it right after the orb record. */
+static void im_load_room_robots_and_orb(uint8_t enable_orb)
+{
+    uint8_t i;
+    uint8_t r_idx = 0u;
+    uint8_t r_cnt = 0u;
+    uint8_t b;
+
+    im_sprites.expand_x = 0x00u;
+    im_sprites.expand_y = 0x00u;
+    im_sprites.multicolor = 0xf0u;
+    for (i = 4u; i < 8u; ++i) {
+        im_sprites.image[i] = 0xc0u;
+    }
+    im_state.robot_list_end = 0xffu;
+    for (;;) {
+        uint8_t rtype = im_heap_next();
+        uint8_t rrow;
+        uint8_t rcol;
+        uint8_t spr;
+        uint16_t roff;
+        uint16_t rx;
+        if (rtype == 0xffu) break;
+        rrow = im_heap_next();
+        rcol = im_heap_next();
+        roff = im_rowcol_off(rrow, rcol);
+        rx = (uint16_t)((uint16_t)(rcol + 2u) << 3);
+        r_cnt &= 3u;
+        spr = (uint8_t)(4u + r_cnt);
+        if (r_cnt >= 4u || spr >= 8u) break;
+        im_robots.pc[r_cnt] = rtype;
+        im_robots.flags[r_cnt] = 0x01u;
+        im_robots.opcode[r_cnt] = 0xffu;
+        im_robots.tile_lo[r_cnt] = (uint8_t)roff;
+        im_robots.tile_hi[r_cnt] = (uint8_t)(0x40u + (roff >> 8));
+        im_robots.sub_x[r_cnt] = 0x03u;
+        im_sprites.y[spr] = (uint8_t)((uint8_t)(rrow << 3) + 0x1fu);
+        im_sprites.x_lo[spr] = (uint8_t)rx;
+        if ((rx & 0x0100u) != 0u) {
+            im_sprites.x_msb |= im_bit_mask[spr];
+        } else if (enable_orb != 0u) {
+            im_sprites.x_msb &= (uint8_t)~im_bit_mask[spr];
+        }
+        im_state.robot_list_end = r_idx;
+        r_idx = (uint8_t)(r_idx + 6u);
+        ++r_cnt;
+    }
+
+    b = im_heap_next();
+    if (b == 0xffu) {
+        im_state.orb_active = 0xffu;
+    } else {
+        im_state.orb_type = b;
+        im_sprites.x_lo[0] = im_heap_next();
+        if (enable_orb != 0u) {
+            im_sprites.x_msb &= 0xfeu;
+            im_sprites.enabled |= 0x01u;
+        }
+        im_sprites.y[0] = im_heap_next();
+        im_sprites.image[0] = 0x1fu;
+        im_sprites.color[0] = 0x00u;
+        im_sprites.multicolor = 0xf1u;
+        im_state.orb_active = 0x00u;
+    }
+}
+
+/* Shared furniture stamper/eraser used by im_build_room and im_search_step.
+ * Returns the bottom-left screen offset (relative to dst_scr). */
+static uint16_t im_stamp_furniture(uint8_t *dst_scr, uint8_t frow, uint8_t fcol,
+                                   uint8_t fid, uint8_t blank_tiles, uint8_t write_color)
+{
+    uint16_t off = im_rowcol_off(frow, fcol);
+    uint8_t cnt;
+    uint8_t w;
+    const uint8_t *cart;
+    const uint8_t *sart;
+    uint8_t *sp;
+    uint8_t *cp;
+    uint8_t y;
+    if (fid >= 27u) return off;
+    cnt = im_furn_cnt[fid];
+    w = im_furn_w[fid];
+    cart = im_furn_art + im_furn_art_off[fid];
+    sart = cart + (uint16_t)cnt + 1u;
+    sp = dst_scr + off;
+    cp = im_color + off;
+    y = w;
+    for (;;) {
+        sp[y] = blank_tiles ? IM_BLANK_TILE : sart[y];
+        if (write_color) {
+            cp[y] = cart[y];
+        }
+        if (cnt == 0u) break;
+        --cnt;
+        if (y > 0u) {
+            --y;
+        } else {
+            sp += 40u;
+            cp += 40u;
+            cart += (uint8_t)(w + 1u);
+            sart += (uint8_t)(w + 1u);
+            y = w;
+        }
+    }
+    return (uint16_t)(sp - dst_scr);
 }
 
 /* $A39C..$A73C (+ $ABDB, $A68B, $A714): Decompress room room_id (0..31) into
@@ -2098,233 +2561,129 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
         0x3cu, 0x53u, 0xa0u, 0xe2u, 0xb8u, 0xe2u, 0xacu, 0xe2u
     };
     static const uint8_t simon_spr_col[4] = { 0x03u, 0x00u, 0x00u, 0x01u };
-    uint16_t pos;
-    uint16_t i;
+    uint8_t r;
     uint8_t plat_col;
-    uint8_t spr_msb;
-    uint8_t r_idx;
-    uint8_t r_cnt;
     uint8_t furn_len;
     uint8_t b;
+    uint8_t *sp;
+    uint8_t *cp;
 
     im_state.room_mode = room_id;
     im_state.entry_side = entry_side;
     im_state.jump_state = 0x00u;
-    for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-        im_sprites[i].y = 0u;
+    for (r = 0u; r < IM_SPRITE_COUNT; ++r) {
+        im_sprites.y[r] = 0u;
     }
     im_state.in_room = (uint8_t)(im_state.in_room + 2u);
-    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
-        im_room_screen[i] = IM_BLANK_TILE;
-    }
+    im_fill_buf1000(im_room_screen, IM_BLANK_TILE);
     im_state.charset_sel = 1u; /* $5000 room charset */
 
-    pos = im_room_ptrs[room_id & 0x1fu];
-    im_state.bg_color = im_room_heap[pos++];
-    im_state.bg1_color = im_room_heap[pos++];
-    im_state.bg2_color = im_room_heap[pos++];
-    plat_col = im_room_heap[pos++];
+    im_heap_p = im_room_heap + im_room_ptrs[room_id & 0x1fu];
+    im_state.bg_color = im_heap_next();
+    im_state.bg1_color = im_heap_next();
+    im_state.bg2_color = im_heap_next();
+    plat_col = im_heap_next();
 
     /* Platforms: (lo, hi in $C100..$C4FF, width_minus_1) terminated by $FF */
     for (;;) {
-        uint8_t lo = im_room_heap[pos++];
+        uint8_t lo = im_heap_next();
         uint8_t hi;
         uint8_t w;
         uint16_t off;
         if (lo == 0xffu) break;
-        hi = im_room_heap[pos++];
-        w = im_room_heap[pos++];
+        hi = im_heap_next();
+        w = im_heap_next();
         off = (uint16_t)(((uint16_t)(hi - 0xc1u) << 8) | lo);
+        sp = im_room_screen + off;
+        cp = im_color + off;
         for (;;) {
-            im_room_screen[off + w] = 0x46u;
-            im_color[off + w] = plat_col;
+            sp[w] = 0x46u;
+            cp[w] = plat_col;
             if (w == 0u) break;
             --w;
-            im_room_screen[off + w] = 0x45u;
-            im_color[off + w] = plat_col;
+            sp[w] = 0x45u;
+            cp[w] = plat_col;
             if (w == 0u) break;
             --w;
         }
     }
 
     /* Left/right room border walls ($47 col 0, $48 col 39) on all 25 rows */
-    for (i = 0u; i < IM_SCREEN_BYTES; i = (uint16_t)(i + 40u)) {
-        im_room_screen[i] = 0x47u;
-        im_color[i] = plat_col;
-        im_room_screen[i + 39u] = 0x48u;
-        im_color[i + 39u] = plat_col;
+    sp = im_room_screen;
+    cp = im_color;
+    for (r = 0u; r < 25u; ++r) {
+        sp[0] = 0x47u;
+        cp[0] = plat_col;
+        sp[39] = 0x48u;
+        cp[39] = plat_col;
+        sp += 40u;
+        cp += 40u;
     }
 
     /* Door openings: (lo, hi in $C100..$C4FF, sill_tile) terminated by $FF */
     for (;;) {
-        uint8_t lo = im_room_heap[pos++];
+        uint8_t lo = im_heap_next();
         uint8_t hi;
         uint8_t sill;
         uint16_t off;
         uint8_t k;
         if (lo == 0xffu) break;
-        hi = im_room_heap[pos++];
-        sill = im_room_heap[pos++];
+        hi = im_heap_next();
+        sill = im_heap_next();
         off = (uint16_t)(((uint16_t)(hi - 0xc1u) << 8) | lo);
+        sp = im_room_screen + off;
         for (k = 0u; k < 5u; ++k) {
-            im_room_screen[off] = IM_BLANK_TILE;
-            off = (uint16_t)(off + 40u);
+            *sp = IM_BLANK_TILE;
+            sp += 40u;
         }
-        im_room_screen[off] = sill;
+        *sp = sill;
     }
 
     /* $ABDB: Agent entry position for left (0) or right (1) door */
-    {
-        uint16_t epos = (entry_side != 0u) ? (uint16_t)(pos + 1u) : pos;
-        uint8_t ax = im_room_heap[epos];
-        uint8_t ay = im_room_heap[epos + 2u];
-        spr_msb = im_room_heap[epos + 4u];
-        pos = (uint16_t)(pos + 6u);
+    im_load_agent_entry(im_heap_p, entry_side, 1u);
+    im_heap_p += 6u;
 
-        im_state.agent_x_lo[0] = ax;
-        im_state.agent_x_lo[1] = ax;
-        im_state.agent_x_lo[2] = ax;
-        im_state.agent_y[1] = ay;
-        im_state.agent_y[0] = (uint8_t)(ay + 0x0cu);
-        im_state.agent_y[2] = (uint8_t)(ay + 0x15u);
-        im_state.agent_x_msb = (uint8_t)(spr_msb & 0x0eu);
-
-        for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-            uint8_t bit = (uint8_t)(1u << i);
-            uint16_t hi_x = ((spr_msb & bit) != 0u) ? 0x0100u : 0x0000u;
-            im_sprites[i].x = (uint16_t)((im_sprites[i].x & 0x00ffu) | hi_x);
-        }
-        im_sprites[1].x = (uint16_t)((im_sprites[1].x & 0x0100u) | ax);
-        im_sprites[2].x = (uint16_t)((im_sprites[2].x & 0x0100u) | ax);
-        im_sprites[3].x = (uint16_t)((im_sprites[3].x & 0x0100u) | ax);
-        im_sprites[2].y = ay;
-        im_sprites[1].y = im_state.agent_y[0];
-        im_sprites[3].y = im_state.agent_y[2];
-    }
-
-    /* $A68B: Room robots (sprites 4..7, 6-byte records in im_robots[0..23]) */
-    for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-        im_sprites[i].flags &= (uint8_t)~(IM_SPR_EXPAND_X | IM_SPR_EXPAND_Y | IM_SPR_MULTICOLOR);
-    }
-    for (i = 4u; i < 8u; ++i) {
-        im_sprites[i].image = 0xc0u;
-        im_sprites[i].flags |= IM_SPR_MULTICOLOR;
-    }
-    im_state.robot_list_end = 0xffu;
-    r_idx = 0u;
-    r_cnt = 0u;
-    for (;;) {
-        uint8_t rtype = im_room_heap[pos++];
-        uint8_t rrow;
-        uint8_t rcol;
-        uint16_t roff;
-        uint16_t rx;
-        if (rtype == 0xffu) break;
-        rrow = im_room_heap[pos++];
-        rcol = im_room_heap[pos++];
-        roff = im_rowcol_off(rrow, rcol);
-        rx = (uint16_t)((uint16_t)(rcol + 2u) << 3);
-        im_robots[r_idx] = rtype;
-        im_robots[r_idx + 1u] = 0x01u;
-        im_robots[r_idx + 2u] = 0xffu;
-        im_robots[r_idx + 3u] = (uint8_t)roff;
-        im_robots[r_idx + 4u] = (uint8_t)(0x40u + (roff >> 8));
-        im_robots[r_idx + 5u] = 0x03u;
-        im_sprites[4u + r_cnt].y = (uint8_t)((uint8_t)(rrow << 3) + 0x1fu);
-        if ((rx & 0x0100u) != 0u) {
-            im_sprites[4u + r_cnt].x = rx;
-        } else {
-            im_sprites[4u + r_cnt].x = (uint16_t)((im_sprites[4u + r_cnt].x & 0x0100u) | (rx & 0x00ffu));
-        }
-        im_state.robot_list_end = r_idx;
-        r_idx = (uint8_t)(r_idx + 6u);
-        ++r_cnt;
-    }
-
-    /* $A714: Room security orb (sprite 0) */
-    b = im_room_heap[pos++];
-    if (b == 0xffu) {
-        im_state.orb_active = 0xffu;
-    } else {
-        im_state.orb_type = b;
-        im_sprites[0].x = (uint16_t)((im_sprites[0].x & 0x0100u) | im_room_heap[pos++]);
-        im_sprites[0].y = im_room_heap[pos++];
-        im_sprites[0].image = 0x1fu;
-        im_sprites[0].color = 0x00u;
-        im_sprites[0].flags |= IM_SPR_MULTICOLOR;
-        im_state.orb_active = 0x00u;
-    }
+    /* $A68B + $A714: Room robots & security orb */
+    im_load_room_robots_and_orb(0u);
 
     /* Room sprite colors & enable mask */
-    im_state.spr_shared_col = im_room_heap[pos++];
-    im_state.spr_mc2_color = im_room_heap[pos++];
-    b = im_room_heap[pos++];
-    im_state.robot_color = b;
-    im_sprites[4].color = b;
-    im_sprites[5].color = b;
-    im_sprites[6].color = b;
-    im_sprites[7].color = b;
-    im_state.room_flag_4c = im_room_heap[pos++];
-    im_state.room_spr_en = im_room_heap[pos++];
+    im_state.spr_shared_col = im_heap_next();
+    im_state.spr_mc2_color = im_heap_next();
+    b = im_heap_next();
+    im_state.robot_color_a = b;
+    for (r = 4u; r < 8u; ++r) {
+        im_sprites.color[r] = b;
+    }
+    im_state.robot_color_b = im_heap_next();
+    im_state.room_spr_en = im_heap_next();
 
     /* Lift shafts ($81/$82) */
-    im_state.lift_desc_off = pos;
+    im_state.lift_desc_off = (uint16_t)(im_heap_p - im_room_heap);
     im_state.lift_color = (im_state.bg_color == 0x07u) ? 0x09u : 0x0fu;
-    while ((im_room_heap[pos] & 0x80u) == 0u) {
-        uint8_t lrow = im_room_heap[pos];
-        uint8_t lcol = im_room_heap[pos + 1u];
-        uint8_t lcnt = im_room_heap[pos + 2u];
-        uint16_t off = im_rowcol_off(lrow, lcol);
-        uint8_t k;
-        for (k = 0u; k <= lcnt; ++k) {
-            im_draw_lift_bar(off);
-            off = (uint16_t)(off - 240u);
-        }
-        pos = (uint16_t)(pos + 2u);
-        while ((im_room_heap[pos] & 0x80u) == 0u) {
-            ++pos;
-        }
-        ++pos;
-    }
-    ++pos;
-    im_state.furn_desc_off = pos;
+    im_draw_all_lifts(im_room_screen, 0u);
+    im_state.furn_desc_off = (uint16_t)(im_heap_p - im_room_heap);
 
     /* Furniture stamps & searchable table ($4F55) */
     furn_len = 0u;
-    while ((im_room_heap[pos] & 0x80u) == 0u) {
-        uint8_t frow = im_room_heap[pos++];
-        uint8_t fcol = im_room_heap[pos++];
-        uint8_t fid = im_room_heap[pos++];
-        uint8_t fitem = im_room_heap[pos++];
-        uint16_t off = im_rowcol_off(frow, fcol);
-        uint8_t cnt = im_furn_cnt[fid];
-        uint8_t w = im_furn_w[fid];
-        uint16_t cptr = im_furn_art_off[fid];
-        uint16_t sptr = (uint16_t)(cptr + (uint16_t)cnt + 1u);
-        uint8_t y = w;
-        for (;;) {
-            im_room_screen[off + y] = (fitem == 0xf0u) ? IM_BLANK_TILE : im_furn_art[sptr + y];
-            im_color[off + y] = im_furn_art[cptr + y];
-            if (cnt == 0u) break;
-            --cnt;
-            if (y > 0u) {
-                --y;
-            } else {
-                off = (uint16_t)(off + 40u);
-                cptr = (uint16_t)(cptr + (uint16_t)w + 1u);
-                sptr = (uint16_t)(sptr + (uint16_t)w + 1u);
-                y = w;
-            }
-        }
+    while ((*im_heap_p & 0x80u) == 0u) {
+        uint8_t frow = im_heap_next();
+        uint8_t fcol = im_heap_next();
+        uint8_t fid = im_heap_next();
+        uint8_t fitem = im_heap_next();
+        uint16_t bot_off;
+        if (fid >= 27u) break;
+        bot_off = im_stamp_furniture(im_room_screen, frow, fcol, fid,
+                                     (uint8_t)(fitem == 0xf0u), 1u);
         if (fid != 0x18u && fid != 0x19u) {
-            uint16_t bl = (uint16_t)(0x4000u + off);
-            uint16_t br = (uint16_t)(bl + w);
-            im_room_furn[furn_len] = (uint8_t)bl;
-            im_room_furn[furn_len + 1u] = (uint8_t)(bl >> 8);
-            im_room_furn[furn_len + 2u] = (uint8_t)br;
-            im_room_furn[furn_len + 3u] = (uint8_t)(br >> 8);
-            im_room_furn[furn_len + 4u] = im_furn_stime[fid];
-            im_room_furn[furn_len + 5u] = fitem;
+            uint16_t bl = (uint16_t)(0x4000u + bot_off);
+            uint16_t br = (uint16_t)(bl + im_furn_w[fid]);
+            uint8_t *fp = im_room_furn + furn_len;
+            fp[0] = (uint8_t)bl;
+            fp[1] = (uint8_t)(bl >> 8);
+            fp[2] = (uint8_t)br;
+            fp[3] = (uint8_t)(br >> 8);
+            fp[4] = im_furn_stime[fid];
+            fp[5] = fitem;
             furn_len = (uint8_t)(furn_len + 6u);
         }
     }
@@ -2333,48 +2692,51 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
 
     /* Special musical Simon-Says checkerboard rooms ($11 and $1B) */
     if (room_id == 0x11u || room_id == 0x1bu) {
-        uint16_t row_off = 0x007bu;
-        uint8_t r;
+        uint8_t *s_top = im_room_screen + 0x007cu;
+        uint8_t *c_top = im_color + 0x007cu;
+        uint8_t *s_mid = im_room_screen + 0x0284u;
+        uint8_t *c_mid = im_color + 0x0284u;
+        uint8_t *s_bot = im_room_screen + 0x02acu;
+        uint8_t *c_bot = im_color + 0x02acu;
         im_room_screen[0x007bu] = 0x00u;
         im_room_screen[0x009cu] = 0x02u;
         im_room_screen[0x02abu] = 0x05u;
         im_room_screen[0x02ccu] = 0x07u;
         for (r = 0u; r < 32u; ++r) {
-            im_room_screen[0x007cu + r] = 0x01u;
-            im_room_screen[0x0284u + r] = 0x10u;
-            im_room_screen[0x02acu + r] = 0x06u;
-            im_color[0x0284u + r] = 0x0cu;
-            im_color[0x007cu + r] = 0x0eu;
-            im_color[0x02acu + r] = 0x0eu;
+            s_top[r] = 0x01u;
+            c_top[r] = 0x0eu;
+            s_mid[r] = 0x10u;
+            c_mid[r] = 0x0cu;
+            s_bot[r] = 0x06u;
+            c_bot[r] = 0x0eu;
         }
         im_room_screen[0x02bbu] = 0x11u;
         im_room_screen[0x02bcu] = 0x11u;
-        im_color[row_off] = 0x0eu;
-        im_color[row_off + 0x21u] = 0x0eu;
-        row_off = (uint16_t)(row_off + 40u);
+        sp = im_room_screen + 0x007bu;
+        cp = im_color + 0x007bu;
+        cp[0] = 0x0eu;
+        cp[0x21] = 0x0eu;
         for (r = 0u; r < 13u; ++r) {
-            im_room_screen[row_off] = 0x03u;
-            im_color[row_off] = 0x0eu;
-            im_room_screen[row_off + 0x21u] = 0x04u;
-            im_color[row_off + 0x21u] = 0x0eu;
-            row_off = (uint16_t)(row_off + 40u);
+            sp += 40u;
+            cp += 40u;
+            sp[0] = 0x03u;
+            cp[0] = 0x0eu;
+            sp[0x21] = 0x04u;
+            cp[0x21] = 0x0eu;
         }
-        im_color[row_off] = 0x0eu;
-        im_color[row_off + 0x21u] = 0x0eu;
-        for (i = 0u; i < 144u; ++i) {
-            im_simon_buf[i] = im_simon_tiles[i];
+        cp[40] = 0x0eu;
+        cp[73] = 0x0eu;
+        for (r = 0u; r < 144u; ++r) {
+            im_simon_buf[r] = im_simon_tiles[r];
         }
         for (r = 0u; r < 4u; ++r) {
-            im_sprites[4u + r].image = simon_spr_img[r];
-            im_sprites[4u + r].color = simon_spr_col[r];
-            im_sprites[4u + r].x = (uint16_t)((im_sprites[4u + r].x & 0x0100u) | simon_spr_xy[r * 2u]);
-            im_sprites[4u + r].y = simon_spr_xy[r * 2u + 1u];
+            im_sprites.image[4u + r] = simon_spr_img[r];
+            im_sprites.color[4u + r] = simon_spr_col[r];
+            im_sprites.x_lo[4u + r] = simon_spr_xy[(uint8_t)(r << 1)];
+            im_sprites.y[4u + r] = simon_spr_xy[(uint8_t)((r << 1) + 1u)];
         }
-        for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-            im_sprites[i].flags &= (uint8_t)~IM_SPR_MULTICOLOR;
-        }
-        im_sprites[7].flags |= IM_SPR_MULTICOLOR;
-        im_sprites[0].image = 0x1eu;
+        im_sprites.multicolor = 0x80u;
+        im_sprites.image[0] = 0x1eu;
     }
 }
 
@@ -2382,65 +2744,60 @@ void im_build_room(uint8_t room_id, uint8_t entry_side)
  * enable mask, and decrement in_room (2 -> 1 entering room, 1 -> 0 exiting). */
 void im_room_curtain_finish(void)
 {
-    uint16_t i;
-    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
-        im_screen[i] = im_room_screen[i];
-    }
+    im_copy_buf1000(im_screen, im_room_screen);
     if (im_state.in_room > 0u) {
         im_state.in_room = (uint8_t)(im_state.in_room - 1u);
     }
     im_state.agent_pose = 0x0eu;
-    for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-        if ((im_state.room_spr_en & (uint8_t)(1u << i)) != 0u) {
-            im_sprites[i].flags |= IM_SPR_ENABLED;
-        } else {
-            im_sprites[i].flags &= (uint8_t)~IM_SPR_ENABLED;
-        }
-    }
+    im_sprites.enabled = im_state.room_spr_en;
 }
 
 /* $B68F..$B74B: Draw the pocket-computer mini-map into rows 16..23 cols 7..27
  * ($4287) and position sprite 6 as the "you are here" indicator. */
 void im_draw_minimap(void)
 {
-    uint16_t off = 0x0287u;
+    uint8_t *sp = im_screen + 0x0287u;
+    uint8_t *cp = im_color + 0x0287u;
     uint8_t row;
     uint8_t col;
     uint8_t m = 0u;
     for (col = 0u; col <= 20u; ++col) {
-        im_screen[off + col] = 0xf4u;
-        im_color[off + col] = 0x07u;
+        sp[col] = 0xf4u;
+        cp[col] = 0x07u;
     }
-    im_screen[off] = 0xf0u;
-    im_screen[off + 20u] = 0xf1u;
-    off = (uint16_t)(off + 40u);
+    sp[0] = 0xf0u;
+    sp[20] = 0xf1u;
+    sp += 40u;
+    cp += 40u;
     for (row = 0u; row < 6u; ++row) {
-        im_screen[off] = 0xf5u;
-        im_color[off] = 0x07u;
-        im_screen[off + 1u] = 0xfcu;
-        im_color[off + 1u] = 0x05u;
+        sp[0] = 0xf5u;
+        cp[0] = 0x07u;
+        sp[1] = 0xfcu;
+        cp[1] = 0x05u;
         for (col = 2u; col < 19u; ++col) {
-            im_screen[off + col] = im_map_meta[m++];
-            im_color[off + col] = 0x05u;
+            sp[col] = im_map_meta[m++];
+            cp[col] = 0x05u;
         }
-        im_screen[off + 19u] = 0xfcu;
-        im_color[off + 19u] = 0x05u;
-        im_screen[off + 20u] = 0xf5u;
-        im_color[off + 20u] = 0x07u;
-        off = (uint16_t)(off + 40u);
+        sp[19] = 0xfcu;
+        cp[19] = 0x05u;
+        sp[20] = 0xf5u;
+        cp[20] = 0x07u;
+        sp += 40u;
+        cp += 40u;
     }
     for (col = 0u; col <= 20u; ++col) {
-        im_screen[off + col] = 0xf4u;
-        im_color[off + col] = 0x07u;
+        sp[col] = 0xf4u;
+        cp[col] = 0x07u;
     }
-    im_screen[off] = 0xf2u;
-    im_screen[off + 20u] = 0xf3u;
+    sp[0] = 0xf2u;
+    sp[20] = 0xf3u;
 
-    im_sprites[6].x = im_state.elev_x;
-    im_sprites[6].y = im_state.elev_y;
-    im_sprites[6].color = 0x00u;
-    im_sprites[6].image = 0x36u;
-    im_sprites[6].flags &= (uint8_t)~IM_SPR_EXPAND_X;
+    im_sprites.x_lo[6] = im_state.elev_x;
+    im_sprites.x_msb &= 0xbfu;
+    im_sprites.y[6] = im_state.elev_y;
+    im_sprites.color[6] = 0x00u;
+    im_sprites.image[6] = 0x36u;
+    im_sprites.expand_x &= 0xbfu;
     im_state.pocket_mode = 0u;
 }
 
@@ -2467,14 +2824,13 @@ void im_mark_minimap_room(uint8_t exit_side)
 void im_return_to_elevator(uint8_t raster)
 {
     uint8_t shaft = (uint8_t)((uint8_t)(im_state.elev_x - 0x6bu) >> 4);
-    uint16_t i;
-    im_sprites[0].x = (uint16_t)((im_sprites[0].x & 0x0100u) | 0xcau);
+    im_sprites.x_lo[0] = 0xcau;
     im_state.agent_y[0] = 0x6au;
     im_state.agent_y[1] = 0x5eu;
     im_state.agent_y[2] = 0x73u;
-    im_sprites[1].y = 0x6au;
-    im_sprites[2].y = 0x5eu;
-    im_sprites[3].y = 0x73u;
+    im_sprites.y[1] = 0x6au;
+    im_sprites.y[2] = 0x5eu;
+    im_sprites.y[3] = 0x73u;
     im_state.room_spr_en = 0xcfu;
     im_state.bg_color = 0x0cu;
     im_state.bg1_color = im_elev_col1[shaft & 0x07u];
@@ -2488,11 +2844,9 @@ void im_return_to_elevator(uint8_t raster)
     im_check_top_cap();
     im_clear_pocket_window();
     im_draw_minimap();
-    for (i = 0u; i < IM_SCREEN_BYTES; ++i) {
-        im_room_screen[i] = im_screen[i];
-        im_screen[i] = IM_BLANK_TILE;
-    }
-    im_sprites[6].image = 0x36u;
+    im_copy_buf1000(im_room_screen, im_screen);
+    im_fill_buf1000(im_screen, IM_BLANK_TILE);
+    im_sprites.image[6] = 0x36u;
     im_setup_elevator_sprites();
 }
 
@@ -2611,7 +2965,8 @@ void im_elevator_step(uint8_t joy_mask, uint8_t raster)
     }
 
     /* Check if agent sprite 1 is standing centered inside the elevator cab. */
-    if (im_sprites[1].x >= 0x00a2u && im_sprites[1].x < 0x00b7u &&
+    if ((im_sprites.x_msb & 0x02u) == 0u &&
+        im_sprites.x_lo[1] >= 0xa2u && im_sprites.x_lo[1] < 0xb7u &&
         im_state.agent_pose == 0x0eu) {
         if ((joy_mask & IM_JOY_UP) != 0u) {
             im_state.elev_moving = 1u;
@@ -2634,22 +2989,28 @@ void im_elevator_step(uint8_t joy_mask, uint8_t raster)
 /* $8C46..$8C54: Agent hitbox top Y = max(sprite1.y + pose_top[pose], $33). */
 uint8_t im_agent_top(void)
 {
-    uint8_t y = (uint8_t)(im_sprites[1].y + im_pose_top[im_state.agent_pose]);
+    uint8_t pose = im_state.agent_pose;
+    uint8_t y;
+    if (pose >= 28u) return 0x33u;
+    y = (uint8_t)(im_sprites.y[1] + im_pose_top[pose]);
     return y < 0x33u ? 0x33u : y;
 }
 
 /* $8C55..$8C5D: Agent hitbox bottom Y = sprite1.y + pose_bot[pose]. */
 uint8_t im_agent_bottom(void)
 {
-    return (uint8_t)(im_sprites[1].y + im_pose_bot[im_state.agent_pose]);
+    uint8_t pose = im_state.agent_pose;
+    if (pose >= 28u) return im_sprites.y[1];
+    return (uint8_t)(im_sprites.y[1] + im_pose_bot[pose]);
 }
 
 /* $8C5E..$8C94: Agent hitbox left 9-bit X coordinate. */
 uint16_t im_agent_left(void)
 {
-    uint8_t lo = (uint8_t)im_sprites[1].x;
-    uint8_t msb = (uint8_t)((im_sprites[1].x >> 8) & 1u);
+    uint8_t lo = im_sprites.x_lo[1];
+    uint8_t msb = (uint8_t)((im_sprites.x_msb >> 1) & 1u);
     uint8_t pose = im_state.agent_pose;
+    if (pose >= 28u) return 0u;
     if ((im_state.elev_dir & 0x80u) != 0u) {
         uint8_t off = im_pose_left[pose];
         uint16_t sum = (uint16_t)lo + off;
@@ -2676,13 +3037,16 @@ uint16_t im_agent_left(void)
 /* $8C95..$8CC2: Agent hitbox right 9-bit X coordinate. */
 uint16_t im_agent_right(void)
 {
-    uint8_t lo = (uint8_t)im_sprites[1].x;
-    uint8_t msb = (uint8_t)((im_sprites[1].x >> 8) & 1u);
+    uint8_t lo = im_sprites.x_lo[1];
+    uint8_t msb = (uint8_t)((im_sprites.x_msb >> 1) & 1u);
     uint8_t pose = im_state.agent_pose;
-    uint8_t off = (im_state.elev_dir & 0x80u) != 0u
-                      ? im_pose_right[pose]
-                      : (uint8_t)(0x17u - im_pose_left[pose]);
-    uint16_t sum = (uint16_t)lo + off;
+    uint8_t off;
+    uint16_t sum;
+    if (pose >= 28u) return 0u;
+    off = (im_state.elev_dir & 0x80u) != 0u
+              ? im_pose_right[pose]
+              : (uint8_t)(0x17u - im_pose_left[pose]);
+    sum = (uint16_t)lo + off;
     if (sum >= 0x0100u) {
         msb = 1u;
     }
@@ -2695,9 +3059,7 @@ uint16_t im_agent_right(void)
  * distance to sprites 4..7. */
 void im_check_room_collision(uint8_t overlap_mask)
 {
-    uint8_t active_threats = 0u;
     uint8_t mask = overlap_mask;
-    uint8_t i;
     uint8_t cy;
     uint8_t cx2;
     uint8_t orb_cy;
@@ -2710,13 +3072,7 @@ void im_check_room_collision(uint8_t overlap_mask)
         im_state.room_mode == 0x11u || im_state.room_mode == 0x1bu) {
         return;
     }
-    if ((im_sprites[0].flags & IM_SPR_ENABLED) != 0u) active_threats |= 0x01u;
-    for (i = 4u; i < 8u; ++i) {
-        if ((im_sprites[i].flags & IM_SPR_ENABLED) != 0u) {
-            active_threats |= (uint8_t)(1u << i);
-        }
-    }
-    if (active_threats == 0u) {
+    if ((im_sprites.enabled & 0xf1u) == 0u) {
         return;
     }
     if (im_state.jump_state != 0xffu) {
@@ -2744,20 +3100,20 @@ void im_check_room_collision(uint8_t overlap_mask)
     cx2 = (uint8_t)(((uint16_t)(im_agent_left() >> 1) + (im_agent_right() >> 1)) >> 1);
 
     /* Manhattan distance from orb (sprite 0) center to agent center. */
-    orb_cy = (uint8_t)(im_sprites[0].y + 8u);
+    orb_cy = (uint8_t)(im_sprites.y[0] + 8u);
     dy = orb_cy >= cy ? (uint8_t)(orb_cy - cy) : (uint8_t)(cy - orb_cy);
-    orb_cx2 = (uint8_t)((uint8_t)(im_sprites[0].x >> 1) + 6u);
+    orb_cx2 = (uint8_t)(im_spr_x_half(0u) + 6u);
     dx2 = orb_cx2 >= cx2 ? (uint8_t)(orb_cx2 - cx2) : (uint8_t)(cx2 - orb_cx2);
 
     if (dx2 >= 0x80u) {
         im_state.orb_active = 0xffu;
-        im_sprites[0].flags &= (uint8_t)~IM_SPR_ENABLED;
+        im_sprites.enabled &= 0xfeu;
         return;
     }
     dist = (uint16_t)((uint16_t)(dx2 << 1) + dy);
     if (dist >= 0x40u) {
         im_state.orb_active = 0xffu;
-        im_sprites[0].flags &= (uint8_t)~IM_SPR_ENABLED;
+        im_sprites.enabled &= 0xfeu;
         return;
     }
 
@@ -2772,15 +3128,20 @@ void im_check_room_collision(uint8_t overlap_mask)
         }
         for (;;) {
             uint8_t r_idx = (uint8_t)(4u + r_cnt);
-            uint8_t r_cy = (uint8_t)(im_sprites[r_idx].y + 9u);
-            uint8_t r_dy = r_cy >= orb_cy ? (uint8_t)(r_cy - orb_cy) : (uint8_t)(orb_cy - r_cy);
-            uint8_t r_cx2 = (uint8_t)((uint8_t)(im_sprites[r_idx].x >> 1) + 6u);
-            uint8_t r_dx2 = r_cx2 >= orb_cx2 ? (uint8_t)(r_cx2 - orb_cx2) : (uint8_t)(orb_cx2 - r_cx2);
+            uint8_t r_cy;
+            uint8_t r_dy;
+            uint8_t r_cx2;
+            uint8_t r_dx2;
+            if (r_idx >= 8u) break;
+            r_cy = (uint8_t)(im_sprites.y[r_idx] + 9u);
+            r_dy = r_cy >= orb_cy ? (uint8_t)(r_cy - orb_cy) : (uint8_t)(orb_cy - r_cy);
+            r_cx2 = (uint8_t)(im_spr_x_half(r_idx) + 6u);
+            r_dx2 = r_cx2 >= orb_cx2 ? (uint8_t)(r_cx2 - orb_cx2) : (uint8_t)(orb_cx2 - r_cx2);
             if (r_dx2 < 0x80u) {
                 uint16_t r_dist = (uint16_t)((uint16_t)(r_dx2 << 1) + r_dy);
                 if (r_dist < dist) {
                     im_state.orb_active = 0xffu;
-                    im_sprites[0].flags &= (uint8_t)~IM_SPR_ENABLED;
+                    im_sprites.enabled &= 0xfeu;
                     return;
                 }
             }
@@ -2793,6 +3154,1503 @@ void im_check_room_collision(uint8_t overlap_mask)
         im_state.timeout = 0x01u;
         im_state.jump_state = 0x00u;
         im_state.orb_active = 0xffu;
+    }
+}
+
+/* $8D05..$8D5C: Somersault jump sprite Y/X deltas (poses $10..$1B) and
+ * 28-pose agent sprite image pointer table ($8D41). */
+static const uint8_t im_jump_dy1[12] = {
+    0x00u, 0x0cu, 0xfeu, 0x01u, 0x00u, 0x00u, 0x01u, 0x00u,
+    0xffu, 0xf8u, 0xfdu, 0x00u
+};
+static const uint8_t im_jump_dy2[12] = {
+    0x00u, 0x00u, 0xfeu, 0x01u, 0x01u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u
+};
+static const uint8_t im_jump_dy3[12] = {
+    0x00u, 0x00u, 0x10u, 0x01u, 0x03u, 0x00u, 0x01u, 0x00u,
+    0xffu, 0xf8u, 0xf4u, 0x00u
+};
+static const uint8_t im_jump_dx12[12] = {
+    0xfeu, 0x07u, 0x07u, 0x0cu, 0x03u, 0x06u, 0x07u, 0x08u,
+    0x0cu, 0x02u, 0x06u, 0x08u
+};
+static const uint8_t im_jump_dx3[12] = {
+    0xfeu, 0x07u, 0xffu, 0x0cu, 0x0bu, 0x06u, 0x07u, 0x08u,
+    0x0cu, 0x02u, 0x06u, 0x08u
+};
+static const uint8_t im_pose_spr_img[28] = {
+    0x80u, 0x84u, 0x88u, 0x8cu, 0x90u, 0x94u, 0x98u, 0x80u,
+    0x84u, 0x88u, 0x8cu, 0x90u, 0x94u, 0x98u, 0x9cu, 0x9fu,
+    0xbdu, 0xbau, 0xb7u, 0xb4u, 0xb2u, 0xb0u, 0xaeu, 0xacu,
+    0xaau, 0xa8u, 0xa5u, 0xa2u
+};
+
+/* $8CC3..$8D04: Probe tile at 9-bit sprite X (x9) and 8-bit sprite Y (y).
+ * Returns 1 if solid ($45..$51: platform, wall, or lift), 0 otherwise.
+ * Also outputs the tile byte and 40x25 screen offset when in bounds. */
+uint8_t im_tile_solid(uint16_t x9, uint8_t y, uint8_t *out_tile, uint16_t *out_off)
+{
+    uint8_t row;
+    uint8_t hx;
+    uint8_t col;
+    uint16_t off;
+    uint8_t tile;
+
+    if (y < 0x32u) {
+        return 0u;
+    }
+    row = (uint8_t)((uint8_t)(y - 0x32u) >> 3);
+    hx = (uint8_t)(x9 >> 1);
+    if (hx < 0x0cu) {
+        return 0u;
+    }
+    col = (uint8_t)((uint8_t)(hx - 0x0cu) >> 2);
+    if (col >= 40u) {
+        return 0u;
+    }
+    off = (uint16_t)((uint16_t)row * 40u + (uint16_t)col);
+    tile = im_screen[off];
+    if (out_tile) *out_tile = tile;
+    if (out_off) *out_off = off;
+    return (uint8_t)((tile >= 0x45u && tile < 0x52u) ? 1u : 0u);
+}
+
+/* $87D3..$87EA: Sync agent shadow coords ($2C..$32) into logical sprites 1..3. */
+void im_agent_sync_pos(void)
+{
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        im_sprites.x_lo[1u + i] = im_state.agent_x_lo[i];
+        im_sprites.y[1u + i] = im_state.agent_y[i];
+    }
+    im_sprites.x_msb = (uint8_t)((im_sprites.x_msb & 0xf1u) | im_state.agent_x_msb);
+}
+
+/* $8AEF..$8B1F: Subtract dx from all three agent sprites' 9-bit X. */
+static void im_agent_sub_x(uint8_t dx)
+{
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        uint8_t bit = (uint8_t)(0x02u << i);
+        if (im_state.agent_x_lo[i] < dx) {
+            im_state.agent_x_msb &= (uint8_t)~bit;
+        }
+        im_state.agent_x_lo[i] = (uint8_t)(im_state.agent_x_lo[i] - dx);
+    }
+    im_agent_sync_pos();
+}
+
+/* $8B21..$8B50: Add dx to all three agent sprites' 9-bit X. */
+static void im_agent_add_x(uint8_t dx)
+{
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        uint8_t bit = (uint8_t)(0x02u << i);
+        uint16_t sum = (uint16_t)im_state.agent_x_lo[i] + (uint16_t)dx;
+        if (sum > 0xffu) {
+            im_state.agent_x_msb |= bit;
+        }
+        im_state.agent_x_lo[i] = (uint8_t)sum;
+    }
+    im_agent_sync_pos();
+}
+
+/* $8B51..$8B5E: Subtract dy from all three agent sprites' Y. */
+static void im_agent_sub_y(uint8_t dy)
+{
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        im_state.agent_y[i] = (uint8_t)(im_state.agent_y[i] - dy);
+    }
+    im_agent_sync_pos();
+}
+
+/* $8B5F..$8B6B: Add dy to all three agent sprites' Y. */
+static void im_agent_add_y(uint8_t dy)
+{
+    uint8_t i;
+    for (i = 0u; i < 3u; ++i) {
+        im_state.agent_y[i] = (uint8_t)(im_state.agent_y[i] + dy);
+    }
+    im_agent_sync_pos();
+}
+
+/* $8731..$8761: Update agent sprites 1..3 images, enable bit 2, and H-flip flag. */
+void im_agent_sync_sprites(void)
+{
+    uint8_t pose = im_state.agent_pose;
+    uint8_t img = im_pose_spr_img[pose];
+
+    im_agent_sync_pos();
+    if (pose >= 0x14u && pose < 0x1au) {
+        im_sprites.enabled &= 0xfbu;
+    } else {
+        im_sprites.image[2] = img;
+        im_sprites.enabled |= 0x04u;
+        ++img;
+    }
+    im_sprites.image[3] = img;
+    ++img;
+    if (pose >= 0x07u && pose < 0x0eu) {
+        ++img;
+    }
+    im_sprites.image[1] = img;
+    if ((im_state.elev_dir & 0x80u) != 0u) {
+        im_sprites.flip_x |= 0x0eu;
+    } else {
+        im_sprites.flip_x &= 0xf1u;
+    }
+}
+
+/* $AEB0..$AEC4: Foot-support tile probe offset from agent left X. */
+static uint8_t im_floor_probe(uint16_t lx, uint8_t fy, uint8_t off_left, uint8_t off_right)
+{
+    uint8_t off = ((im_state.elev_dir & 0x80u) != 0u) ? off_left : off_right;
+    return im_tile_solid((uint16_t)(lx + off), fy, 0, 0);
+}
+
+/* $AE36..$AEAF: Check floor support beneath the agent's feet; increments
+ * fall_timer ($41) if unsupported, clears fall_timer/fall_wall_hit if landed. */
+void im_agent_check_floor(void)
+{
+    uint8_t fy = (uint8_t)(im_agent_bottom() - 1u);
+    uint16_t lx = im_agent_left();
+    uint8_t pose = im_state.agent_pose;
+    uint8_t supported = 0u;
+
+    if (pose == 0x00u || pose == 0x07u) {
+        supported = im_floor_probe(lx, fy, 5u, 8u);
+    } else if (pose == 0x06u || pose == 0x0du) {
+        supported = im_floor_probe(lx, fy, 9u, 3u);
+    } else if (pose == 0x0eu) {
+        supported = im_floor_probe(lx, fy, 5u, 6u);
+        if (supported == 0u) {
+            supported = im_floor_probe(lx, fy, 9u, 2u);
+        }
+    } else if (pose == 0x10u) {
+        supported = im_floor_probe(lx, fy, 7u, 8u);
+        if (supported == 0u) {
+            supported = im_floor_probe(lx, fy, 13u, 2u);
+        }
+    } else {
+        return;
+    }
+
+    if (supported != 0u) {
+        im_state.fall_timer = 0u;
+        im_state.fall_wall_hit = 0u;
+        return;
+    }
+
+    /* Doorway edge grace zones ($AE8D..$AEA5) */
+    if ((im_state.elev_dir & 0x80u) == 0u) {
+        if (im_agent_right() >= 0x0160u) {
+            im_state.fall_timer = 0u;
+            im_state.fall_wall_hit = 0u;
+            return;
+        }
+    } else {
+        if (lx < 0x0018u) {
+            im_state.fall_timer = 0u;
+            im_state.fall_wall_hit = 0u;
+            return;
+        }
+    }
+    im_state.fall_timer = (uint8_t)(im_state.fall_timer + 1u);
+}
+
+/* $8AA8..$8ACA / $8ACB..$8AED: Dual vertical probe for side wall collision. */
+static uint8_t im_side_probe(uint8_t hx, uint8_t mid_y)
+{
+    uint16_t x9 = (uint16_t)((uint16_t)hx << 1);
+    if (im_tile_solid(x9, mid_y, 0, 0) != 0u) {
+        return 1u;
+    }
+    if (im_state.agent_pose >= 0x14u && im_state.agent_pose < 0x19u) {
+        return 0u;
+    }
+    return im_tile_solid(x9, (uint8_t)(mid_y - 8u), 0, 0);
+}
+
+/* Shared horizontal/vertical swept tile probe helpers for im_agent_collide_tiles. */
+static uint8_t im_sweep_probe(uint8_t *pos, uint8_t dist, uint8_t step,
+                              uint8_t neg, uint8_t is_vert, uint8_t other)
+{
+    uint8_t steps = is_vert ? (uint8_t)(dist >> 3) : (uint8_t)(dist >> 2);
+    uint8_t rem = is_vert ? (uint8_t)(dist & 7u) : (uint8_t)(dist & 3u);
+    uint16_t mx9 = (uint16_t)(((uint16_t)other << 1) | 1u);
+    uint8_t p = *pos;
+    uint8_t hit;
+    while (steps != 0u) {
+        p = neg ? (uint8_t)(p - step) : (uint8_t)(p + step);
+        hit = is_vert ? im_tile_solid(mx9, p, 0, 0) : im_side_probe(p, other);
+        if (hit != 0u) {
+            *pos = p;
+            return 1u;
+        }
+        --steps;
+    }
+    p = neg ? (uint8_t)(p - rem) : (uint8_t)(p + rem);
+    *pos = p;
+    return is_vert ? im_tile_solid(mx9, p, 0, 0) : im_side_probe(p, other);
+}
+
+/* $88F7..$8AA7: Swept tile collision resolution for both corridor clamping
+ * (in_room == 0) and 4-sided in-room solid tile resolution (in_room != 0). */
+void im_agent_collide_tiles(uint8_t prev_lx, uint8_t prev_rx,
+                            uint8_t prev_top, uint8_t prev_bot)
+{
+    uint8_t cur_top;
+    uint8_t cur_bot;
+    uint8_t mid_y;
+    uint8_t cur_lx;
+    uint8_t cur_rx;
+    uint8_t mid_x;
+
+    if (im_state.in_room == 0u) {
+        if ((im_state.elev_dir & 0x80u) == 0u) {
+            if (im_state.corr_row[0] != 0x0bu) {
+                uint16_t rx = im_agent_right();
+                if (rx >= 0x00c7u && rx < 0x0100u) {
+                    im_agent_sub_x((uint8_t)(rx - 0xc7u));
+                }
+            }
+        } else {
+            if (im_state.corr_row[1] != 0x0bu) {
+                uint16_t lx = im_agent_left();
+                if (lx < 0x00a8u) {
+                    im_agent_add_x((uint8_t)(0xa8u - lx));
+                }
+            }
+        }
+        return;
+    }
+
+    cur_top = im_agent_top();
+    cur_bot = (uint8_t)(im_agent_bottom() - 2u);
+    mid_y = (uint8_t)(cur_top + (uint8_t)((uint8_t)(cur_bot - cur_top) >> 1));
+    cur_lx = (uint8_t)(im_agent_left() >> 1);
+    cur_rx = (uint8_t)(im_agent_right() >> 1);
+    mid_x = (uint8_t)(cur_lx + (uint8_t)((uint8_t)(cur_rx - cur_lx) >> 1));
+
+    /* 1. Rightward sweep ($896A..$89B2) */
+    if (cur_rx >= prev_rx &&
+        im_sweep_probe(&prev_rx, (uint8_t)(cur_rx - prev_rx), 4u, 0u, 0u, mid_y) != 0u) {
+        uint8_t back = (uint8_t)(cur_rx - (uint8_t)((prev_rx & 0xfcu) - 1u));
+        im_agent_sub_x((uint8_t)(back << 1));
+        mid_x = (uint8_t)(mid_x - back);
+    }
+
+    /* 2. Leftward sweep ($89B3..$89FC) */
+    if (prev_lx >= cur_lx &&
+        im_sweep_probe(&prev_lx, (uint8_t)(prev_lx - cur_lx), 4u, 1u, 0u, mid_y) != 0u) {
+        uint8_t fwd = (uint8_t)((uint8_t)((prev_lx & 0xfcu) + 4u) - cur_lx);
+        im_agent_add_x((uint8_t)((uint8_t)(fwd << 1) + 1u));
+        mid_x = (uint8_t)(mid_x + fwd);
+    }
+
+    /* 3. Upward ceiling sweep ($89FD..$8A56) */
+    if (prev_top >= cur_top &&
+        im_sweep_probe(&prev_top, (uint8_t)(prev_top - cur_top), 8u, 1u, 1u, mid_x) != 0u) {
+        uint8_t push = (uint8_t)((uint8_t)(((uint8_t)(prev_top + 6u) & 0xf8u) + 2u) - cur_top);
+        cur_bot = (uint8_t)(cur_bot + push);
+        im_agent_add_y(push);
+    }
+
+    /* 4. Downward floor sweep ($8A57..$8AA7) */
+    if (cur_bot >= prev_bot &&
+        im_sweep_probe(&prev_bot, (uint8_t)(cur_bot - prev_bot), 8u, 0u, 1u, mid_x) != 0u) {
+        uint8_t floor_y = (uint8_t)(((uint8_t)(prev_bot - 10u) | 7u) + 2u);
+        im_agent_sub_y((uint8_t)(cur_bot - floor_y));
+    }
+}
+
+/* Signed 8-bit X delta applied to one agent sprite slot (0..2). */
+static void im_agent_shift_slot_x(uint8_t slot, uint8_t bit, uint8_t dx)
+{
+    uint8_t cur;
+    if (slot >= 3u) return;
+    cur = im_state.agent_x_lo[slot];
+    if ((dx & 0x80u) != 0u) {
+        uint8_t mag = (uint8_t)(0u - dx);
+        if (cur < mag) {
+            im_state.agent_x_msb ^= bit;
+        }
+        im_state.agent_x_lo[slot] = (uint8_t)(cur - mag);
+    } else {
+        uint8_t nxt = (uint8_t)(cur + dx);
+        if (nxt < cur) {
+            im_state.agent_x_msb ^= bit;
+        }
+        im_state.agent_x_lo[slot] = nxt;
+    }
+}
+
+/* $8857..$88F6: Apply running horizontal velocity or somersault jump arc. */
+static void im_agent_apply_motion(void)
+{
+    if (im_state.agent_pose < 0x10u) {
+        uint8_t vx = im_state.agent_vx;
+        if (vx != 0u) {
+            if ((vx & 0x80u) != 0u) {
+                im_agent_sub_x((uint8_t)(0u - vx));
+            } else {
+                im_agent_add_x(vx);
+            }
+        }
+        return;
+    }
+
+    {
+        uint8_t idx = (uint8_t)(im_state.agent_pose - 0x10u);
+        uint8_t dx3;
+        uint8_t dx12;
+        if (idx >= 12u) return;
+        dx3 = im_jump_dx3[idx];
+        dx12 = im_jump_dx12[idx];
+
+        im_state.agent_y[0] = (uint8_t)(im_state.agent_y[0] + im_jump_dy1[idx]);
+        im_state.agent_y[1] = (uint8_t)(im_state.agent_y[1] + im_jump_dy2[idx]);
+        im_state.agent_y[2] = (uint8_t)(im_state.agent_y[2] + im_jump_dy3[idx]);
+
+        if ((im_state.elev_dir & 0x80u) != 0u) {
+            dx3 = (uint8_t)(0u - dx3);
+            dx12 = (uint8_t)(0u - dx12);
+        }
+
+        im_agent_shift_slot_x(2u, 0x08u, dx3);
+        im_agent_shift_slot_x(0u, 0x02u, dx12);
+        im_agent_shift_slot_x(1u, 0x04u, dx12);
+        im_agent_sync_pos();
+        im_state.footstep_sfx = 0u;
+    }
+}
+
+/* $8B6C..$8C45: Check doorway thresholds for entering/exiting rooms. */
+static uint8_t im_check_doorways(uint8_t raster)
+{
+    if ((im_state.elev_dir & 0x80u) == 0u) {
+        /* Facing right: check right edge >= 0x164 ($B2 * 2) */
+        if ((uint8_t)(im_agent_right() >> 1) < 0xb2u) {
+            return 0u;
+        }
+        if (im_state.in_room == 0u) {
+            uint8_t gidx = (uint8_t)(im_room_grid_index() + 1u);
+            uint8_t rid = im_room_grid[gidx];
+            im_build_room(rid, 0u);
+            im_room_curtain_finish();
+            im_state.jump_state = 0xffu;
+            if (rid != 0x11u && rid != 0x1bu && rid != 0x14u && rid != 0x07u &&
+                im_state.hours_elapsed != 0u) {
+                im_state.hours_elapsed = 0u;
+                im_state.speech_req = 2u; /* Phrase 1: "Stay awhile, stay forever!" */
+            }
+            return 1u;
+        }
+        /* Exiting right door of a room back to elevator */
+        im_state.elev_x = (uint8_t)(im_state.elev_x + 0x10u);
+        im_state.exit_side = 1u;
+        im_state.agent_x_msb = 0x00u;
+        im_state.agent_x_lo[0] = 0x08u;
+        im_state.agent_x_lo[1] = 0x08u;
+        im_state.agent_x_lo[2] = 0x08u;
+    } else {
+        /* Facing left: check left edge < 0x10 ($08 * 2) */
+        if ((uint8_t)(im_agent_left() >> 1) >= 0x08u) {
+            return 0u;
+        }
+        if (im_state.in_room == 0u) {
+            uint8_t gidx = im_room_grid_index();
+            uint8_t rid = im_room_grid[gidx];
+            im_state.elev_x = (uint8_t)(im_state.elev_x - 0x10u);
+            im_build_room(rid, 1u);
+            im_room_curtain_finish();
+            im_state.jump_state = 0xffu;
+            return 1u;
+        }
+        /* Exiting left door of a room back to elevator */
+        im_state.exit_side = 0u;
+        im_state.agent_x_msb = 0x0eu;
+        im_state.agent_x_lo[0] = 0x51u;
+        im_state.agent_x_lo[1] = 0x51u;
+        im_state.agent_x_lo[2] = 0x51u;
+    }
+
+    /* Common room-to-elevator transition ($8C03..$8C42) */
+    {
+        uint8_t b2 = (uint8_t)(im_room_grid_index() + im_state.entry_side);
+        im_mark_minimap_room(im_state.exit_side);
+        if (im_state.exit_side != im_state.entry_side) {
+            uint8_t r = im_room_grid[b2];
+            if (r >= 0x08u && r < 0x10u) {
+                if (((r & 1u) ^ im_state.entry_side) != 0u) {
+                    im_state.elev_y = (uint8_t)(im_state.elev_y - 4u);
+                } else {
+                    im_state.elev_y = (uint8_t)(im_state.elev_y + 4u);
+                }
+            }
+        }
+        im_return_to_elevator(raster);
+        im_room_curtain_finish();
+        im_agent_sync_sprites();
+        return 1u;
+    }
+}
+
+/* $95DA..$9707: Handle agent death (10-min penalty + reset room entities & agent
+ * back to the entry doorway). */
+void im_agent_respawn(void)
+{
+    const uint8_t *ep;
+
+    if (im_state.timeout == 0xffu) {
+        return; /* Game over (6:00 reached) */
+    }
+    if (im_state.in_room == 0u) {
+        im_state.timeout = 0u;
+        return;
+    }
+    if (im_state.timeout == 0x02u) {
+        im_state.speech_req = 8u; /* Phrase 7: falling scream */
+    }
+
+    /* Re-locate entry coords, robots, and orb in the current room descriptor */
+    im_heap_p = im_room_heap + im_room_ptrs[im_state.room_mode & 0x1fu] + 4u;
+    while (im_heap_next() != 0xffu) {} /* skip platforms */
+    while (im_heap_next() != 0xffu) {} /* skip doors */
+    ep = im_heap_p;
+    im_heap_p += 6u;
+
+    /* Reset robots ($A68B) and orb ($A714), then agent ($ABDB) */
+    im_load_room_robots_and_orb(1u);
+    im_load_agent_entry(ep, im_state.entry_side, 0u);
+
+    im_state.jump_state = 0xffu;
+    im_state.agent_pose = 0x0eu;
+    im_state.fall_timer = 0u;
+    im_state.fall_wall_hit = 0u;
+    im_state.search_idx = 0xffu;
+    im_sprite_defaults();
+    im_agent_sync_sprites();
+    im_state.timeout = 0u;
+    im_state.fire_action = 0u;
+    im_state.fire_held = 1u;
+    im_clock_add_minutes(0x10u);
+    im_sprites.enabled |= 0x0eu;
+}
+
+/* $8609..$8726: Main per-frame agent movement, falling, running, somersault,
+ * tile collision, and doorway transitions. */
+void im_agent_step(uint8_t joy_mask, uint8_t raster)
+{
+    if (im_state.timeout != 0u) {
+        im_agent_respawn();
+        return;
+    }
+
+    /* Falling path ($861B..$86ED) */
+    if (im_state.fall_timer != 0u) {
+        uint8_t dy = (uint8_t)((im_state.fall_timer >> 3) + 2u);
+        if (dy >= 9u) dy = 8u;
+        im_agent_add_y(dy);
+
+        if (im_state.fall_wall_hit == 0u) {
+            uint8_t fy;
+            uint16_t lx;
+            uint8_t tile = 0u;
+            if ((im_state.elev_dir & 0x80u) == 0u) {
+                im_agent_add_x(1u);
+            } else {
+                im_agent_sub_x(1u);
+            }
+            fy = (uint8_t)(im_agent_bottom() - 2u);
+            lx = im_agent_left();
+            if (lx < 0x0018u || (im_tile_solid(lx, fy, &tile, 0) != 0u &&
+                                 (tile == 0x47u || tile == 0x48u))) {
+                uint8_t push = (uint8_t)(((uint8_t)(lx & 0xf8u) + 8u) - (uint8_t)lx);
+                im_agent_add_x(push);
+                im_state.fall_wall_hit = 1u;
+            } else {
+                uint16_t rx = im_agent_right();
+                if (im_tile_solid(rx, fy, &tile, 0) != 0u &&
+                    (tile == 0x47u || tile == 0x48u)) {
+                    uint8_t push = (uint8_t)((rx & 7u) + 1u);
+                    im_agent_sub_x(push);
+                    im_state.fall_wall_hit = 1u;
+                }
+            }
+        }
+
+        im_agent_check_floor();
+        if (im_state.fall_timer != 0u) {
+            im_agent_sync_pos();
+            if (im_agent_bottom() >= 0xf8u) {
+                im_state.timeout = 0x02u;
+                im_state.fall_timer = 0u;
+            }
+            return;
+        }
+        /* Landed on a platform: snap bottom to platform top ($86AC..$86C4) */
+        {
+            uint8_t bot = im_agent_bottom();
+            uint8_t snap = (uint8_t)(((uint8_t)(bot - 2u) & 0xf8u) | 0x03u);
+            im_agent_sub_y((uint8_t)(bot - snap));
+        }
+        return;
+    }
+
+    /* Ground / somersault path ($86EE..$8726) */
+    if (im_state.tick_aux < im_state.speed_val) {
+        return;
+    }
+    im_state.tick_aux = 0u;
+
+    {
+        uint8_t prev_top = im_agent_top();
+        uint8_t prev_bot = (uint8_t)(im_agent_bottom() - 2u);
+        uint8_t prev_lx = (uint8_t)(im_agent_left() >> 1);
+        uint8_t prev_rx = (uint8_t)(im_agent_right() >> 1);
+
+        /* $87EB: Read left/right input when not somersaulting */
+        if (im_state.agent_pose < 0x10u) {
+            uint8_t lr = (uint8_t)(joy_mask & (IM_JOY_LEFT | IM_JOY_RIGHT));
+            if (lr == 0u || lr == (IM_JOY_LEFT | IM_JOY_RIGHT)) {
+                im_state.agent_pose = 0x0eu;
+                im_state.agent_vx = 0u;
+            } else if ((lr & IM_JOY_RIGHT) != 0u) {
+                im_state.elev_dir = 0x01u;
+                im_state.agent_vx = 0x05u;
+            } else {
+                im_state.elev_dir = 0x80u;
+                im_state.agent_vx = 0xfbu;
+            }
+        }
+
+        /* $8857: Apply horizontal velocity or somersault delta */
+        im_agent_apply_motion();
+
+        /* $8815: Advance pose / start or finish somersault */
+        if (im_state.agent_pose < 0x10u) {
+            if (im_state.fire_action != 0u) {
+                im_state.fire_action = 0u;
+                im_state.agent_pose = 0x1bu;
+                im_state.footstep_sfx = 0u;
+            } else if (im_state.agent_pose == 0x0eu) {
+                if (im_state.agent_vx != 0u) {
+                    im_state.agent_pose = 0x0du;
+                }
+            } else {
+                if (im_state.agent_pose == 0u) {
+                    im_state.agent_pose = 0x0du;
+                } else {
+                    im_state.agent_pose = (uint8_t)(im_state.agent_pose - 1u);
+                }
+            }
+        } else {
+            im_state.agent_pose = (uint8_t)(im_state.agent_pose - 1u);
+            if (im_state.agent_pose < 0x10u) {
+                uint8_t lr = (uint8_t)(joy_mask & (IM_JOY_LEFT | IM_JOY_RIGHT));
+                im_state.agent_pose = (lr != 0u) ? 0x0du : 0x0eu;
+            }
+        }
+
+        /* $88F7: Swept tile collision */
+        im_agent_collide_tiles(prev_lx, prev_rx, prev_top, prev_bot);
+
+        /* $8B6C: Doorway room entry / exit */
+        if (im_check_doorways(raster) != 0u) {
+            return;
+        }
+
+        /* $8E5F: Elevator cab sprite X tracking */
+        if (im_state.in_room == 0u) {
+            im_sprites.x_msb &= 0xfeu;
+            if ((im_state.agent_x_msb & 0x02u) != 0u || im_state.agent_x_lo[0] >= 0xacu) {
+                im_sprites.x_lo[0] = 0xcau;
+            } else {
+                im_sprites.x_lo[0] = 0xa0u;
+            }
+        }
+
+        /* $8727: Sync logical sprites */
+        im_agent_sync_sprites();
+    }
+}
+
+/* $AC81..$AE1B: Move a lift shaft up/down to its next stop when the standing
+ * agent presses Up or Down on a lift platform. */
+uint8_t im_lift_step(uint8_t joy_mask)
+{
+    uint8_t arow;
+    uint8_t acol;
+    uint8_t *p;
+
+    if (im_state.in_room == 0u || im_state.agent_pose != 0x0eu) {
+        return 0u;
+    }
+    arow = (uint8_t)((uint8_t)(im_agent_bottom() - 0x32u) >> 3);
+    acol = (uint8_t)((uint8_t)((uint8_t)(im_agent_left() >> 1) - 0x0bu) >> 2);
+
+    p = im_room_heap + im_state.lift_desc_off;
+    while ((*p & 0x80u) == 0u) {
+        uint8_t lrow = p[0];
+        uint8_t lcol = p[1];
+        uint8_t lcnt = p[2];
+        uint8_t k;
+        uint8_t match = 0u;
+        uint8_t r = lrow;
+        for (k = 0u; k <= lcnt; ++k) {
+            if (r == arow) {
+                match = 1u;
+                break;
+            }
+            r = (uint8_t)(r - 6u);
+        }
+        if (match != 0u && acol >= lcol && acol <= (uint8_t)(lcol + 1u)) {
+            uint8_t stop_idx = p[3];
+            uint8_t up = (uint8_t)((joy_mask & IM_JOY_UP) != 0u);
+            uint8_t dn = (uint8_t)((joy_mask & IM_JOY_DOWN) != 0u);
+            uint8_t delta;
+            uint16_t off;
+            uint8_t s;
+            if (!up && !dn) {
+                im_state.lift_debounce = 0u;
+                im_state.invuln = 0u;
+                return 0u;
+            }
+            if (im_state.lift_debounce != 0u) return 0u;
+            im_state.lift_debounce = 1u;
+            if (up) {
+                delta = p[4u + stop_idx];
+                if ((delta & 0x80u) != 0u) {
+                    im_state.lift_debounce = 0u;
+                    return 0u;
+                }
+                p[3] = (uint8_t)(stop_idx + 1u);
+                p[0] = (uint8_t)(lrow - delta);
+            } else {
+                if (stop_idx == 0u) return 0u;
+                --stop_idx;
+                delta = p[4u + stop_idx];
+                p[3] = stop_idx;
+                p[0] = (uint8_t)(lrow + delta);
+            }
+            off = im_rowcol_off(lrow, lcol);
+            for (s = 0u; s < delta; ++s) {
+                im_draw_lift_stack(im_screen, off, lcnt, 1u);
+                if (up) {
+                    off = (uint16_t)(off - 40u);
+                    im_agent_sub_y(8u);
+                } else {
+                    off = (uint16_t)(off + 40u);
+                    im_agent_add_y(8u);
+                }
+                im_draw_lift_stack(im_screen, off, lcnt, 0u);
+            }
+            return 1u;
+        }
+        p += 2u;
+        while ((*p & 0x80u) == 0u) {
+            ++p;
+        }
+        ++p;
+    }
+    return 0u;
+}
+
+/* $9296 + $97F1..$99EE: Furniture search probe and frame-by-frame progress.
+ * Returns 1 while actively searching or when a search finishes. */
+uint8_t im_search_step(uint8_t joy_mask)
+{
+    uint8_t idx;
+    uint8_t *fp;
+
+    if ((joy_mask & IM_JOY_UP) == 0u) {
+        im_state.search_idx = 0xffu;
+        return 0u;
+    }
+
+    if (im_state.search_idx == 0xffu) {
+        uint8_t fy = (uint8_t)(im_agent_bottom() - 4u);
+        uint16_t fx = (uint16_t)((uint16_t)((uint8_t)(im_agent_left() >> 1) + 3u) << 1);
+        uint8_t tile = IM_BLANK_TILE;
+        uint16_t off = 0u;
+        uint16_t addr;
+        uint8_t fi = 0u;
+        uint8_t heap_i = 0u;
+
+        im_tile_solid(fx, fy, &tile, &off);
+        if (tile == IM_BLANK_TILE) {
+            return 0u;
+        }
+        addr = (uint16_t)(0x4000u + off);
+        fp = im_room_furn;
+        while (fp[0] != 0xffu) {
+            uint16_t bl = (uint16_t)(fp[0] | ((uint16_t)fp[1] << 8));
+            uint16_t br = (uint16_t)(fp[2] | ((uint16_t)fp[3] << 8));
+            if (addr >= bl && addr <= br) {
+                if (fp[4] == 0xffu) {
+                    im_state.terminal_req = 1u;
+                    return 1u;
+                }
+                if (fp[5] == 0xf0u) {
+                    return 0u; /* already searched */
+                }
+                im_state.search_idx = fi;
+                im_state.search_heap_off = heap_i;
+                break;
+            }
+            fp += 6u;
+            fi = (uint8_t)(fi + 6u);
+            heap_i = (uint8_t)(heap_i + 4u);
+        }
+        if (im_state.search_idx == 0xffu) {
+            return 0u;
+        }
+    }
+
+    idx = im_state.search_idx;
+    fp = im_room_furn + idx;
+    if (fp[4] > 0u) {
+        fp[4] = (uint8_t)(fp[4] - 1u);
+        if (fp[4] > 0u) {
+            return 1u;
+        }
+    }
+
+    /* Search completed ($98F1..$99EE)! */
+    {
+        uint8_t item = fp[5];
+        im_state.search_idx = 0xffu;
+        if (item == 0xfeu) {
+            im_state.control_req = 1u;
+            return 1u;
+        }
+        if (item == 0xfbu) {
+            im_state.simon_req = 1u;
+            return 1u;
+        }
+
+        /* Mark furniture searched ($F0) in room table and heap */
+        fp[5] = 0xf0u;
+        {
+            uint8_t *hp = im_room_heap + im_state.furn_desc_off;
+            uint8_t seen = 0u;
+            while ((*hp & 0x80u) == 0u) {
+                uint8_t fid = hp[2];
+                if (fid != 0x18u && fid != 0x19u) {
+                    if (seen == idx) {
+                        hp[3] = 0xf0u;
+                        (void)im_stamp_furniture(im_screen, hp[0], hp[1], fid, 1u, 0u);
+                        break;
+                    }
+                    seen = (uint8_t)(seen + 6u);
+                }
+                hp += 4u;
+            }
+        }
+
+        if (item == IM_ITEM_SNOOZE) {
+            im_state.codes_found = (uint8_t)(im_state.codes_found + 1u);
+            if (im_pocket_screen[0x0126u] < 0x89u) {
+                im_pocket_screen[0x0126u] = (uint8_t)(im_pocket_screen[0x0126u] + 1u);
+            }
+        } else if (item == IM_ITEM_LIFT) {
+            im_state.codes_found = (uint8_t)(im_state.codes_found + 1u);
+            if (im_pocket_screen[0x0133u] < 0x89u) {
+                im_pocket_screen[0x0133u] = (uint8_t)(im_pocket_screen[0x0133u] + 1u);
+            }
+        } else if (item < IM_PIECE_COUNT) {
+            uint8_t n = 0u;
+            im_state.pieces_found = (uint8_t)(im_state.pieces_found + 1u);
+            while (n < 46u && im_found_pieces[n] != 0xffu) {
+                ++n;
+            }
+            im_found_pieces[n] = item;
+            im_found_colors[n] = im_state.bg_color;
+            im_found_pieces[n + 1u] = 0xffu;
+        }
+    }
+    return 1u;
+}
+
+/* $7249..$7291: Complete per-frame in-room loop step. */
+void im_room_step(uint8_t joy_mask, uint8_t raster)
+{
+    if (im_state.fall_timer == 0u && im_state.agent_pose < 0x10u) {
+        if ((joy_mask & IM_JOY_UP) != 0u && im_state.agent_pose == 0x0eu) {
+            if (im_search_step(joy_mask) != 0u) {
+                im_lift_step(joy_mask);
+                if (im_state.in_room != 0u && im_state.fall_timer == 0u) {
+                    im_agent_check_floor();
+                }
+                return;
+            }
+        } else {
+            im_state.search_idx = 0xffu;
+        }
+
+        if ((joy_mask & IM_JOY_FIRE) != 0u) {
+            if (im_state.fire_held == 0u) {
+                im_state.fire_held = 1u;
+                im_state.fire_action = (uint8_t)(im_state.fire_action + 1u);
+            }
+        } else {
+            im_state.fire_held = 0u;
+        }
+    }
+    im_agent_step(joy_mask, raster);
+    im_lift_step(joy_mask);
+    if (im_state.in_room != 0u && im_state.fall_timer == 0u) {
+        im_agent_check_floor();
+    }
+}
+
+/* $8ECA..$9289: Execute one 60 Hz frame of the robot AI bytecode VM for all
+ * active robots in the current room (sprites 4..7 + plasma beam sprite 0).
+ * Caches active robot state in scalar registers during the VM step for compact
+ * 6502 code generation. */
+void im_robot_ai_tick(uint8_t raster)
+{
+    uint8_t r_idx;
+
+    im_state.robot_tick = (uint8_t)(im_state.robot_tick + 1u);
+    im_state.robot_turn_sfx = 0u;
+    im_state.robot_plasma = 0u;
+    im_state.robot_firing = 0u;
+
+    if (im_state.jump_state != 0xffu) {
+        if ((im_state.frame & 0x03u) == 0u) {
+            im_state.jump_state = (uint8_t)(im_state.jump_state + 1u);
+        }
+        return;
+    }
+    if ((im_state.robot_list_end & 0x80u) != 0u) {
+        return;
+    }
+
+    /* $9207: Pulse robot sprite color every 8 frames */
+    if (im_state.agent_dying == 0u) {
+        uint8_t col = ((im_state.frame & 0x08u) != 0u) ? im_state.robot_color_a : im_state.robot_color_b;
+        uint8_t i;
+        for (i = 4u; i < 8u; ++i) {
+            im_sprites.color[i] = col;
+        }
+    }
+
+    r_idx = 0u;
+    {
+        uint8_t tmp = im_state.robot_list_end;
+        while (tmp >= 6u && r_idx < 3u) {
+            tmp = (uint8_t)(tmp - 6u);
+            ++r_idx;
+        }
+    }
+
+    for (;;) {
+        uint8_t ri = (uint8_t)(r_idx & 3u);
+        uint8_t spr = (uint8_t)(4u + ri);
+        uint8_t r_pc = im_robots.pc[ri];
+        uint8_t r_flags = im_robots.flags[ri];
+        uint8_t r_op = im_robots.opcode[ri];
+        uint8_t r_tlo = im_robots.tile_lo[ri];
+        uint8_t r_thi = im_robots.tile_hi[ri];
+        uint8_t r_sub = im_robots.sub_x[ri];
+        uint8_t r_img = im_sprites.image[spr];
+        uint8_t r_xlo = im_sprites.x_lo[spr];
+        uint8_t r_y = im_sprites.y[spr];
+        uint8_t r_mask = im_bit_mask[spr];
+        uint8_t done_robot = 0u;
+        uint8_t guard = 0u;
+
+        while (done_robot == 0u && guard < 32u) {
+            ++guard;
+            if (r_op == 0xffu) {
+                r_op = im_robot_vm[r_pc++];
+            }
+
+            if ((r_op & 0x80u) != 0u) {
+                if ((r_op & 0x40u) != 0u) {
+                    /* $C0..$FF: 6-bit signed relative jump */
+                    uint8_t rel = (uint8_t)(r_op & 0x3fu);
+                    if ((r_op & 0x20u) != 0u) {
+                        rel |= 0xc0u;
+                    }
+                    r_pc = (uint8_t)(r_pc + rel);
+                    r_op = 0xffu;
+                } else if ((r_op & 0x20u) != 0u) {
+                    /* $A0..$BF: Wait/pause */
+                    if ((im_state.robot_tick & 0x03u) == 0u) {
+                        r_op = ((r_op & 0x1fu) == 0u) ? 0xffu : (uint8_t)(r_op - 1u);
+                    }
+                    done_robot = 1u;
+                } else if ((r_op & 0x10u) == 0u) {
+                    /* $80..$8F: Turn/move toward agent X ($905B..$909F) */
+                    uint8_t ax_h = im_spr_x_half(1u);
+                    uint8_t rx_h = (uint8_t)((r_xlo >> 1) | ((im_sprites.x_msb & r_mask) ? 0x80u : 0x00u));
+                    uint8_t new_op = (uint8_t)(r_op & 0x0fu);
+                    uint8_t want_img = 0xc0u;
+                    uint8_t turn_op = 0x65u;
+                    if (rx_h >= ax_h) {
+                        new_op |= 0x20u;
+                        want_img = 0xc6u;
+                        turn_op = 0x45u;
+                    }
+                    r_op = (r_img == want_img) ? new_op : turn_op;
+                } else if ((r_op & 0x08u) != 0u) {
+                    /* $98..$9F: Conditional skip ($8FD7..$9046) */
+                    uint8_t skip = 0u;
+                    if ((r_op & 0x04u) != 0u) {
+                        im_prng(raster);
+                        skip = (uint8_t)((im_state.rng_lo & 0x40u) != 0u);
+                    } else if ((r_op & 0x02u) == 0u) {
+                        skip = (uint8_t)(((r_flags >> 7) & 1u) == (r_op & 1u));
+                    } else {
+                        uint8_t rx_h = (uint8_t)((r_xlo >> 1) | ((im_sprites.x_msb & r_mask) ? 0x80u : 0x00u));
+                        uint8_t ax_h = im_spr_x_half(1u);
+                        uint8_t right_of = (uint8_t)(ax_h >= rx_h ? 1u : 0u);
+                        uint8_t facing_left = (uint8_t)(r_img >= 0xc3u ? 1u : 0u);
+                        uint8_t dy = (r_y >= im_sprites.y[3])
+                            ? (uint8_t)(r_y - im_sprites.y[3])
+                            : (uint8_t)(im_sprites.y[3] - r_y);
+                        uint8_t in_sight = (uint8_t)((right_of ^ facing_left) && (dy < 0x14u) ? 1u : 0u);
+                        skip = (uint8_t)((in_sight ^ (r_op & 1u)) != 0u);
+                    }
+                    if (skip) {
+                        ++r_pc;
+                    }
+                    r_op = 0xffu;
+                } else if ((r_op & 0x04u) == 0u) {
+                    /* $90..$93: Set speed in low 2 bits of flags */
+                    r_flags = (uint8_t)((r_flags & 0xfcu) | (r_op & 0x03u));
+                    r_op = 0xffu;
+                    done_robot = 1u;
+                } else {
+                    /* $94..$97: Fire plasma beam ($8F3D..$8FD6) */
+                    im_state.robot_firing = (uint8_t)(im_state.robot_firing + 1u);
+                    if ((im_state.frame & 0x1fu) == 0u) {
+                        --r_op;
+                        if (r_op < 0x94u) {
+                            r_op = 0xffu;
+                            done_robot = 1u;
+                        }
+                    }
+                    if (done_robot == 0u && (im_state.frame & 0x03u) == ri) {
+                        if (r_img != 0xc0u && r_img != 0xc6u) {
+                            r_op = 0xffu;
+                        } else {
+                            uint8_t d = (r_img == 0xc0u) ? 0x09u : 0xeau;
+                            uint8_t rx_h = (uint8_t)((r_xlo >> 1) | ((im_sprites.x_msb & r_mask) ? 0x80u : 0x00u));
+                            uint8_t bx_h = (uint8_t)(rx_h + d);
+                            im_state.robot_plasma = (uint8_t)(im_state.robot_plasma + 1u);
+                            im_sprites.x_lo[0] = (uint8_t)((bx_h << 1) | (r_xlo & 1u));
+                            if ((bx_h & 0x80u) != 0u) {
+                                im_sprites.x_msb |= 0x01u;
+                            } else {
+                                im_sprites.x_msb &= 0xfeu;
+                            }
+                            im_sprites.y[0] = r_y;
+                            im_sprites.image[0] = (uint8_t)((im_prng(raster) & 0x03u) + 0x14u);
+                            im_sprites.color[0] = ((im_state.frame & 0x04u) != 0u) ? 0x01u : 0x06u;
+                            im_sprites.expand_x |= 0x01u;
+                            im_sprites.enabled |= 0x01u;
+                            im_sprites.multicolor &= 0xfeu;
+                        }
+                    }
+                    done_robot = 1u;
+                }
+            } else if ((r_op & 0x40u) != 0u) {
+                /* $40..$7F: Turn sprite animation ($90AC..$90F0) */
+                im_state.robot_turn_sfx = (uint8_t)(im_state.robot_turn_sfx + 1u);
+                if ((im_state.robot_tick & 0x03u) == 0u) {
+                    uint8_t turn_right = (uint8_t)((r_op & 0x20u) != 0u);
+                    r_op = ((r_op & 0x1fu) == 0u) ? 0xffu : (uint8_t)(r_op - 1u);
+                    if (turn_right) {
+                        if (r_img == 0xc0u) r_op = 0xffu;
+                        else --r_img;
+                    } else {
+                        if (r_img == 0xc6u) r_op = 0xffu;
+                        else ++r_img;
+                    }
+                }
+                done_robot = 1u;
+            } else {
+                /* $00..$3F: Patrol move along platform ($90F1..$9205) */
+                uint8_t spd = (uint8_t)(r_flags & 0x03u);
+                uint8_t step_px = 0u;
+                uint8_t skip_move = 0u;
+                uint8_t go_left = (uint8_t)((r_op & 0x20u) != 0u);
+
+                r_op = ((r_op & 0x1fu) == 0u) ? 0xffu : (uint8_t)(r_op - 1u);
+                if (spd == 1u) {
+                    if ((im_state.frame & 1u) != 0u) skip_move = 1u;
+                    else step_px = 1u;
+                } else if (spd >= 2u) {
+                    step_px = (uint8_t)(spd - 1u);
+                }
+
+                if (skip_move == 0u) {
+                    uint16_t tile_off = (uint16_t)(((uint16_t)(r_thi - 0x40u) << 8) | r_tlo);
+                    uint16_t next_off = go_left ? (uint16_t)(tile_off - 1u) : (uint16_t)(tile_off + 1u);
+                    uint8_t ahead = (next_off < IM_SCREEN_BYTES) ? im_screen[next_off] : 0u;
+                    r_flags &= 0x7fu;
+                    if (ahead != 0x45u && ahead != 0x46u) {
+                        r_flags |= 0x80u;
+                        r_op = 0xffu;
+                    } else if (go_left) {
+                        if (r_sub < step_px) {
+                            --tile_off;
+                            r_tlo = (uint8_t)tile_off;
+                            r_thi = (uint8_t)(0x40u + (tile_off >> 8));
+                            r_sub = (uint8_t)(r_sub - step_px + 8u);
+                        } else {
+                            r_sub = (uint8_t)(r_sub - step_px);
+                        }
+                        if (r_xlo < step_px) {
+                            im_sprites.x_msb ^= r_mask;
+                        }
+                        r_xlo = (uint8_t)(r_xlo - step_px);
+                    } else {
+                        uint8_t nx;
+                        r_sub = (uint8_t)(r_sub + step_px);
+                        if (r_sub >= 8u) {
+                            r_sub = (uint8_t)(r_sub - 8u);
+                            ++tile_off;
+                            r_tlo = (uint8_t)tile_off;
+                            r_thi = (uint8_t)(0x40u + (tile_off >> 8));
+                        }
+                        nx = (uint8_t)(r_xlo + step_px);
+                        if (nx < r_xlo) {
+                            im_sprites.x_msb ^= r_mask;
+                        }
+                        r_xlo = nx;
+                    }
+                }
+                done_robot = 1u;
+            }
+        }
+
+        im_robots.pc[ri] = r_pc;
+        im_robots.flags[ri] = r_flags;
+        im_robots.opcode[ri] = r_op;
+        im_robots.tile_lo[ri] = r_tlo;
+        im_robots.tile_hi[ri] = r_thi;
+        im_robots.sub_x[ri] = r_sub;
+        im_sprites.image[spr] = r_img;
+        im_sprites.x_lo[spr] = r_xlo;
+
+        if (r_idx == 0u) break;
+        --r_idx;
+    }
+
+    if (im_state.robot_plasma == 0u && (im_state.orb_active & 0x80u) != 0u) {
+        im_sprites.enabled &= 0xfeu;
+    }
+}
+
+/* $92C1..$9481: Execute one 60 Hz frame of the security orb VM (sprite 0)
+ * including signed delta moves, agent chasing, vertical wrap, and tile bounce. */
+void im_orb_ai_tick(void)
+{
+    uint8_t guard = 0u;
+    if ((im_state.orb_active & 0x80u) != 0u || im_state.jump_state != 0xffu) {
+        return;
+    }
+
+    if (im_state.orb_wait != 0u) {
+        im_state.orb_wait = (uint8_t)(im_state.orb_wait - 1u);
+    } else {
+        while (guard < 32u) {
+            uint8_t pc = im_state.orb_type;
+            uint8_t cmd = im_orb_vm[pc];
+            uint8_t arg = im_orb_vm[(uint8_t)(pc + 1u)];
+            im_state.orb_type = (uint8_t)(pc + 2u);
+            ++guard;
+
+            if (cmd == 0u) {
+                im_state.orb_wait = arg;
+                break;
+            } else if (cmd == 1u) {
+                /* Signed 4-bit (dx_half, dy) movement ($9324..$935C) */
+                uint8_t hx = im_spr_x_half(0u);
+                uint8_t dx = (uint8_t)(arg >> 4);
+                uint8_t dy = (uint8_t)(arg & 0x0fu);
+                if (dx >= 8u) dx |= 0xf0u;
+                if (dy >= 8u) dy |= 0xf0u;
+                hx = (uint8_t)(hx + dx);
+                im_sprites.x_lo[0] = (uint8_t)(hx << 1);
+                im_sprites.x_msb = (uint8_t)((im_sprites.x_msb & 0xfeu) | (hx >> 7));
+                im_sprites.y[0] = (uint8_t)(im_sprites.y[0] + dy);
+                break;
+            } else if (cmd == 2u) {
+                /* Chase agent center ($935F..$93C8) */
+                uint8_t ay_c = (uint8_t)((uint16_t)(im_agent_top() + im_agent_bottom()) >> 1);
+                uint8_t ax_c = (uint8_t)((uint16_t)((im_agent_left() >> 1) + (im_agent_right() >> 1)) >> 1);
+                uint8_t oy9 = (uint8_t)(im_sprites.y[0] + 9u);
+                uint8_t dy = (oy9 >= ay_c) ? (uint8_t)(oy9 - ay_c) : (uint8_t)(ay_c - oy9);
+                uint8_t ox_h;
+                uint8_t ox6;
+                uint8_t dx;
+                if (dy >= 2u && dy >= arg) {
+                    if (oy9 >= ay_c) {
+                        im_sprites.y[0] = (uint8_t)(im_sprites.y[0] - arg);
+                    } else {
+                        im_sprites.y[0] = (uint8_t)(im_sprites.y[0] + arg);
+                    }
+                }
+                ox_h = im_spr_x_half(0u);
+                ox6 = (uint8_t)(ox_h + 6u);
+                dx = (ox6 >= ax_c) ? (uint8_t)(ox6 - ax_c) : (uint8_t)(ax_c - ox6);
+                if (dx >= arg) {
+                    if (ox6 >= ax_c) {
+                        ox_h = (uint8_t)(ox_h - arg);
+                    } else {
+                        ox_h = (uint8_t)(ox_h + arg);
+                    }
+                    im_sprites.x_lo[0] = (uint8_t)(ox_h << 1);
+                    im_sprites.x_msb = (uint8_t)((im_sprites.x_msb & 0xfeu) | (ox_h >> 7));
+                }
+                break;
+            } else if (cmd == 3u) {
+                im_state.orb_type = arg;
+            } else if (cmd == 4u) {
+                if (im_state.orb_reg == 0u) {
+                    im_state.orb_type = (uint8_t)(im_state.orb_type + arg);
+                }
+            } else if (cmd == 5u) {
+                im_state.orb_reg = arg;
+            } else if (cmd == 6u) {
+                im_state.orb_reg = (uint8_t)(im_state.orb_reg + arg);
+            } else {
+                im_state.orb_reg = (uint8_t)(im_state.orb_reg - arg);
+            }
+        }
+    }
+
+    /* Vertical wrap and 4-sided solid tile bounce ($93C9..$9481) */
+    if (im_sprites.y[0] >= 0xfbu) {
+        im_sprites.y[0] = 0x19u;
+    }
+    if (im_sprites.y[0] < 0x33u) {
+        return;
+    }
+    {
+        uint8_t mid_y = (uint8_t)(im_sprites.y[0] + 8u);
+        uint8_t tile = 0u;
+        uint16_t x0 = im_spr_get_x(0u);
+        if (im_tile_solid(x0, mid_y, &tile, 0) != 0u && tile < 0x4cu) {
+            uint8_t nx = (uint8_t)((im_sprites.x_lo[0] & 0xf8u) + 8u);
+            im_sprites.x_lo[0] = nx;
+            if (nx == 0u) {
+                im_sprites.x_msb |= 0x01u;
+            }
+        }
+        {
+            uint16_t xr = (uint16_t)(im_spr_get_x(0u) + 0x18u);
+            if (im_tile_solid(xr, mid_y, &tile, 0) != 0u && tile < 0x4cu) {
+                im_sprites.x_lo[0] &= 0xf8u;
+            }
+        }
+        {
+            uint16_t xc = (uint16_t)(im_spr_get_x(0u) + 0x0cu);
+            if (im_tile_solid(xc, im_sprites.y[0], 0, 0) != 0u) {
+                im_sprites.y[0] = (uint8_t)(((uint8_t)(im_sprites.y[0] + 6u) & 0xf8u) + 2u);
+            }
+            if (im_tile_solid(xc, (uint8_t)(im_sprites.y[0] + 0x10u), 0, 0) != 0u) {
+                im_sprites.y[0] = (uint8_t)(((uint8_t)(im_sprites.y[0] - 2u) & 0xf8u) + 1u);
+            }
+        }
+    }
+}
+
+/* $9C3A..$9D08: Compose puzzle piece (0..35) from its punchcard + two cutout
+ * masks, apply border ($B12D), and apply initial V/H orientation flips ($9C7D). */
+void im_compose_puzzle_piece(uint8_t piece_id, uint8_t *out)
+{
+    uint8_t off = (uint8_t)(piece_id << 2);
+    uint8_t card_idx = im_pieces[off];
+    uint8_t mask_a_idx = im_pieces[off + 1u];
+    uint8_t mask_b_idx = im_pieces[off + 2u];
+    uint8_t flags = im_pieces[off + 3u];
+    uint8_t inv_b = ((flags & 0x01u) != 0u) ? 0xffu : 0x00u;
+    uint8_t inv_a = ((flags & 0x02u) != 0u) ? 0xffu : 0x00u;
+    const uint8_t *card = &im_cards[(uint16_t)card_idx * IM_CARD_BYTES];
+    const uint8_t *ma = &im_cutout_masks[(uint16_t)mask_a_idx * IM_CARD_BYTES];
+    const uint8_t *mb = &im_cutout_masks[(uint16_t)mask_b_idx * IM_CARD_BYTES];
+    uint8_t i;
+
+    for (i = 0u; i < IM_CARD_BYTES; ++i) {
+        out[i] = (uint8_t)(card[i] & (ma[i] ^ inv_a) & (mb[i] ^ inv_b));
+    }
+    im_apply_card_border(out);
+    if ((flags & 0x08u) != 0u) {
+        im_flip_buf_v(out);
+    }
+    if ((flags & 0x04u) != 0u) {
+        im_flip_buf_h(out);
+    }
+}
+
+/* $802A..$80B5: Return 1 if two 144-byte pieces have any overlapping interior
+ * pixels (ignoring the shared outer punchcard border). */
+uint8_t im_pieces_overlap(const uint8_t *a, const uint8_t *b)
+{
+    uint8_t border[IM_CARD_BYTES];
+    uint8_t i;
+    for (i = 0u; i < IM_CARD_BYTES; ++i) {
+        border[i] = 0u;
+    }
+    im_apply_card_border(border);
+    for (i = 0u; i < IM_CARD_BYTES; ++i) {
+        if ((uint8_t)(a[i] & b[i]) != border[i]) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+/* $816E..$81B7: Remove one puzzle piece ID from im_found_pieces/im_found_colors. */
+static void im_remove_found_piece(uint8_t piece_id)
+{
+    uint8_t i = 0u;
+    while (i < 47u && (im_found_pieces[i] & 0x80u) == 0u) {
+        if ((im_found_pieces[i] & 0x3fu) == piece_id) {
+            while (i < 47u) {
+                im_found_pieces[i] = im_found_pieces[i + 1u];
+                im_found_colors[i] = im_found_colors[i + 1u];
+                if ((im_found_pieces[i] & 0x80u) != 0u) {
+                    break;
+                }
+                ++i;
+            }
+            return;
+        }
+        ++i;
+    }
+}
+
+/* $80B6..$816D: Check if the assembled piece in pocket work slot (0..5) matches
+ * any of the 9 target punchcards. Returns IM_COMBINE_SOLVED, ALREADY_SOLVED, or OK. */
+uint8_t im_check_puzzle_solved(uint8_t slot)
+{
+    const uint8_t *work = &im_piece_work[(uint16_t)slot * IM_CARD_BYTES];
+    uint8_t card;
+    for (card = 0u; card < IM_CARD_COUNT; ++card) {
+        const uint8_t *target = &im_cards[(uint16_t)card * IM_CARD_BYTES];
+        uint8_t match = 1u;
+        uint8_t i;
+        for (i = 0u; i < IM_CARD_BYTES; ++i) {
+            if (work[i] != target[i]) {
+                match = 0u;
+                break;
+            }
+        }
+        if (match != 0u) {
+            uint8_t p;
+            if (im_state.solved_cards[card] != 0u) {
+                return IM_COMBINE_ALREADY_SOLVED;
+            }
+            im_state.solved_cards[card] = 1u;
+            im_state.puzzles_solved = (uint8_t)(im_state.puzzles_solved + 1u);
+            im_pocket_screen[0x014au + card] = im_password[card];
+            if (im_state.in_room == 0u) {
+                im_screen[0x03a2u + card] = im_password[card];
+            }
+            for (p = 0u; p < 4u; ++p) {
+                im_remove_found_piece((uint8_t)((uint8_t)(card << 2) + p));
+            }
+            im_state.slot_occupied[slot] = 0u;
+            for (i = 0u; i < IM_CARD_BYTES; ++i) {
+                im_piece_work[(uint16_t)slot * IM_CARD_BYTES + i] = 0u;
+            }
+            im_state.memory_slot = 0xffu;
+            return IM_COMBINE_SOLVED;
+        }
+    }
+    return IM_COMBINE_OK;
+}
+
+/* $3BAE..$3C1B: Combine src_slot onto dst_slot in the pocket computer:
+ * validates matching color and non-overlapping interior bits, ORs pixels, and
+ * checks for a solved punchcard ($80B6). */
+uint8_t im_pocket_combine_slots(uint8_t dst_slot, uint8_t src_slot)
+{
+    uint8_t *dst;
+    const uint8_t *src;
+    uint8_t i;
+    if (dst_slot >= IM_PIECE_SLOTS || src_slot >= IM_PIECE_SLOTS) {
+        return IM_COMBINE_OVERLAP;
+    }
+    if (im_state.slot_occupied[dst_slot] != 0u) {
+        if ((im_state.slot_color[dst_slot] & 0x0fu) != (im_state.slot_color[src_slot] & 0x0fu)) {
+            return IM_COMBINE_COLOR_MISMATCH;
+        }
+    }
+    dst = &im_piece_work[(uint16_t)dst_slot * IM_CARD_BYTES];
+    src = &im_piece_work[(uint16_t)src_slot * IM_CARD_BYTES];
+    if (im_state.slot_occupied[dst_slot] != 0u) {
+        if (im_pieces_overlap(dst, src) != 0u) {
+            return IM_COMBINE_OVERLAP;
+        }
+        for (i = 0u; i < IM_CARD_BYTES; ++i) {
+            dst[i] |= src[i];
+        }
+    } else {
+        for (i = 0u; i < IM_CARD_BYTES; ++i) {
+            dst[i] = src[i];
+        }
+        im_state.slot_color[dst_slot] = im_state.slot_color[src_slot];
+        im_state.slot_occupied[dst_slot] = 1u;
+    }
+    im_state.selected_slot = dst_slot;
+    im_paint_piece_slot(dst_slot, im_state.slot_color[dst_slot]);
+    return im_check_puzzle_solved(dst_slot);
+}
+
+/* $A0D1..$A1D0: Execute a Room Computer Terminal action:
+ * 0 = Reset Lifts in current room, 1 = Snooze Robots, 2 = Log Off.
+ * Returns 1 if the action succeeded, 0 if no code available. */
+uint8_t im_terminal_exec(uint8_t option)
+{
+    if (option == IM_TERM_LOG_OFF) {
+        im_state.terminal_req = 0u;
+        return 1u;
+    }
+    if (option == IM_TERM_SNOOZE_ROBOTS) {
+        if (im_pocket_screen[0x0126u] < 0x81u) {
+            return 0u;
+        }
+        im_pocket_screen[0x0126u] = (uint8_t)(im_pocket_screen[0x0126u] - 1u);
+        im_state.jump_state = 0x40u;
+        if ((im_state.orb_active & 0x80u) != 0u) {
+            im_sprites.enabled &= 0xfeu;
+        }
+        return 1u;
+    }
+    if (option == IM_TERM_RESET_LIFTS) {
+        const uint8_t *src = im_lift_reset_data;
+        uint8_t i;
+        if (im_pocket_screen[0x0133u] < 0x81u) {
+            return 0u;
+        }
+        im_pocket_screen[0x0133u] = (uint8_t)(im_pocket_screen[0x0133u] - 1u);
+
+        im_heap_p = im_room_heap + im_state.lift_desc_off;
+        im_draw_all_lifts(im_screen, 1u);
+
+        for (i = 0u; i < 29u; ++i) {
+            uint16_t dst_off = im_lift_reset_offsets[i];
+            uint8_t prev = 0u;
+            uint8_t *dst = im_room_heap + dst_off;
+            uint8_t match = (uint8_t)(dst_off == im_state.lift_desc_off);
+            for (;;) {
+                uint8_t b = *src++;
+                if (match) {
+                    *dst++ = b;
+                }
+                if (b == 0xffu && prev == 0xffu) break;
+                prev = b;
+            }
+            if (match) break;
+        }
+
+        im_heap_p = im_room_heap + im_state.lift_desc_off;
+        im_draw_all_lifts(im_screen, 0u);
+        return 1u;
+    }
+    return 0u;
+}
+
+/* $AA40..$AA4E: Check if all 9 password letters have been revealed to unlock
+ * Elvin Atombender's Control Room and win the mission. */
+uint8_t im_check_control_room(void)
+{
+    uint8_t i;
+    for (i = 0u; i < 9u; ++i) {
+        if (im_pocket_screen[0x014au + i] == IM_BLANK_TILE) {
+            return 0u;
+        }
+    }
+    im_state.mission_won = 1u;
+    im_state.agent_dying = 1u;
+    im_state.speech_req = 5u;
+    return 1u;
+}
+
+/* Valid 2-digit BCD subtraction (a >= b). */
+static uint8_t im_bcd_sub8(uint8_t a, uint8_t b)
+{
+    uint8_t lo_a = (uint8_t)(a & 0x0fu);
+    uint8_t lo_b = (uint8_t)(b & 0x0fu);
+    uint8_t hi_a = (uint8_t)(a >> 4);
+    uint8_t hi_b = (uint8_t)(b >> 4);
+    uint8_t lo;
+    if (lo_a < lo_b) {
+        lo = (uint8_t)(lo_a + 10u - lo_b);
+        --hi_a;
+    } else {
+        lo = (uint8_t)(lo_a - lo_b);
+    }
+    return (uint8_t)(((uint8_t)(hi_a - hi_b) << 4) | lo);
+}
+
+/* $BB3F/$BB48 helper: add packed BCD delta to 6-digit score_bcd[0..2]. */
+static void im_score_add_bcd(uint8_t lo, uint8_t mid)
+{
+    uint8_t carry = 0u;
+    if (lo != 0u) {
+        uint8_t s = eb_bcd_add8(im_state.score_bcd[0], lo);
+        if (s < im_state.score_bcd[0]) carry = 1u;
+        im_state.score_bcd[0] = s;
+    }
+    mid = eb_bcd_add8(mid, carry);
+    if (mid != 0u) {
+        uint8_t s = eb_bcd_add8(im_state.score_bcd[1], mid);
+        if (s < im_state.score_bcd[1]) {
+            im_state.score_bcd[2] = eb_bcd_add8(im_state.score_bcd[2], 0x01u);
+        }
+        im_state.score_bcd[1] = s;
+    }
+}
+
+/* $B9FB..$BBCC: Compute exact 6-digit packed-BCD end-of-game score:
+ * pieces_found * 100 + codes_found * 100 + puzzles_solved * 500
+ * + (if hour != 6: seconds_remaining + 1000 completion bonus). */
+void im_compute_score(void)
+{
+    uint8_t i;
+    uint8_t hr;
+
+    im_state.score_bcd[0] = 0u;
+    im_state.score_bcd[1] = 0u;
+    im_state.score_bcd[2] = 0u;
+
+    for (i = 0u; i < im_state.pieces_found; ++i) {
+        im_score_add_bcd(0x00u, 0x01u);
+    }
+    for (i = 0u; i < im_state.codes_found; ++i) {
+        im_score_add_bcd(0x00u, 0x01u);
+    }
+    for (i = 0u; i < im_state.puzzles_solved; ++i) {
+        im_score_add_bcd(0x00u, 0x05u);
+    }
+
+    hr = (im_state.clock_hour == 0x12u) ? 0x00u : im_state.clock_hour;
+    if (hr != 0x06u) {
+        uint8_t sec_rem = im_bcd_sub8(0x60u, im_state.clock_sec);
+        uint8_t min_rem = im_bcd_sub8(0x59u, im_state.clock_min);
+        uint8_t hr_rem = im_bcd_sub8(0x05u, hr);
+        im_score_add_bcd(sec_rem, 0x00u);
+        while (min_rem != 0u) {
+            im_score_add_bcd(0x60u, 0x00u);
+            min_rem = im_bcd_sub8(min_rem, 0x01u);
+        }
+        while (hr_rem != 0u) {
+            im_score_add_bcd(0x00u, 0x36u);
+            hr_rem = im_bcd_sub8(hr_rem, 0x01u);
+        }
+        im_score_add_bcd(0x00u, 0x10u);
     }
 }
 
@@ -2816,12 +4674,137 @@ void im_tick(void)
     im_lfsr_tick();
 }
 
+/* Unified 60 Hz frame step for platform adapters (X16, C64, desktop SDL).
+ * Advances frame/clock/LFSR, then dispatches elevator or in-room gameplay. */
+void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
+{
+    im_tick();
+    if (im_state.in_room == 0u) {
+        if ((im_state.frame & 1u) == 0u) {
+            im_elevator_step(joy_mask, raster);
+            if (im_state.elev_moving == 0u) {
+                im_agent_step(joy_mask, raster);
+            }
+        }
+    } else if (im_state.terminal_req == 0u) {
+        im_robot_ai_tick(raster);
+        im_orb_ai_tick();
+        im_check_room_collision(overlap_mask);
+        if ((im_state.frame & 1u) == 0u) {
+            im_room_step(joy_mask, raster);
+        }
+    }
+}
+
+/* Compile-time platform hardware adapter bindings (<cc8b_hw.h>).
+ * Zero overhead when unbound; allows any target to bind tiles, colors,
+ * sprites, voices, and active-high actions before including this file. */
+static inline uint8_t im_hw_read_actions(void)
+{
+#ifdef EB_HW_ACTIONS
+    uint8_t a = EB_HW_ACTIONS(0u);
+    uint8_t j = 0u;
+    if ((a & EB_ACTION_UP) != 0u) j |= IM_JOY_UP;
+    if ((a & EB_ACTION_DOWN) != 0u) j |= IM_JOY_DOWN;
+    if ((a & EB_ACTION_LEFT) != 0u) j |= IM_JOY_LEFT;
+    if ((a & EB_ACTION_RIGHT) != 0u) j |= IM_JOY_RIGHT;
+    if ((a & EB_ACTION_PRIMARY) != 0u) j |= IM_JOY_FIRE;
+    return j;
+#else
+    return im_input.joy_mask;
+#endif
+}
+
+void im_hw_stage_screen(void)
+{
+#if defined(EB_HW_TILE_WRITE) || defined(EB_HW_COLOR_WRITE)
+    uint16_t cell;
+    for (cell = 0u; cell < IM_SCREEN_BYTES; ++cell) {
+#ifdef EB_HW_TILE_WRITE
+        EB_HW_TILE_WRITE(cell, im_screen[cell]);
+#endif
+#ifdef EB_HW_COLOR_WRITE
+        EB_HW_COLOR_WRITE(cell, im_color[cell]);
+#endif
+    }
+#endif
+}
+
+void im_hw_stage_sprites(void)
+{
+#ifdef EB_HW_SPRITES_CLEAR
+    if (im_sprites.enabled == 0u) {
+        EB_HW_SPRITES_CLEAR();
+        return;
+    }
+#endif
+#ifdef EB_HW_SPRITE_WRITE
+    {
+        uint8_t slot;
+        for (slot = 0u; slot < IM_SPRITE_COUNT; ++slot) {
+            uint8_t bit = im_bit_mask[slot];
+            if ((im_sprites.enabled & bit) != 0u) {
+                uint8_t pal = (uint8_t)((im_sprites.color[slot] & 0x0fu) |
+                    ((im_sprites.x_msb & bit) ? 0x10u : 0x00u) |
+                    ((im_sprites.multicolor & bit) ? 0x20u : 0x00u) |
+                    ((im_sprites.flip_x & bit) ? 0x40u : 0x00u) |
+                    (((im_sprites.expand_x | im_sprites.expand_y) & bit) ? 0x80u : 0x00u));
+                EB_HW_SPRITE_WRITE(slot, im_sprites.x_lo[slot], im_sprites.y[slot],
+                                   im_sprites.image[slot], pal);
+            } else {
+                EB_HW_SPRITE_WRITE(slot, 0u, 0u, 0u, 0u);
+            }
+        }
+    }
+#endif
+}
+
+void im_hw_stage_audio(void)
+{
+#ifdef EB_HW_VOICE_WRITE
+    if (im_state.elev_motor_on != 0u) {
+        uint8_t jitter = (uint8_t)(im_state.lfsr_a >> 2);
+        uint16_t lo = (im_state.lfsr_a & 1u) ? 0x0080u : 0x0000u;
+        uint16_t fa = (uint16_t)(((uint16_t)(im_state.elev_pitch_a ^ jitter) << 8) | lo);
+        uint16_t fb = (uint16_t)(((uint16_t)(im_state.elev_pitch_b ^ jitter) << 8) | lo);
+        EB_HW_VOICE_WRITE(0u, 0x21u, fa, 15u);
+        EB_HW_VOICE_WRITE(1u, 0x81u, fb, 15u);
+    } else if (im_state.robot_plasma != 0u) {
+        EB_HW_VOICE_WRITE(0u, 0x81u, 0x1800u, 15u);
+        EB_HW_VOICE_WRITE(1u, 0x00u, 0u, 0u);
+    } else {
+        EB_HW_VOICE_WRITE(0u, 0x00u, 0u, 0u);
+        EB_HW_VOICE_WRITE(1u, 0x00u, 0u, 0u);
+    }
+    if (im_state.footstep_sfx != 0u) {
+        EB_HW_VOICE_WRITE(2u, 0x81u, 0x0a00u, 10u);
+    } else if (im_state.robot_turn_sfx != 0u) {
+        EB_HW_VOICE_WRITE(2u, 0x11u, 0x0400u, 8u);
+    } else {
+        EB_HW_VOICE_WRITE(2u, 0x00u, 0u, 0u);
+    }
+#endif
+}
+
+void im_hw_frame(void)
+{
+    uint8_t joy = im_hw_read_actions();
+    if (im_state.terminal_req != 0u && im_input.term_opt < 3u) {
+        (void)im_terminal_exec(im_input.term_opt);
+        im_input.term_opt = 0xffu;
+    }
+    im_step_frame(joy, im_input.overlap_mask, im_input.raster);
+    im_hw_stage_screen();
+    im_hw_stage_sprites();
+    im_hw_stage_audio();
+}
+
 /* $38D2..$3A14: Cold boot initialization of game state, tables, and mission. */
 void im_reset(uint8_t raster)
 {
     uint8_t *p = (uint8_t *)&im_state;
     uint8_t *end = p + sizeof(im_state);
-    uint8_t *sp = (uint8_t *)im_sprites;
+    uint8_t *sp = (uint8_t *)&im_sprites;
     uint8_t *send = sp + sizeof(im_sprites);
     uint16_t i;
 
@@ -2835,8 +4818,8 @@ void im_reset(uint8_t raster)
     im_state.corr_row[1] = 0xffu;
     im_state.lfsr_a = 0x01u;
     im_state.lfsr_b = 0x01u;
-    im_state.init_75 = 0x02u;
-    im_state.init_76 = 0x02u;
+    im_state.cursor_col_init = 0x02u;
+    im_state.cursor_row_init = 0x02u;
     im_state.speed_val = 0x03u;
     im_state.agent_pose = 0x0eu;
     im_state.elev_dir = 0x80u;
@@ -2849,6 +4832,8 @@ void im_reset(uint8_t raster)
     im_state.robot_list_end = 0xffu;
     im_state.selected_slot = 0xffu;
     im_state.memory_slot = 0xffu;
+    im_state.search_idx = 0xffu;
+    im_found_pieces[0] = 0xffu;
 
     for (i = 0u; i < 400u; ++i) {
         im_pocket_screen[i] = im_pocket_screen_init[i];
@@ -2871,4 +4856,32 @@ void im_reset(uint8_t raster)
     im_draw_pocket_chrome();
     im_clear_pocket_window();
     im_draw_minimap();
+
+    /* Position agent standing inside the elevator cab (sprites 1..3) and enable
+     * cab (0), agent (1..3), minimap cursor (6), and elevator cable (7). */
+    im_state.agent_x_lo[0] = 0xacu;
+    im_state.agent_x_lo[1] = 0xacu;
+    im_state.agent_x_lo[2] = 0xacu;
+    im_state.agent_y[0] = 0x6au;
+    im_state.agent_y[1] = 0x5eu;
+    im_state.agent_y[2] = 0x73u;
+    im_state.agent_x_msb = 0x00u;
+    im_agent_sync_sprites();
+    im_sprites.enabled = 0xcfu;
+}
+
+/* Zero-argument entry points for 6502/65C02 platform adapters (X16, C64). */
+void im_boot(void)
+{
+    im_input.term_opt = 0xffu;
+    im_reset(im_input.raster);
+}
+
+void im_frame(void)
+{
+    if (im_state.terminal_req != 0u && im_input.term_opt < 3u) {
+        (void)im_terminal_exec(im_input.term_opt);
+        im_input.term_opt = 0xffu;
+    }
+    im_step_frame(im_input.joy_mask, im_input.overlap_mask, im_input.raster);
 }

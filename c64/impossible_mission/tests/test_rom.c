@@ -227,8 +227,8 @@ static void test_screen_and_elevator_primitives(void)
     im_sprite_defaults();
     mos_call(&cpu, 0x970eu, 500u);
     for (i = 0u; i < 3u; ++i) {
-        assert(im_sprites[i + 1u].image == cpu.mem[0x43f9u + i]);
-        assert(im_sprites[i + 1u].color == cpu.vic_d028[i]);
+        assert(im_sprites.image[i + 1u] == cpu.mem[0x43f9u + i]);
+        assert(im_sprites.color[i + 1u] == cpu.vic_d028[i]);
     }
 
     /* $7A34/$7A37 paint piece preview slots 0..5 */
@@ -585,7 +585,7 @@ static void test_hitbox_and_collision(void)
             for (yi = 0u; yi < 4u; ++yi) {
                 im_state.agent_pose = pose;
                 im_state.elev_dir = facing;
-                im_sprites[1].y = ys[yi];
+                im_sprites.y[1] = ys[yi];
                 cpu.mem[0x3fu] = pose;
                 cpu.mem[0x50u] = facing;
                 cpu.mem[0x2du] = ys[yi];
@@ -601,7 +601,7 @@ static void test_hitbox_and_collision(void)
                 uint16_t r_left, r_right;
                 im_state.agent_pose = pose;
                 im_state.elev_dir = facing;
-                im_sprites[1].x = x;
+                im_spr_set_x(1u, x);
                 cpu.mem[0x3fu] = pose;
                 cpu.mem[0x50u] = facing;
                 cpu.mem[0x2cu] = (uint8_t)x;
@@ -626,7 +626,7 @@ static void test_hitbox_and_collision(void)
         uint8_t i;
         reset_cpu();
         memset(&im_state, 0, sizeof(im_state));
-        memset(im_sprites, 0, sizeof(im_sprites));
+        memset(&im_sprites, 0, sizeof(im_sprites));
 
         im_state.in_room = (c == 0u) ? 0u : 1u;
         im_state.agent_dying = (c == 1u) ? 1u : 0u;
@@ -638,18 +638,17 @@ static void test_hitbox_and_collision(void)
         im_state.elev_dir = (c & 1u) ? 0x80u : 0x00u;
         im_state.robot_list_end = (c == 10u) ? 0xffu : 12u; /* 3 robots (4,5,6) */
 
-        im_sprites[1].x = (c == 9u) ? 0x0108u : 0x00acu;
-        im_sprites[1].y = 0x6au;
-        im_sprites[0].x = (c == 7u) ? 0x0010u : im_sprites[1].x;
-        im_sprites[0].y = (c == 7u) ? 0x20u : 0x72u;
-        im_sprites[0].flags = IM_SPR_ENABLED;
+        im_spr_set_x(1u, (c == 9u) ? 0x0108u : 0x00acu);
+        im_sprites.y[1] = 0x6au;
+        im_spr_set_x(0u, (c == 7u) ? 0x0010u : im_spr_get_x(1u));
+        im_sprites.y[0] = (c == 7u) ? 0x20u : 0x72u;
 
         /* Robots 4, 5, 6 */
-        im_sprites[4].x = 0x0020u; im_sprites[4].y = 0x20u; im_sprites[4].flags = IM_SPR_ENABLED;
-        im_sprites[5].x = (c == 8u) ? im_sprites[0].x : 0x0120u;
-        im_sprites[5].y = (c == 8u) ? im_sprites[0].y : 0x20u;
-        im_sprites[5].flags = IM_SPR_ENABLED;
-        im_sprites[6].x = 0x0130u; im_sprites[6].y = 0xd0u; im_sprites[6].flags = IM_SPR_ENABLED;
+        im_spr_set_x(4u, 0x0020u); im_sprites.y[4] = 0x20u;
+        im_spr_set_x(5u, (c == 8u) ? im_spr_get_x(0u) : 0x0120u);
+        im_sprites.y[5] = (c == 8u) ? im_sprites.y[0] : 0x20u;
+        im_spr_set_x(6u, 0x0130u); im_sprites.y[6] = 0xd0u;
+        im_sprites.enabled = 0x71u; /* sprites 0, 4, 5, 6 */
 
         if (c == 4u || c == 5u || c == 11u) {
             overlap = 0x12u; /* Robot 4 + agent 1 overlap (no orb) */
@@ -665,16 +664,14 @@ static void test_hitbox_and_collision(void)
         cpu.mem[0x3fu] = im_state.agent_pose;
         cpu.mem[0x50u] = im_state.elev_dir;
         cpu.mem[0x54u] = im_state.robot_list_end;
-        cpu.mem[0x2cu] = (uint8_t)im_sprites[1].x;
-        cpu.mem[0x2du] = im_sprites[1].y;
-        cpu.mem[0x32u] = (uint8_t)((im_sprites[1].x & 0x0100u) ? 0x02u : 0x00u);
-        cpu.mem[0xd010u] = 0u;
-        cpu.mem[0xd015u] = 0u;
+        cpu.mem[0x2cu] = im_sprites.x_lo[1];
+        cpu.mem[0x2du] = im_sprites.y[1];
+        cpu.mem[0x32u] = (uint8_t)((im_sprites.x_msb & 0x02u) ? 0x02u : 0x00u);
+        cpu.mem[0xd010u] = im_sprites.x_msb;
+        cpu.mem[0xd015u] = im_sprites.enabled;
         for (i = 0u; i < 8u; ++i) {
-            cpu.mem[0xd000u + i * 2u] = (uint8_t)im_sprites[i].x;
-            cpu.mem[0xd001u + i * 2u] = im_sprites[i].y;
-            if ((im_sprites[i].x & 0x0100u) != 0u) cpu.mem[0xd010u] |= (uint8_t)(1u << i);
-            if ((im_sprites[i].flags & IM_SPR_ENABLED) != 0u) cpu.mem[0xd015u] |= (uint8_t)(1u << i);
+            cpu.mem[0xd000u + i * 2u] = im_sprites.x_lo[i];
+            cpu.mem[0xd001u + i * 2u] = im_sprites.y[i];
         }
         cpu.vic_d01e = overlap;
 
@@ -684,7 +681,23 @@ static void test_hitbox_and_collision(void)
         assert(im_state.timeout == cpu.mem[0x43u]);
         assert(im_state.jump_state == cpu.mem[0x47u]);
         assert(im_state.orb_active == cpu.mem[0x6du]);
-        assert(((im_sprites[0].flags & IM_SPR_ENABLED) != 0u) == ((cpu.mem[0xd015u] & 0x01u) != 0u));
+        assert(((im_sprites.enabled & 0x01u) != 0u) == ((cpu.mem[0xd015u] & 0x01u) != 0u));
+    }
+}
+
+static void assert_robots_match(void)
+{
+    uint8_t r;
+    assert(im_state.robot_list_end == cpu.mem[0x54u]);
+    if (im_state.robot_list_end == 0xffu) return;
+    for (r = 0u; r <= (uint8_t)(im_state.robot_list_end / 6u); ++r) {
+        uint16_t base = (uint16_t)(0x55u + r * 6u);
+        assert(im_robots.pc[r] == cpu.mem[base + 0u]);
+        assert(im_robots.flags[r] == cpu.mem[base + 1u]);
+        assert(im_robots.opcode[r] == cpu.mem[base + 2u]);
+        assert(im_robots.tile_lo[r] == cpu.mem[base + 3u]);
+        assert(im_robots.tile_hi[r] == cpu.mem[base + 4u]);
+        assert(im_robots.sub_x[r] == cpu.mem[base + 5u]);
     }
 }
 
@@ -726,9 +739,9 @@ static void test_mission_init_and_rooms(void)
             cpu.mem[0x7fu] = side;
             memset(im_color, 0xeeu, IM_SCREEN_BYTES);
             memset(&cpu.mem[0xd800u], 0xeeu, IM_SCREEN_BYTES);
-            memset(im_robots, 0xeeu, 24u);
+            memset(&im_robots, 0xeeu, sizeof(im_robots));
             memset(&cpu.mem[0x55u], 0xeeu, 24u);
-            memset(im_sprites, 0, sizeof(im_sprites));
+            memset(&im_sprites, 0, sizeof(im_sprites));
             memset(&cpu.mem[0xd000u], 0, 0x30u);
             memset(&cpu.mem[0x43f8u], 0, 8u);
 
@@ -742,19 +755,16 @@ static void test_mission_init_and_rooms(void)
             assert(im_state.bg2_color == cpu.vic_d023);
             assert(im_state.spr_shared_col == cpu.mem[0xd025u]);
             assert(im_state.spr_mc2_color == cpu.mem[0xd026u]);
-            assert(im_state.robot_color == cpu.mem[0x4bu]);
-            assert(im_state.room_flag_4c == cpu.mem[0x4cu]);
+            assert(im_state.robot_color_a == cpu.mem[0x4bu]);
+            assert(im_state.robot_color_b == cpu.mem[0x4cu]);
             assert(im_state.room_spr_en == cpu.mem[0x8eu]);
             assert(im_state.lift_color == cpu.mem[0x84u]);
             assert(im_state.orb_active == cpu.mem[0x6du]);
             if (im_state.orb_active != 0xffu) {
                 assert(im_state.orb_type == cpu.mem[0x6eu]);
             }
-            assert(im_state.robot_list_end == cpu.mem[0x54u]);
-            r_end = im_state.robot_list_end;
-            if (r_end != 0xffu) {
-                assert(memcmp(im_robots, &cpu.mem[0x55u], (size_t)r_end + 6u) == 0);
-            }
+            (void)r_end;
+            assert_robots_match();
             assert(im_state.room_furn_len == cpu.mem[0x86u]);
             assert(memcmp(im_room_furn, &cpu.mem[0x4f55u], (size_t)im_state.room_furn_len + 1u) == 0);
             assert((uint16_t)(0x0eb0u + im_state.lift_desc_off) ==
@@ -763,14 +773,14 @@ static void test_mission_init_and_rooms(void)
                    (uint16_t)(cpu.mem[0x87u] | ((uint16_t)cpu.mem[0x88u] << 8)));
 
             for (i = 0u; i < IM_SPRITE_COUNT; ++i) {
-                uint8_t bit = (uint8_t)(1u << i);
+                uint8_t bit = im_bit_mask[i];
                 uint16_t rx = (uint16_t)(cpu.mem[0xd000u + i * 2u]
                     | (((cpu.mem[0xd010u] & bit) != 0u) ? 0x0100u : 0x0000u));
-                assert(im_sprites[i].x == rx);
-                assert(im_sprites[i].y == cpu.mem[0xd001u + i * 2u]);
-                assert(im_sprites[i].image == cpu.mem[0x43f8u + i]);
-                assert(im_sprites[i].color == mos_rd(&cpu, (uint16_t)(0xd027u + i)));
-                assert(((im_sprites[i].flags & IM_SPR_MULTICOLOR) != 0u) ==
+                assert(im_spr_get_x((uint8_t)i) == rx);
+                assert(im_sprites.y[i] == cpu.mem[0xd001u + i * 2u]);
+                assert(im_sprites.image[i] == cpu.mem[0x43f8u + i]);
+                assert(im_sprites.color[i] == mos_rd(&cpu, (uint16_t)(0xd027u + i)));
+                assert(((im_sprites.multicolor & bit) != 0u) ==
                        ((cpu.mem[0xd01cu] & bit) != 0u));
             }
             if (room == 0x11u || room == 0x1bu) {
@@ -790,9 +800,9 @@ static void test_mission_init_and_rooms(void)
     mos_call(&cpu, 0xb68fu, 50000u);
     assert(memcmp(im_screen, &cpu.mem[0x4000u], IM_SCREEN_BYTES) == 0);
     assert(memcmp(im_color, &cpu.mem[0xd800u], IM_SCREEN_BYTES) == 0);
-    assert(im_sprites[6].x == cpu.mem[0xd00cu]);
-    assert(im_sprites[6].y == cpu.mem[0xd00du]);
-    assert(im_sprites[6].image == cpu.mem[0x43feu]);
+    assert(im_sprites.x_lo[6] == cpu.mem[0xd00cu]);
+    assert(im_sprites.y[6] == cpu.mem[0xd00du]);
+    assert(im_sprites.image[6] == cpu.mem[0x43feu]);
 
     im_state.entry_side = 0u;
     cpu.mem[0x7fu] = 0u;
@@ -800,6 +810,347 @@ static void test_mission_init_and_rooms(void)
     im_mark_minimap_room(1u);
     mos_call(&cpu, 0xb74cu, 1000u);
     assert(memcmp(im_map_meta, &cpu.mem[0xff30u], 102u) == 0);
+}
+
+/* 13. Agent tile probe ($8CC3), floor check ($AE36), running, 12-frame
+ * somersault jump arc ($8857/$8815), and swept tile collision ($88F7). */
+static void test_agent_physics(void)
+{
+    static const uint8_t floor_poses[6] = { 0x00u, 0x06u, 0x07u, 0x0du, 0x0eu, 0x10u };
+    uint16_t x;
+    uint8_t y, pi, dir, step;
+
+    reset_cpu();
+    cpu.mem[0x7f6bu] = 0x60u;
+
+    /* Build room 0 on both C and 6502 and copy into active screen $4000..$43E7 */
+    im_reset(0x37u);
+    im_build_room(0u, 0u);
+    im_room_curtain_finish();
+    memcpy(&cpu.mem[0x4000u], im_screen, IM_SCREEN_BYTES);
+    cpu.mem[0x1au] = 1u;
+
+    /* 1. Exhaustive sub_8cc3 tile probe across the room */
+    for (y = 0x28u; y < 0xf8u; y = (uint8_t)(y + 7u)) {
+        for (x = 0x0000u; x <= 0x0160u; x = (uint16_t)(x + 9u)) {
+            uint8_t tile = 0u;
+            uint8_t solid = im_tile_solid(x, y, &tile, 0);
+            cpu.x = (uint8_t)x;
+            cpu.y = y;
+            cpu.p = (uint8_t)((x & 0x0100u) ? MOS_C : 0u);
+            mos_call(&cpu, 0x8cc3u, 500u);
+            assert(solid == ((cpu.p & MOS_C) ? 1u : 0u));
+            if (solid) {
+                assert(tile == cpu.a);
+            }
+        }
+    }
+
+    /* 2. Floor support check ($AE36) across poses, facings, and X/Y positions */
+    for (pi = 0u; pi < 6u; ++pi) {
+        for (dir = 0u; dir < 2u; ++dir) {
+            static const uint16_t test_x[4] = { 0x0014u, 0x0030u, 0x0088u, 0x015cu };
+            static const uint8_t test_y[2] = { 0xd2u, 0xa0u };
+            uint8_t xi, yi;
+            for (xi = 0u; xi < 4u; ++xi) {
+                for (yi = 0u; yi < 2u; ++yi) {
+                    uint8_t facing = dir ? 0x80u : 0x01u;
+                    uint8_t msb = (test_x[xi] & 0x0100u) ? 0x0eu : 0x00u;
+                    im_state.agent_pose = floor_poses[pi];
+                    im_state.elev_dir = facing;
+                    im_state.fall_timer = 0u;
+                    im_state.fall_wall_hit = 1u;
+                    im_state.agent_x_lo[0] = (uint8_t)test_x[xi];
+                    im_state.agent_x_lo[1] = (uint8_t)test_x[xi];
+                    im_state.agent_x_lo[2] = (uint8_t)test_x[xi];
+                    im_state.agent_x_msb = msb;
+                    im_state.agent_y[0] = test_y[yi];
+                    im_state.agent_y[1] = (uint8_t)(test_y[yi] - 0x0cu);
+                    im_state.agent_y[2] = (uint8_t)(test_y[yi] + 0x09u);
+                    im_agent_sync_pos();
+
+                    cpu.mem[0x3fu] = floor_poses[pi];
+                    cpu.mem[0x50u] = facing;
+                    cpu.mem[0x41u] = 0u;
+                    cpu.mem[0x42u] = 1u;
+                    cpu.mem[0x2cu] = (uint8_t)test_x[xi];
+                    cpu.mem[0x2eu] = (uint8_t)test_x[xi];
+                    cpu.mem[0x30u] = (uint8_t)test_x[xi];
+                    cpu.mem[0x32u] = msb;
+                    cpu.mem[0x2du] = test_y[yi];
+                    cpu.mem[0x2fu] = (uint8_t)(test_y[yi] - 0x0cu);
+                    cpu.mem[0x31u] = (uint8_t)(test_y[yi] + 0x09u);
+
+                    im_agent_check_floor();
+                    mos_call(&cpu, 0xae36u, 1000u);
+                    assert(im_state.fall_timer == cpu.mem[0x41u]);
+                    assert(im_state.fall_wall_hit == cpu.mem[0x42u]);
+                }
+            }
+        }
+    }
+
+    /* 3. Multi-step run + 12-frame somersault jump + swept tile collision ($8857 + $88F7) */
+    im_build_room(0u, 0u);
+    im_room_curtain_finish();
+    memcpy(&cpu.mem[0x4000u], im_screen, IM_SCREEN_BYTES);
+    cpu.mem[0x1au] = 1u;
+    im_state.elev_dir = 0x01u;
+    im_state.agent_vx = 0x05u;
+    im_state.agent_pose = 0x0du;
+    cpu.mem[0x50u] = 0x01u;
+    cpu.mem[0x39u] = 0x05u;
+    cpu.mem[0x3fu] = 0x0du;
+    cpu.mem[0x2cu] = im_state.agent_x_lo[0];
+    cpu.mem[0x2eu] = im_state.agent_x_lo[1];
+    cpu.mem[0x30u] = im_state.agent_x_lo[2];
+    cpu.mem[0x2du] = im_state.agent_y[0];
+    cpu.mem[0x2fu] = im_state.agent_y[1];
+    cpu.mem[0x31u] = im_state.agent_y[2];
+    cpu.mem[0x32u] = im_state.agent_x_msb;
+
+    for (step = 0u; step < 24u; ++step) {
+        uint8_t prev_top = im_agent_top();
+        uint8_t prev_bot = (uint8_t)(im_agent_bottom() - 2u);
+        uint8_t prev_lx = (uint8_t)(im_agent_left() >> 1);
+        uint8_t prev_rx = (uint8_t)(im_agent_right() >> 1);
+
+        if (step == 6u) {
+            /* Trigger somersault jump! */
+            im_state.agent_pose = 0x1bu;
+            cpu.mem[0x3fu] = 0x1bu;
+        }
+        cpu.mem[0x3du] = prev_top;
+        cpu.mem[0x3cu] = prev_bot;
+        cpu.mem[0x3au] = prev_lx;
+        cpu.mem[0x3bu] = prev_rx;
+
+        im_agent_apply_motion();
+        mos_call(&cpu, 0x8857u, 1000u);
+
+        assert(im_state.agent_x_lo[0] == cpu.mem[0x2cu]);
+        assert(im_state.agent_x_lo[1] == cpu.mem[0x2eu]);
+        assert(im_state.agent_x_lo[2] == cpu.mem[0x30u]);
+        assert(im_state.agent_y[0] == cpu.mem[0x2du]);
+        assert(im_state.agent_y[1] == cpu.mem[0x2fu]);
+        assert(im_state.agent_y[2] == cpu.mem[0x31u]);
+        assert(im_state.agent_x_msb == cpu.mem[0x32u]);
+
+        if (im_state.agent_pose >= 0x10u) {
+            im_state.agent_pose = (uint8_t)(im_state.agent_pose - 1u);
+            if (im_state.agent_pose < 0x10u) im_state.agent_pose = 0x0du;
+            cpu.mem[0x3fu] = im_state.agent_pose;
+        }
+
+        im_agent_collide_tiles(prev_lx, prev_rx, prev_top, prev_bot);
+        mos_call(&cpu, 0x88f7u, 2000u);
+
+        assert(im_state.agent_x_lo[0] == cpu.mem[0x2cu]);
+        assert(im_state.agent_x_lo[1] == cpu.mem[0x2eu]);
+        assert(im_state.agent_x_lo[2] == cpu.mem[0x30u]);
+        assert(im_state.agent_y[0] == cpu.mem[0x2du]);
+        assert(im_state.agent_y[1] == cpu.mem[0x2fu]);
+        assert(im_state.agent_y[2] == cpu.mem[0x31u]);
+        assert(im_state.agent_x_msb == cpu.mem[0x32u]);
+    }
+}
+
+/* 14. Robot bytecode VM ($8ECA) and security orb bytecode VM ($92C1) over
+ * 300 continuous frames each against the original 6502 routines. */
+static void test_robot_and_orb_ai(void)
+{
+    uint16_t f;
+    uint8_t r, orb_room = 0u;
+
+    reset_cpu();
+    cpu.mem[0x7f6bu] = 0x60u;
+
+    /* Sync initial mission on both C and 6502 */
+    im_state.rng_lo = 0x22u;
+    im_state.rng_hi = 0x77u;
+    cpu.mem[0xebu] = 0x22u;
+    cpu.mem[0xecu] = 0x77u;
+    cpu.vic_d012 = 0x41u;
+    im_init_mission(0x41u);
+    mos_call(&cpu, 0x7236u, 5000000u);
+
+    /* A. Room 0: 3 robots patrolling, turning, sighting, and firing plasma */
+    memset(&im_sprites, 0, sizeof(im_sprites));
+    memset(&cpu.mem[0xd000u], 0, 0x30u);
+    memset(&cpu.mem[0x43f8u], 0, 8u);
+    im_state.in_room = 0u;
+    cpu.mem[0x1au] = 0u;
+    cpu.mem[0x7eu] = 0u;
+    cpu.mem[0x7fu] = 0u;
+    im_build_room(0u, 0u);
+    mos_call(&cpu, 0xa39cu, 500000u);
+    im_room_curtain_finish();
+    memcpy(&cpu.mem[0x4000u], im_screen, IM_SCREEN_BYTES);
+    cpu.mem[0x1au] = 1u;
+    cpu.mem[0xd015u] = im_state.room_spr_en;
+    im_state.jump_state = 0xffu;
+    cpu.mem[0x47u] = 0xffu;
+    im_state.agent_dying = 0u;
+    cpu.mem[0xdcu] = 0u;
+    im_state.robot_tick = 0u;
+    cpu.mem[0x44u] = 0u;
+    im_state.frame = 0u;
+    cpu.mem[0xe0u] = 0u;
+
+    for (f = 0u; f < 300u; ++f) {
+        im_state.frame = (uint8_t)f;
+        cpu.mem[0xe0u] = (uint8_t)f;
+        cpu.vic_d012 = 0x41u;
+        im_robot_ai_tick(0x41u);
+        mos_call(&cpu, 0x8ecau, 50000u);
+
+        assert(im_state.robot_tick == cpu.mem[0x44u]);
+        assert(im_state.rng_lo == cpu.mem[0xebu]);
+        assert(im_state.rng_hi == cpu.mem[0xecu]);
+        assert_robots_match();
+        for (r = 0u; r < 8u; ++r) {
+            if (r >= 1u && r <= 3u) continue;
+            {
+                uint8_t bit = im_bit_mask[r];
+                uint16_t rx = (uint16_t)(cpu.mem[0xd000u + r * 2u]
+                    | (((cpu.mem[0xd010u] & bit) != 0u) ? 0x0100u : 0x0000u));
+                assert(im_spr_get_x(r) == rx);
+                assert(im_sprites.y[r] == cpu.mem[0xd001u + r * 2u]);
+                assert(im_sprites.image[r] == cpu.mem[0x43f8u + r]);
+                assert(im_sprites.color[r] == mos_rd(&cpu, (uint16_t)(0xd027u + r)));
+                assert(((im_sprites.enabled & bit) != 0u) ==
+                       ((cpu.mem[0xd015u] & bit) != 0u));
+            }
+        }
+    }
+
+    /* B. Find a room with an active security orb and step 300 frames of $92C1 */
+    for (r = 0u; r < 32u; ++r) {
+        im_state.in_room = 0u;
+        im_build_room(r, 0u);
+        if (im_state.orb_active == 0x00u) {
+            orb_room = r;
+            break;
+        }
+    }
+    assert(im_state.orb_active == 0x00u);
+
+    memset(&im_sprites, 0, sizeof(im_sprites));
+    memset(&cpu.mem[0xd000u], 0, 0x30u);
+    memset(&cpu.mem[0x43f8u], 0, 8u);
+    im_state.in_room = 0u;
+    cpu.mem[0x1au] = 0u;
+    cpu.mem[0x7eu] = orb_room;
+    cpu.mem[0x7fu] = 0u;
+    im_build_room(orb_room, 0u);
+    mos_call(&cpu, 0xa39cu, 500000u);
+    im_room_curtain_finish();
+    memcpy(&cpu.mem[0x4000u], im_screen, IM_SCREEN_BYTES);
+    cpu.mem[0x1au] = 1u;
+    cpu.mem[0xd015u] = im_state.room_spr_en;
+    im_state.jump_state = 0xffu;
+    cpu.mem[0x47u] = 0xffu;
+    im_state.orb_reg = 0u;
+    im_state.orb_wait = 0u;
+    cpu.mem[0x6fu] = 0u;
+    cpu.mem[0x70u] = 0u;
+    im_state.agent_pose = 0x0eu;
+    cpu.mem[0x3fu] = 0x0eu;
+
+    for (f = 0u; f < 300u; ++f) {
+        im_orb_ai_tick();
+        mos_call(&cpu, 0x92c1u, 50000u);
+
+        {
+            uint16_t ox = (uint16_t)(cpu.mem[0xd000u] | ((cpu.mem[0xd010u] & 1u) ? 0x0100u : 0x0000u));
+            assert(im_spr_get_x(0u) == ox);
+            assert(im_sprites.y[0] == cpu.mem[0xd001u]);
+            assert(im_state.orb_type == cpu.mem[0x6eu]);
+            assert(im_state.orb_reg == cpu.mem[0x6fu]);
+            assert(im_state.orb_wait == cpu.mem[0x70u]);
+        }
+    }
+}
+
+/* 15. Puzzle piece composition ($9C3A, all 36 pieces), full punchcard solve
+ * ($802A/$80B6), control room unlock ($AA40), and exact BCD scoring ($B9FB). */
+static void test_puzzles_terminal_and_scoring(void)
+{
+    uint8_t p, c;
+    uint8_t piece_buf[IM_CARD_BYTES];
+
+    reset_cpu();
+    im_reset(0x37u);
+    im_init_bitrev();
+    memcpy(&cpu.mem[0xc500u], im_bitrev, 256u);
+    memcpy(&cpu.mem[0xc9f0u], im_cards, IM_CARDS_TOTAL);
+    memcpy(&cpu.mem[0xbfc0u], im_pieces, IM_PIECE_COUNT * 4u);
+
+    /* 1. Verify all 36 puzzle pieces byte-for-byte against $9C3A */
+    for (p = 0u; p < IM_PIECE_COUNT; ++p) {
+        im_compose_puzzle_piece(p, piece_buf);
+        cpu.a = p;
+        mos_call(&cpu, 0x9c3au, 50000u);
+        assert(memcmp(piece_buf, &cpu.mem[0x5000u], IM_CARD_BYTES) == 0);
+    }
+
+    /* 2. Solve all 9 punchcards by composing, un-flipping, and combining their 4 pieces */
+    for (c = 0u; c < IM_CARD_COUNT; ++c) {
+        uint8_t k;
+        uint8_t res = IM_COMBINE_OK;
+        im_state.slot_occupied[1] = 0u;
+        im_state.slot_color[0] = 0x05u;
+        im_state.slot_color[1] = 0x05u;
+        for (k = 0u; k < 4u; ++k) {
+            uint8_t pid = (uint8_t)(c * 4u + k);
+            uint8_t flags = im_pieces[pid * 4u + 3u];
+            im_compose_puzzle_piece(pid, &im_piece_work[0]);
+            /* Undo H then V flip (reverse of $9C7D order V then H) */
+            if ((flags & 0x04u) != 0u) im_flip_piece_h(0u);
+            if ((flags & 0x08u) != 0u) im_flip_piece_v(0u);
+            res = im_pocket_combine_slots(1u, 0u);
+        }
+        assert(res == IM_COMBINE_SOLVED);
+        assert(im_state.solved_cards[c] == 1u);
+        assert(im_pocket_screen[0x014au + c] == im_password[c]);
+    }
+    assert(im_state.puzzles_solved == 9u);
+    assert(im_check_control_room() == 1u);
+    assert(im_state.mission_won == 1u);
+
+    /* 3. Verify exact 6-digit packed-BCD scoring ($B9FB) on timeout & victory cases */
+    {
+        static const uint8_t cases[4][6] = {
+            /* pieces, codes, solved, hour, min, sec */
+            { 0u,  0u, 0u, 0x06u, 0x00u, 0x00u },
+            { 17u, 5u, 4u, 0x06u, 0x00u, 0x00u },
+            { 36u, 9u, 9u, 0x12u, 0x15u, 0x30u },
+            { 36u, 18u, 9u, 0x03u, 0x42u, 0x09u },
+        };
+        uint8_t ci;
+        for (ci = 0u; ci < 4u; ++ci) {
+            im_state.pieces_found = cases[ci][0];
+            im_state.codes_found = cases[ci][1];
+            im_state.puzzles_solved = cases[ci][2];
+            im_state.clock_hour = cases[ci][3];
+            im_state.clock_min = cases[ci][4];
+            im_state.clock_sec = cases[ci][5];
+
+            cpu.mem[0xd6u] = cases[ci][0];
+            cpu.mem[0xd7u] = cases[ci][1];
+            cpu.mem[0xd8u] = cases[ci][2];
+            cpu.mem[0xd4u] = cases[ci][3];
+            cpu.mem[0xd3u] = cases[ci][4];
+            cpu.mem[0xd2u] = cases[ci][5];
+
+            im_compute_score();
+            mos_call(&cpu, 0xb9fbu, 100000u);
+
+            assert(im_state.score_bcd[0] == cpu.mem[0xd9u]);
+            assert(im_state.score_bcd[1] == cpu.mem[0xdau]);
+            assert(im_state.score_bcd[2] == cpu.mem[0xdbu]);
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -824,10 +1175,13 @@ int main(int argc, char **argv)
     test_frame_tick(trace);
     test_hitbox_and_collision();
     test_mission_init_and_rooms();
+    test_agent_physics();
+    test_robot_and_orb_ai();
+    test_puzzles_terminal_and_scoring();
 
     if (trace) {
         fclose(trace);
     }
-    printf("All original 6502 differential tests passed (65,536 PRNG, 65,536 LFSR, 256 bitrev, 256 addr, BCD clock, flips, 16 missions, 76 elevator scroll frames, 600 ticks, 28-pose hitbox, 12 collisions, full $7236 init, all 64 room builds & minimap)\n");
+    printf("All original 6502 differential tests passed (PRNG, LFSR, bitrev, addr, BCD clock, flips, 16 missions, 76 elevator frames, 600 ticks, hitbox, collisions, $7236 init, 64 room builds, minimap, agent physics, 600 robot/orb AI frames, 36 puzzles, 9-card solve & BCD scoring)\n");
     return 0;
 }
