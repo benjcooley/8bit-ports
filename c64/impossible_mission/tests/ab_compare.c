@@ -454,16 +454,30 @@ int main(int argc, char **argv)
         assert(plasma_rms > 600.0);
         im_state.robot_plasma = 0u;
 
-        /* Verify electrocution death sequence ($9610..$97D6): flash + sizzle SFX + respawn */
-        im_state.timeout = IM_DEATH_ENEMY;
+        /* Verify electrocution death sequence ($9610..$97D6) on BOTH odd and even frames! */
+        im_state.frame = 1u; /* next frame is EVEN (2) */
+        im_state.timeout = 0u;
         im_state.death_timer = 0u;
-        im_step_frame(0u, 0u, 0x40u);
-        assert(im_state.death_timer == 56u);
+        im_step_frame(0u, 0x12u, 0x40u); /* robot 4 + agent 1 overlap on EVEN frame */
+        assert(im_state.timeout == IM_DEATH_ENEMY);
         im_step_frame(0u, 0u, 0x41u);
+        assert(im_state.death_timer == 56u);
+        im_step_frame(0u, 0u, 0x42u);
         im_hw_stage_audio();
         c64_sid_render(&ab_sid, ab_sid_regs, pcm, 2400);
         assert(calc_rms(pcm, 2400) > 600.0);
-        for (f = 0; f < 60; ++f) im_step_frame(0u, 0u, (uint8_t)(0x42u + f));
+        for (f = 0; f < 60; ++f) im_step_frame(0u, 0u, (uint8_t)(0x43u + f));
+        assert(im_state.timeout == 0u && im_state.death_timer == 0u);
+
+        /* Verify pit-fall death triggers ESS phrase 7 ("Aaaaargh!") & waits 220 frames */
+        im_state.timeout = IM_DEATH_FALL;
+        im_state.death_timer = 0u;
+        im_state.speech_req = 0u;
+        im_step_frame(0u, 0u, 0x80u);
+        assert(im_state.speech_req == 8u && im_state.death_timer == 220u);
+        assert((im_sprites.enabled & 0x0eu) == 0u);
+        im_state.speech_req = 0u;
+        for (f = 0; f < 225; ++f) im_step_frame(0u, 0u, (uint8_t)(0x81u + f));
         assert(im_state.timeout == 0u && im_state.death_timer == 0u);
 
         render_port_rgba(port_rgba);

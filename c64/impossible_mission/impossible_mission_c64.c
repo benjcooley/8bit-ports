@@ -3840,7 +3840,7 @@ void im_agent_step(uint8_t joy_mask, uint8_t raster)
         im_agent_check_floor();
         if (im_state.fall_timer != 0u) {
             im_agent_sync_pos();
-            if (im_agent_top() >= 0xf6u) {
+            if (im_agent_top() >= 0xf6u || im_sprites.y[1] >= 0xf6u) {
                 im_state.timeout = 0x02u;
                 im_state.fall_timer = 0u;
             }
@@ -5197,7 +5197,7 @@ void im_step_frame(uint8_t joy_mask, uint8_t overlap_mask, uint8_t raster)
         im_robot_ai_tick(raster);
         im_orb_ai_tick();
         im_check_room_collision(overlap_mask);
-        if ((im_state.frame & 1u) == 0u) {
+        if (im_state.timeout == 0u && (im_state.frame & 1u) == 0u) {
             im_room_step(joy_mask, raster);
         }
     } else {
